@@ -11,7 +11,7 @@ Testmate QA Evidence is a free, open-source desktop tool that turns a manual tes
 - **v1.0 launch:** adds S7 API and console evidence and the Should features that are ready (see Release plan and gates).
 - **Design rule:** zero config to start; one Settings screen and one `testmate.yml` file for everything else.
 - **Design of record:** the clickable prototype and flow video (see Screens and UX).
-- **Built on:** the existing Testmate QA Evidence spec sheet and the EvidenceXpert Java prototype (see Appendix A).
+- **Built on:** an earlier in-house screen-capture prototype and its feature notes, written by the project lead (see Appendix A).
 
 **Works with nothing uploaded.** Neither a test case file nor Jira is required. Quick run starts with no file. A run with no Jira key, or with Jira not set up, ends with the report saved on the tester’s computer, and Upload stays available later from Recent runs. Every Jira feature is an add-on to a complete offline flow.
 
@@ -32,7 +32,7 @@ Every product question is decided. Each decision names what would make it change
 | Data at rest | No app-level encryption in v1.0; run folders are 0700; FileVault or BitLocker is advised | OS disk encryption already covers it | A pilot team’s IT requires app-level encryption |
 | Updates | Opt-in, signed update check with no identifiers; no automatic updates | Privacy-first; no surprise changes during a run | – |
 | Licence | Apache-2.0, with DCO sign-off on commits | As permissive as MIT, plus an explicit patent grant that company legal teams prefer; DCO is lighter than a CLA | – |
-| Name | Testmate QA Evidence | Already used in the spec sheet and repo | The trademark check at the PRD gate finds a conflict |
+| Name | Testmate QA Evidence | Matches the repository name | The trademark check at the PRD gate finds a conflict |
 | Company neutrality | Fully neutral: no company-specific behaviour, branding or data | Required for adoption by any organisation | – |
 | Tech stack | Tauri 2 with a Rust core that also compiles to WebAssembly, as the plan of record | Small installers on macOS and Windows, one core for desktop and browser | Spike SP-08 finds a blocker in capture or report writing; then Electron with a TypeScript core |
 | Repository | A new GitHub organisation with a clean repository; the old personal repo is archived | Neutral ownership; no client material in history | – |
@@ -43,7 +43,7 @@ Every product question is decided. Each decision names what would make it change
 
 Owner actions that need a person, not a decision:
 
-- [ ] Written IP and employer approval to open-source the idea and prototype.
+- [x] IP confirmed: the idea and code belong to the project lead (confirmed 18 Dec 2026).
 - [ ] Trademark check for “Testmate QA Evidence”.
 - [ ] Create the GitHub organisation and the Apple Developer account.
 - [ ] Run the Data Center survey with 10 target organisations.
@@ -305,7 +305,7 @@ The deep dive is where engineers confirm the stack, the capture approach on macO
 
 The tester spends almost the whole run in the capture bar and never has to leave the app under test: the main bar actions have global hotkeys, and the bar never takes focus.
 
-**Design of record:** the [clickable prototype](https://claude.ai/artifact/NtjuKRW2xeH6AAH563eyKX) and its flow video (`testmate-qa-evidence-flow.mp4`, 87 s). Where the two differ, the prototype wins. Figma holds components and colour tokens only. The sample data in both is the neutral Demo Store case TC-014 “Place an order as a guest”.
+**Design of record:** the clickable prototype (`prototype/index.html`) and its flow video (`testmate-qa-evidence-flow.mp4`, 87 s). Where the two differ, the prototype wins. Figma holds components and colour tokens only. The sample data in both is the neutral Demo Store case TC-014 “Place an order as a guest”.
 
 The app has 7 screens, plus First launch and Empty Home:
 
@@ -464,7 +464,7 @@ Each value shows its source file, and “Overridden by \<path>” when a higher 
 
 These rules are stated once here; M13 tests them.
 
-- **Default folder:** `~/Testmate QA Evidence Results` on macOS and `%USERPROFILE%\Testmate QA Evidence Results` on Windows, resolved through the OS known-folder APIs. The home folder is used instead of Desktop or Documents because those are often redirected to OneDrive or iCloud. The spec sheet’s Desktop location stays as an option.
+- **Default folder:** `~/Testmate QA Evidence Results` on macOS and `%USERPROFILE%\Testmate QA Evidence Results` on Windows, resolved through the OS known-folder APIs. The home folder is used instead of Desktop or Documents because those are often redirected to OneDrive or iCloud. The Desktop location stays as an option.
 - **Live runs:** kept in `~/Library/Application Support/TestmateQAEvidence/runs` on macOS and `%LOCALAPPDATA%\TestmateQAEvidence\runs` on Windows, then copied to the output folder when the run ends. Run folders are created with mode 0700 on macOS.
 - **Cloud folders:** when the output folder is inside OneDrive, iCloud Drive, Dropbox, Google Drive or Box, Testmate warns once.
 - **Token set:** `{case}`, `{title}`, `{result}`, `{date}`, `{time}`, `{tester}`, `{env}`. Default file name `{case}_{title}_{result}_{date}_{time}`; default run folder `{date}/{case}/`. An unknown token blocks Save; an empty value writes `NA`; `{result}` is fixed at the first export.
@@ -561,13 +561,13 @@ updates:
 
 The API token is never written to any file: it is stored in macOS Keychain or Windows Credential Manager. No API returns a token’s expiry, so the tester enters it; Settings shows that date and has Remove Jira credentials.
 
-Spec sheet rules carried over: an empty output folder means the default; a plain name such as “Test” means a folder of that name in the default location; at least one report format must be on, otherwise Settings shows “Select at least one output” and Save is blocked. An empty Quick run title becomes `untitled_<date>_<time>`, so runs never overwrite each other.
+Output rules: an empty output folder means the default; a plain name such as “Test” means a folder of that name in the default location; at least one report format must be on, otherwise Settings shows “Select at least one output” and Save is blocked. An empty Quick run title becomes `untitled_<date>_<time>`, so runs never overwrite each other.
 
 ## Test case input formats
 
 Excel and CSV use one row per step, so files exported from most test tools load with only a column mapping. Plain text uses a simple heading-and-list style that anyone can type.
 
-**Excel / CSV.** Required columns: `Title` and `Step`. Optional: `Case ID`, `Step ID`, `Expected`, `Test Data`, `Preconditions`, `Postconditions`, `Priority`, `Jira`. Rows with the same Case ID (or, without IDs, rows under a filled Title cell) form one test case, which matches the spec sheet’s Sample Test case tab. Column names are matched case-insensitively with common aliases (`Test Case`, `Scenario`, `Action`, `Expected Result`). If a required column is not found, the app asks the tester to map it once and saves the mapping in `testmate.yml`.
+**Excel / CSV.** Required columns: `Title` and `Step`. Optional: `Case ID`, `Step ID`, `Expected`, `Test Data`, `Preconditions`, `Postconditions`, `Priority`, `Jira`. Rows with the same Case ID (or, without IDs, rows under a filled Title cell) form one test case. Column names are matched case-insensitively with common aliases (`Test Case`, `Scenario`, `Action`, `Expected Result`). If a required column is not found, the app asks the tester to map it once and saves the mapping in `testmate.yml`.
 
 Reading rules:
 
@@ -687,7 +687,7 @@ Rules:
 
 ## Security and privacy
 
-Screenshots often contain customer data, so the tool is offline-first: nothing leaves the machine except the upload or the opt-in update check the tester starts. This also answers the threat analysis the EvidenceXpert deck asked for. UI security and the native-messaging hardening are in Appendix E and F.
+Screenshots often contain customer data, so the tool is offline-first: nothing leaves the machine except the upload or the opt-in update check the tester starts. UI security and the native-messaging hardening are in Appendix E and F.
 
 | Area | Requirement |
 | --- | --- |
@@ -717,7 +717,7 @@ The biggest risk is screen capture differing between macOS and Windows (permissi
 | Risk | Impact | Mitigation |
 | --- | --- | --- |
 | Capture differs between macOS and Windows (permissions, scaling, remote sessions) | Broken or wrong evidence on one OS | Spikes SP-01 to SP-03 first; capture behind one interface; real-hardware matrix |
-| Prototype came from client work (a client-branded Word template, not reused) and possibly employer time | Cannot publish; licence or confidentiality problem | Written IP approval; clean repo with no prototype history; no client material |
+| Third-party material ends up in the repo | Cannot publish; licence or confidentiality problem | IP confirmed by the project lead; clean history; only generic sample data (Demo Store) |
 | One maintainer and no money for signing | Unsigned builds blocked by Gatekeeper and SmartScreen; project stalls | 2+ maintainers before the PRD gate; signing funding before the Stack chosen gate |
 | Windows endpoint security or IT policy blocks hotkeys, capture or the extension | Unusable on locked-down PCs | Signed binaries; bar button fallback; IT allow-list and extension force-install guides |
 | Laptop function row in media mode swallows the F-key hotkeys | Hotkeys do nothing on many laptops | SP-03 covers it; First launch checks the Capture key and offers an alternative set |
@@ -758,7 +758,7 @@ The project needs at least two maintainers before the PRD gate and a funded sign
 
 | Dependency | Needed for | Owner |
 | --- | --- | --- |
-| Written IP and employer approval to open-source | Going public | Project lead |
+| IP confirmation (done 18 Dec 2026) | Going public | Project lead |
 | Trademark check for “Testmate QA Evidence” | Final name | Project lead |
 | Apple Developer account, Windows signing service | Signed installers (M12) | Maintainers |
 | Two Atlassian Cloud developer sites; Data Center trial | Jira testing | QA |
@@ -773,25 +773,18 @@ The appendix holds background, detail and engineering material. The body above i
 
 ## A. What exists today and gap analysis
 
-The idea is proven, but the current build is a single-user prototype: it has no test case import, no Jira link and machine-specific paths. Three inputs were reviewed.
+The idea is proven by an earlier in-house prototype: a single-user Java desktop tool that captured the full screen after each step and added the image to a Word document. It had no test case import, no Jira link and machine-specific paths.
 
-| Input | What it gives us | What is missing |
-| --- | --- | --- |
-| Testmate QA Evidence spec sheet (.xlsx) | 4 screens: Configuration Setup, Take Screenshot, quick Take Screenshot, Summary. Output folder rules (default Desktop/“Testmate QA Evidence Results”), Screenshot and Document on/off flags, a sample e-commerce test case, 4 user journeys. Repo: github.com/RamkumarSelvaganesan/testmate-qa-evidence | Test case import, step status, Jira, report template choice |
-| EvidenceXpert deck (.pptx) | Problem statement (switching between app and Word, losing count of screenshots), flow diagram, Java 11 + Swing + Apache POI jar. Next steps it lists: Jira/Zephyr plugin, storage on a VDI drive, threat analysis | Metrics, personas, cross-platform plan |
-| Screen utility code (.zip) | Working Java 8 Swing loop: dialog, full-screen capture with `Robot`, image added to a .docx through Apache POI, “Executed by / Executed date” footer | See gaps below |
+Gaps in that prototype that the new build must close:
 
-Gaps in the prototype code that the new build must close:
-
-- Output paths are hard-coded to one laptop (a hard-coded user Downloads path and `C:\TestcaseScreenShot`) and the path join drops the folder separator.
-- The prototype uses a client-branded Word template (not reused). It must be removed before anything is published.
+- Output paths were hard-coded to one laptop.
 - Full screen only: no window or region capture, no multi-monitor choice.
-- The dialog sits on top of the app under test and may appear in the screenshot.
-- Images are fixed at 400 × 250 points, so text in screenshots is hard to read.
+- The capture dialog sat on top of the app under test and could appear in the screenshot.
+- Images were fixed at a small size, so text in screenshots was hard to read.
 - No pass/fail per step, no expected vs actual result, no environment details (OS, browser, build).
-- One run per launch; a crash before “Save & Exit” loses all evidence because the document is written only at the end.
+- One run per launch; a crash before saving lost all evidence because the document was written only at the end.
 
-The spec sheet and prototype are the baseline; 16 areas need to be raised to what testers expect from commercial tools. The last column is what this PRD commits to.
+The prototype is the baseline; 16 areas need to be raised to what testers expect from commercial tools. The last column is what this PRD commits to.
 
 | Area | Baseline today | Industry expectation | Testmate decision |
 | --- | --- | --- | --- |
@@ -1301,8 +1294,8 @@ Every EC table has the columns ID, Release, Priority, Parent AC and Test level.
 
 ## Sources
 
-- Local files reviewed: Testmate QA Evidence Spec sheet.xlsx, EvidenceXpert.pptx, updated screenutility.zip (folder Documents/Tools/Screenshots)
-- [Testmate QA Evidence clickable prototype](https://claude.ai/artifact/NtjuKRW2xeH6AAH563eyKX) with the flow video `testmate-qa-evidence-flow.mp4`
+- The earlier in-house prototype and its feature notes (not published)
+- Testmate QA Evidence clickable prototype (`prototype/index.html`) with the flow video `prototype/testmate-qa-evidence-flow.mp4`
 - [Capture for Jira – Atlassian Marketplace](https://marketplace.atlassian.com/apps/306183/capture-for-jira)
 - [Xray Exploratory App – Xray blog](https://getxray.app/blog/upgrade-your-test-strategy-with-the-xray-exploratory-app)
 - [Pasting screenshots as Xray step evidence – Atlassian Community](https://community.atlassian.com/t5/Jira-questions/xray-screen-shot-extension-issue/qaq-p/1074080)
