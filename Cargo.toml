@@ -1,6 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/docgen-core"]
+members = ["crates/testmate-core", "crates/testmate-desktop"]
+# Linux CI has no WebKitGTK, so plain `cargo test` covers the core only;
+# desktop builds run on macOS and Windows (see .github/workflows/ci.yml).
+default-members = ["crates/testmate-core"]
 
 [workspace.package]
 version = "0.1.0"

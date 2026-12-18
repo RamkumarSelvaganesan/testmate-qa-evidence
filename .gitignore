@@ -4,3 +4,4 @@ node_modules/
 proto-rec/
 .idea/
 target/
+/crates/testmate-desktop/gen/
