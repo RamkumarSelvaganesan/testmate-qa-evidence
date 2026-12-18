@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Testmate QA Evidence</title>
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <!-- Pre-check -->
+  <main id="precheck" class="screen" hidden aria-labelledby="pc-title">
+    <header class="head" id="pc-head">
+      <div class="pc-check" id="pc-check" aria-hidden="true" hidden>✓</div>
+      <div class="pc-text">
+        <h1 id="pc-title" tabindex="-1">Before you start</h1>
+        <p class="sub" id="pc-sub">Testmate QA Evidence checks this computer once. Anything missing can be fixed here with one click, always from the latest official source.</p>
+        <p class="hint" id="pc-off" hidden></p>
+      </div>
+      <p class="os" id="os"></p>
+    </header>
+
+    <div class="banner" id="banner" role="status" aria-live="polite"></div>
+
+    <section id="fix-box" class="stack" hidden aria-labelledby="fix-h">
+      <h2 id="fix-h">Fix these to continue</h2>
+      <ul class="rows" id="rows-fix"></ul>
+    </section>
+
+    <button type="button" class="link" id="pc-toggle" aria-expanded="false" aria-controls="rows" hidden>Show details</button>
+
+    <ul class="rows" id="rows" aria-busy="true">
+      <li class="row loading">Checking this computer…</li>
+    </ul>
+
+    <p class="msg" id="msg" role="status" aria-live="polite"></p>
+    <p class="error" role="alert"></p>
+
+    <footer class="foot" id="pc-foot">
+      <button type="button" class="btn" id="pc-back-run" hidden>Back to run</button>
+      <button type="button" class="btn" id="again">Check again</button>
+      <button type="button" class="btn primary" id="continue" disabled>Checking…</button>
+    </footer>
+  </main>
+
+  <!-- Home -->
+  <main id="home" class="screen" hidden aria-labelledby="home-title">
+    <header class="head">
+      <div>
+        <h1 id="home-title" tabindex="-1">Welcome</h1>
+        <p class="sub">Open your test cases, press one key per step, and get a report. Jira is optional.</p>
+      </div>
+      <button type="button" class="btn small" id="run-precheck">Run the pre-check</button>
+    </header>
+
+    <div class="two">
+      <section class="card pad stack" aria-labelledby="h-open">
+        <h2 id="h-open">Open a test case file</h2>
+        <p class="hint">.xlsx, .csv, .txt or .md — one row per step</p>
+        <div class="actions">
+          <button type="button" class="btn primary" id="open-cases">Open test cases…</button>
+          <button type="button" class="btn" id="samples">Get sample files</button>
+        </div>
+      </section>
+      <section class="card pad stack" aria-labelledby="h-quick">
+        <h2 id="h-quick">Quick run</h2>
+        <p class="hint">No file? Each Capture adds a step. Nothing needs to be uploaded.</p>
+        <div class="actions">
+          <button type="button" class="btn" id="quick-run">Start quick run</button>
+        </div>
+      </section>
+    </div>
+
+    <p class="msg" id="home-msg" role="status" aria-live="polite"></p>
+    <p class="error" role="alert"></p>
+
+    <section class="card" aria-labelledby="h-recent">
+      <h2 id="h-recent" class="card-h">Recent runs</h2>
+      <ul class="list" id="recent"></ul>
+    </section>
+  </main>
+
+  <!-- Run setup -->
+  <main id="setup" class="screen" hidden aria-labelledby="setup-title">
+    <header class="head">
+      <div>
+        <h1 id="setup-title" tabindex="-1">Run setup</h1>
+        <p class="sub" id="setup-sub"></p>
+      </div>
+      <button type="button" class="btn small" id="setup-back">Back</button>
+    </header>
+
+    <div class="note bad" id="bad-rows" hidden>
+      <b>Rows skipped</b>
+      <ul id="bad-list"></ul>
+    </div>
+
+    <div class="split" id="setup-split">
+      <fieldset class="card cases" id="case-box">
+        <legend class="card-h">Select a case to run</legend>
+        <div id="case-list" class="list"></div>
+      </fieldset>
+
+      <form class="card pad stack" id="setup-form" novalidate>
+        <h2>Run details <span class="hint">· printed on the report cover</span></h2>
+        <div class="g2">
+          <label class="f wide" id="title-wrap" hidden>Title (optional)<input id="f-title" dir="auto" placeholder="e.g. Checkout smoke test" autocomplete="off"></label>
+          <label class="f">Tester<input id="f-tester" dir="auto" autocomplete="off"></label>
+          <label class="f">Jira issue key (optional)<input id="f-jira" placeholder="e.g. QA-1423" autocomplete="off"></label>
+          <label class="f wide">App base URL<input id="f-url" placeholder="https://staging.example.com" autocomplete="off"></label>
+          <label class="f">Build and commit<input id="f-build" autocomplete="off"></label>
+          <label class="f">Browser, viewport and zoom<input id="f-browser" autocomplete="off"></label>
+          <label class="f wide">Test account and role (no password)<input id="f-account" autocomplete="off"></label>
+        </div>
+        <p class="error" role="alert"></p>
+        <div class="actions end">
+          <button type="button" class="btn" id="setup-cancel">Cancel</button>
+          <button type="submit" class="btn primary" id="start-run" disabled>Start run</button>
+        </div>
+      </form>
+    </div>
+  </main>
+
+  <!-- Capture bar (window about 480x112). Layout: docs/dev/spec-bar-and-review-edit.md -->
+  <main id="bar" class="screen" hidden aria-labelledby="bar-title">
+    <div class="r1" data-tauri-drag-region>
+      <div class="sn" data-tauri-drag-region>
+        <h1 id="bar-title" tabindex="-1">Step 1</h1>
+        <span class="prog" aria-hidden="true"><span id="bar-prog"></span></span>
+      </div>
+      <span class="chip" id="bar-chip"></span>
+      <div class="stxw" data-tauri-drag-region>
+        <span class="stx" id="bar-step" dir="auto" data-tauri-drag-region></span>
+        <input id="step-text-input" dir="auto" hidden autocomplete="off" maxlength="500"
+               placeholder="What are you checking? (optional)" aria-label="Step text">
+        <span class="exp" id="bar-exp" dir="auto" data-tauri-drag-region></span>
+      </div>
+      <span class="ic" id="bar-imgs"></span>
+      <button type="button" class="finish" id="btn-finish" aria-label="Finish run and review">Finish ✓</button>
+    </div>
+
+    <div class="r2" id="bar-main" role="toolbar" aria-label="Capture bar">
+      <button type="button" class="cap" id="btn-capture" aria-label="Capture screenshot">◉<span class="lbl"> Capture</span></button>
+      <span class="sep" aria-hidden="true"></span>
+      <button type="button" class="res" id="btn-pass" aria-label="Mark step Pass">✓<span class="lbl"> Pass</span></button>
+      <button type="button" class="res" id="btn-fail" aria-label="Mark step Fail">✕<span class="lbl"> Fail</span></button>
+      <button type="button" class="res" id="btn-blocked" aria-label="Mark step Blocked">■<span class="lbl"> Blocked</span></button>
+      <button type="button" class="res" id="btn-skip" aria-label="Skip step">↷<span class="lbl"> Skip</span></button>
+      <span class="sep" aria-hidden="true"></span>
+      <button type="button" id="btn-prev" aria-label="Previous step">‹</button>
+      <button type="button" id="btn-next" aria-label="Next step">›</button>
+      <button type="button" id="btn-add-step" hidden aria-label="Add a step after this one">＋<span class="lbl"> Step</span></button>
+      <button type="button" id="btn-more" aria-label="More actions" aria-haspopup="menu" aria-expanded="false" aria-controls="bar-menu">⋯</button>
+    </div>
+
+    <div class="r2" id="bar-menu" role="menu" aria-label="More actions" hidden>
+      <button type="button" role="menuitem" id="m-retry" aria-label="Retry step: start a new attempt">↻ Retry step</button>
+      <button type="button" role="menuitem" id="m-add" aria-label="Add step after this">＋ Add step after this</button>
+      <button type="button" role="menuitem" id="m-review" aria-label="Review so far, without ending the run">☰ Review so far</button>
+      <span class="sep" role="separator"></span>
+      <button type="button" role="menuitem" id="m-stop" class="danger" aria-label="Stop run">■ Stop run</button>
+    </div>
+
+    <div class="r2" id="bar-stop" role="group" aria-labelledby="stop-q" hidden>
+      <span class="q" id="stop-q">Stop the run? Steps not done stay Not run.</span>
+      <button type="button" id="stop-no">Keep testing</button>
+      <button type="button" id="stop-yes" class="danger-fill">Stop run</button>
+    </div>
+
+    <form class="r2" id="bar-add" hidden>
+      <input id="add-text" dir="auto" aria-label="New step text" placeholder="New step text" autocomplete="off">
+      <button type="submit" class="cap" id="add-ok" aria-label="Add this step">Add</button>
+      <button type="button" id="add-cancel" aria-label="Cancel adding a step">Cancel</button>
+    </form>
+
+    <p class="error" role="alert"></p>
+    <div class="perm" id="bar-perm" role="alert" hidden>
+      <span id="bar-perm-text"></span>
+      <button type="button" id="open-precheck">Open pre-check</button>
+    </div>
+  </main>
+
+  <!-- Fail / Blocked / Skip panel (window ≈ 480×360) -->
+  <main id="panel" class="screen" hidden aria-labelledby="panel-title">
+    <h1 id="panel-title" tabindex="-1">Step 1 · Fail</h1>
+    <p class="pstep" id="panel-step" dir="auto"></p>
+    <form id="panel-form" class="stack" novalidate>
+      <label class="f" id="cat-wrap" hidden>Why is this step blocked?
+        <select id="panel-cat">
+          <option value="" selected>Choose a reason…</option>
+          <option value="environment">Environment down</option>
+          <option value="testData">Test data</option>
+          <option value="otpCaptcha">OTP/Captcha</option>
+          <option value="thirdParty">Third party</option>
+          <option value="other">Other</option>
+        </select>
+      </label>
+      <label class="f" id="panel-label"><span id="panel-label-text">Actual result (required)</span>
+        <textarea id="panel-text" dir="auto" rows="4" placeholder="What happened instead?"></textarea>
+      </label>
+      <p class="error" role="alert"></p>
+      <div class="actions end">
+        <button type="button" class="btn" id="panel-cancel">Cancel</button>
+        <button type="button" class="btn danger" id="panel-stop">Save and stop run</button>
+        <button type="submit" class="btn primary" id="panel-save">Save</button>
+      </div>
+    </form>
+  </main>
+
+  <!-- Review -->
+  <main id="review" class="screen" hidden aria-labelledby="review-title">
+    <header class="head">
+      <div>
+        <h1 id="review-title" tabindex="-1">Review steps</h1>
+        <p class="sub" id="review-sub"></p>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn" id="review-back">Back to run</button>
+        <button type="button" class="btn primary" id="export">Export report</button>
+      </div>
+    </header>
+
+    <div class="banner" id="review-banner"></div>
+    <p class="note" id="review-notice" hidden></p>
+    <p class="note info" id="review-exported" hidden></p>
+
+    <div class="note warn confirm" id="export-confirm" hidden>
+      <span id="confirm-text"></span>
+      <div class="actions">
+        <button type="button" class="btn" id="confirm-cancel">Cancel</button>
+        <button type="button" class="btn primary" id="confirm-ok">Export anyway</button>
+      </div>
+    </div>
+
+    <p class="msg" id="review-msg" role="status" aria-live="polite"></p>
+    <p class="error" role="alert"></p>
+
+    <ol class="cards" id="review-steps"></ol>
+  </main>
+
+  <!-- Done -->
+  <main id="done" class="screen" hidden aria-labelledby="done-title">
+    <section class="card pad stack center">
+      <h1 id="done-title" tabindex="-1">Report saved</h1>
+      <p class="sub">Saved on this computer only. Nothing was uploaded.</p>
+      <div class="actions center"><span class="chip" id="done-chip"></span><span class="hint" id="done-version"></span></div>
+      <dl class="kv">
+        <dt>Report (PDF)</dt><dd id="done-report"></dd>
+        <dt>Folder</dt><dd id="done-folder"></dd>
+      </dl>
+      <div class="actions center">
+        <button type="button" class="btn primary" id="open-report">Open report</button>
+        <button type="button" class="btn" id="open-folder">Open folder</button>
+        <button type="button" class="btn" id="done-review">Review and edit</button>
+      </div>
+      <div class="actions center">
+        <button type="button" class="btn" id="retest" hidden>Start a retest</button>
+        <button type="button" class="btn" id="home-btn">Back to Home</button>
+      </div>
+      <p class="note warn" id="done-warning" hidden></p>
+      <p class="hint" id="retest-hint" hidden>Retest starts a new run linked to this one. This report stays as it is.</p>
+      <p class="error" role="alert"></p>
+    </section>
+  </main>
+
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

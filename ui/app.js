@@ -1,0 +1,1005 @@
+// Testmate QA Evidence desktop UI. Contract: docs/dev/ipc-contract.md.
+// Vanilla ES modules; every backend string is set with textContent.
+
+import { invoke, $, el, button, STATUS, OVERALL, CATEGORY, chip, plural } from './dom.js';
+import { runPrecheck } from './precheck.js';
+
+const SCREENS = ['precheck', 'home', 'setup', 'bar', 'panel', 'review', 'done'];
+
+let app = null;        // AppState
+let imported = null;   // ImportView | null (null = Quick run)
+let picked = null;     // caseId picked on #setup
+let run = null;        // RunView
+let panelKind = null;  // 'fail' | 'blocked' | 'skipped'
+let busy = 0;          // actions in flight; polling waits while > 0
+let current = null;
+
+// ---------- screens and errors ----------
+
+function show(id) {
+  for (const s of SCREENS) $(s).hidden = s !== id;
+  current = id;
+  document.body.dataset.screen = id;
+  clearError();
+  const h1 = $(id).querySelector('h1');
+  if (h1) {
+    if (!h1.hasAttribute('tabindex')) h1.tabIndex = -1;
+    h1.focus();
+  }
+}
+
+function errorBox() {
+  return current ? $(current).querySelector('.error') : null;
+}
+
+let barErrTimer = 0;
+function showError(e) {
+  const box = errorBox();
+  const text = typeof e === 'string' ? e : e && e.message ? e.message : String(e);
+  if (box) box.textContent = text;
+  else console.warn(text);
+  if (current === 'bar') {
+    clearTimeout(barErrTimer);
+    barErrTimer = setTimeout(() => { if (box) box.textContent = ''; }, 6000);
+  }
+}
+
+function clearError() {
+  const box = errorBox();
+  if (box) box.textContent = '';
+}
+
+// Wraps a click handler: one action at a time per handler, errors shown on screen.
+// While it runs, the pressed button is disabled and marked busy, so a
+// double-click never sends the command twice.
+function act(fn) {
+  let running = false;
+  return async (ev) => {
+    if (ev && ev.type === 'submit') ev.preventDefault();
+    if (running) return;
+    const btn = ev && ev.type === 'submit' ? ev.submitter : ev && ev.currentTarget instanceof HTMLButtonElement ? ev.currentTarget : null;
+    const wasDisabled = btn ? btn.disabled : false;
+    const hadFocus = btn && document.activeElement === btn;
+    running = true;
+    busy++;
+    clearError();
+    if (btn) { btn.disabled = true; btn.setAttribute('aria-busy', 'true'); document.body.classList.add('working'); }
+    try {
+      await fn(ev);
+    } catch (e) {
+      showError(e);
+    } finally {
+      running = false;
+      busy--;
+      if (btn) {
+        btn.removeAttribute('aria-busy');
+        btn.disabled = wasDisabled;
+        if (!busy) document.body.classList.remove('working');
+        if (current === 'bar') renderBar();
+        if (hadFocus && btn.isConnected && !btn.disabled && btn.offsetParent && document.activeElement === document.body) btn.focus();
+      }
+    }
+  };
+}
+
+window.addEventListener('unhandledrejection', (ev) => {
+  ev.preventDefault();
+  showError(ev.reason);
+});
+
+let toastTimer = 0;
+function toast(text, ms = 2000) {
+  const t = $('toast');
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; t.textContent = ''; }, ms);
+}
+
+// Notices (restored run, hotkey in use) are shown once per run, for longer.
+let lastNotice = null;
+function showNotice() {
+  const n = run?.notice ?? null;
+  if (n && n !== lastNotice) toast(n, 6000);
+  lastNotice = n;
+}
+
+const mode = (m) => invoke('window_mode', { mode: m });
+
+// ---------- startup ----------
+
+async function start() {
+  try {
+    app = await invoke('app_state');
+  } catch (e) {
+    show('home');
+    showError(e);
+    return;
+  }
+  if (app.firstLaunch || app.requiredFailing) {
+    openPrecheck();
+  } else {
+    renderHome();
+    show('home');
+  }
+}
+
+$('continue').addEventListener('click', act(async () => {
+  await invoke('precheck_passed');
+  if (run && run.state === 'active') await backToRun();
+  else await goHomeScreen();
+}));
+
+// The pre-check opened from the bar keeps the run in memory.
+async function backToRun() {
+  await mode('bar');
+  showBar();
+}
+$('pc-back-run').addEventListener('click', act(backToRun));
+$('open-precheck').addEventListener('click', act(async () => {
+  $('bar-perm').hidden = true;
+  await mode('full');
+  openPrecheck();
+}));
+
+function openPrecheck() {
+  $('pc-back-run').hidden = !(run && run.state === 'active');
+  show('precheck');
+  runPrecheck();
+}
+
+async function goHomeScreen() {
+  app = await invoke('app_state');
+  renderHome();
+  show('home');
+}
+
+// ---------- home ----------
+
+function renderHome() {
+  const list = $('recent');
+  const runs = app?.recentRuns ?? [];
+  $('home-title').textContent = runs.length ? 'Ready to capture' : 'Welcome';
+  if (!runs.length) {
+    list.replaceChildren(el('li', 'item empty', 'No runs yet. Runs appear here with their result once you start one.'));
+    return;
+  }
+  list.replaceChildren(...runs.map((r) => {
+    const li = el('li', 'item');
+    const body = el('div', 'grow');
+    body.append(el('div', 'title', r.title || r.caseId || 'Quick run'));
+    const meta = [r.caseId, r.startedAt, r.state === 'active' ? 'In progress' : r.state === 'exported' ? 'Exported' : 'Ended']
+      .filter(Boolean).join(' · ');
+    body.append(el('div', 'hint', meta));
+    li.append(body);
+    if (r.overall) li.append(chip(OVERALL[r.overall] ?? OVERALL.incomplete));
+    const name = r.title || r.caseId || 'run';
+    if (r.state === 'active') {
+      li.append(button('Resume', 'btn small primary', act(() => resume(r.runId, false)), `Resume ${name}`));
+    } else {
+      li.append(button('Review', 'btn small', act(() => resume(r.runId, true)), `Review ${name}`));
+    }
+    return li;
+  }));
+}
+
+async function resume(runId, toReview) {
+  run = await invoke('run_resume', { runId });
+  if (!toReview && run.state === 'active') showBar();
+  else showReview();
+}
+
+$('open-cases').addEventListener('click', act(async () => {
+  const view = await invoke('import_open');
+  if (!view) return;
+  imported = view;
+  openSetup();
+}));
+
+$('quick-run').addEventListener('click', () => {
+  imported = null;
+  openSetup();
+});
+
+$('run-precheck').addEventListener('click', openPrecheck);
+
+$('samples').addEventListener('click', act(async () => {
+  const r = await invoke('samples_open');
+  $('home-msg').textContent = /^(\/|~|[A-Za-z]:\\)/.test(r) ? `Sample files are in ${r}` : r;
+}));
+
+// ---------- setup ----------
+
+function openSetup() {
+  picked = null;
+  const quick = !imported;
+  $('setup-title').textContent = quick ? 'Quick run' : 'Run setup';
+  $('setup-sub').textContent = quick
+    ? 'No file needed. Each Capture adds a step; you can name the steps as you go.'
+    : `${imported.fileName} · ${plural(imported.cases.length, 'case')}`;
+  $('case-box').hidden = quick;
+  $('title-wrap').hidden = !quick;
+  $('setup-split').classList.toggle('one', quick);
+
+  const bad = imported?.badRows ?? [];
+  $('bad-rows').hidden = !bad.length;
+  $('bad-list').replaceChildren(...bad.map((b) => el('li', null, `Row ${b.row}: ${b.reason}`)));
+
+  if (!quick) {
+    $('case-list').replaceChildren(...imported.cases.map((c, i) => {
+      const lab = el('label', 'item pick');
+      const r = el('input');
+      r.type = 'radio';
+      r.name = 'case';
+      r.value = c.caseId;
+      r.id = `case-${i}`;
+      r.addEventListener('change', () => { picked = c.caseId; updateStart(); });
+      lab.append(r, el('b', 'cid', c.caseId), el('span', 'grow', c.title), el('span', 'hint', plural(c.steps, 'step')));
+      return lab;
+    }));
+    if (!imported.cases.length) $('case-list').replaceChildren(el('p', 'hint pad', 'No test cases were found in this file.'));
+  }
+
+  if (!$('f-tester').value) $('f-tester').value = app?.tester ?? '';
+  updateStart();
+  show('setup');
+}
+
+function updateStart() {
+  const quick = !imported;
+  $('start-run').disabled = !(quick || picked);
+  $('start-run').textContent = quick ? 'Start quick run' : 'Start run';
+}
+
+$('setup-form').addEventListener('submit', act(async () => {
+  if (imported && !picked) return;
+  const req = {
+    caseId: imported ? picked : null,
+    tester: $('f-tester').value.trim(),
+    env: {
+      baseUrl: $('f-url').value.trim(),
+      build: $('f-build').value.trim(),
+      browser: $('f-browser').value.trim(),
+      testAccount: $('f-account').value.trim(),
+    },
+    jiraKey: $('f-jira').value.trim(),
+  };
+  const title = $('f-title').value.trim();
+  if (!imported && title) req.title = title;
+  run = await invoke('run_start', req);
+  showBar();
+}));
+
+const backHome = () => { renderHome(); show('home'); };
+$('setup-back').addEventListener('click', backHome);
+$('setup-cancel').addEventListener('click', backHome);
+
+// ---------- capture bar ----------
+
+function currentStep() {
+  return run && run.cursor < run.steps.length ? run.steps[run.cursor] : null;
+}
+
+function showBar() {
+  setBarRow('main');
+  renderBar();
+  show('bar');
+  showNotice();
+}
+
+// Row 2 shows one of: the buttons, the ⋯ menu, the Stop confirm, the Add step form.
+function setBarRow(which) {
+  $('bar-main').hidden = which !== 'main';
+  $('bar-menu').hidden = which !== 'menu';
+  $('bar-stop').hidden = which !== 'stop';
+  $('bar-add').hidden = which !== 'add';
+  $('btn-more').setAttribute('aria-expanded', String(which === 'menu'));
+}
+
+const barRow = () => ['main', 'menu', 'stop', 'add'].find((r) => !$(`bar-${r}`).hidden) ?? 'main';
+
+function renderBar() {
+  if (!run) return;
+  const s = currentStep();
+  const total = run.steps.length;
+  const n = run.cursor + 1;
+  $('bar-title').textContent = run.quick ? `Step ${n}` : `Step ${n}/${total}`;
+  const done = run.steps.filter((x) => x.status !== 'notRun').length;
+  $('bar-prog').style.width = `${total ? Math.round((done / total) * 100) : 0}%`;
+
+  // Step text: read-only in a planned run, an inline field in a Quick run.
+  const input = $('step-text-input');
+  $('bar-step').hidden = run.quick;
+  input.hidden = !run.quick;
+  if (run.quick) {
+    input.disabled = !s;
+    input.placeholder = s ? 'What are you checking? (optional)' : `Press Capture or ＋ Step to add step ${n}`;
+    if (document.activeElement !== input || input.dataset.stepId !== (s?.id ?? '')) {
+      input.value = s ? s.text : '';
+      input.dataset.stepId = s?.id ?? '';
+      input.dataset.saved = input.value;
+    }
+  } else {
+    const text = s ? s.text : '';
+    $('bar-step').textContent = text;
+    $('bar-step').title = s && s.expected ? `${text}\nExpected: ${s.expected}` : text;
+  }
+  $('bar-exp').textContent = s && s.expected ? `Expected: ${s.expected}` : '';
+  $('bar-exp').title = s?.expected ?? '';
+
+  const info = s ? STATUS[s.status] ?? STATUS.notRun : null;
+  const c = $('bar-chip');
+  c.hidden = !info;
+  if (info) { c.className = `chip ${info.cls}`; c.textContent = info.label; }
+
+  const imgs = s ? s.images.length : 0;
+  $('bar-imgs').textContent = `▣ ${imgs}`;
+  $('bar-imgs').title = plural(imgs, 'image') + ' for this step';
+  $('bar-imgs').setAttribute('aria-label', plural(imgs, 'image') + ' for this step');
+
+  for (const id of ['btn-pass', 'btn-fail', 'btn-blocked', 'btn-skip']) $(id).disabled = !s;
+  $('btn-prev').disabled = run.cursor <= 0;
+  $('btn-next').disabled = run.quick ? run.cursor >= total : run.cursor >= total - 1;
+  $('btn-add-step').hidden = !run.quick;
+  $('bar').classList.toggle('quick', run.quick);
+  $('m-add').hidden = run.quick;
+  $('btn-finish').disabled = !run.canFinish;
+  $('btn-finish').title = run.canFinish ? 'Finish the run and review it' : 'Capture at least one screenshot to finish';
+  $('m-retry').disabled = !s;
+  $('m-stop').disabled = run.state !== 'active';
+}
+
+// Quick run step text: Enter or leaving the field saves; Esc puts back the old text.
+async function saveStepText() {
+  const input = $('step-text-input');
+  const stepId = input.dataset.stepId;
+  const text = input.value.trim();
+  if (!run || !run.quick || !stepId || text === input.dataset.saved) return;
+  input.dataset.saved = text;
+  try {
+    run = await invoke('step_edit', { stepId, text });
+    renderBar();
+  } catch (e) {
+    showError(e);
+  }
+}
+$('step-text-input').addEventListener('keydown', (ev) => {
+  const input = ev.currentTarget;
+  if (ev.key === 'Enter') { ev.preventDefault(); saveStepText().then(() => $('btn-capture').focus()); }
+  else if (ev.key === 'Escape') { ev.preventDefault(); input.value = input.dataset.saved; input.blur(); }
+});
+$('step-text-input').addEventListener('blur', saveStepText);
+
+$('btn-add-step').addEventListener('click', act(async () => {
+  await saveStepText();
+  run = await invoke('run_add_step', { text: '' });
+  renderBar();
+  $('step-text-input').focus();
+}));
+
+$('btn-capture').addEventListener('click', act(async () => {
+  $('bar-perm').hidden = true;
+  let r;
+  try {
+    r = await invoke('run_capture');
+  } catch (e) {
+    // Screen Recording turned off or stale: offer the pre-check right here.
+    if (/screen recording/i.test(String(e))) {
+      $('bar-perm-text').textContent = String(e);
+      $('bar-perm').hidden = false;
+      $('open-precheck').focus();
+      return;
+    }
+    throw e;
+  }
+  run = r.run;
+  renderBar();
+  if (r.toast) toast(r.toast);
+  if (r.warning) showError(r.warning);
+  showNotice();
+}));
+
+$('btn-pass').addEventListener('click', act(async () => {
+  const s = currentStep();
+  if (!s) return;
+  run = await invoke('run_set_status', { stepId: s.id, status: 'pass' });
+  await advance();
+  renderBar();
+}));
+
+// Pass and Skip move to the next step; Fail and Blocked stay so the tester
+// can retry the step or stop the run (docs/dev/ipc-contract.md).
+async function advance() {
+  if (run && run.state === 'active' && run.cursor < run.steps.length - 1) {
+    run = await invoke('run_go', { index: run.cursor + 1 });
+  }
+}
+
+$('btn-fail').addEventListener('click', act(() => openPanel('fail')));
+$('btn-blocked').addEventListener('click', act(() => openPanel('blocked')));
+$('btn-skip').addEventListener('click', act(() => openPanel('skipped')));
+
+$('btn-prev').addEventListener('click', act(async () => {
+  run = await invoke('run_go', { index: run.cursor - 1 });
+  renderBar();
+}));
+$('btn-next').addEventListener('click', act(async () => {
+  run = await invoke('run_go', { index: run.cursor + 1 });
+  renderBar();
+}));
+
+// ---------- ⋯ menu: Retry, Add step (planned), Review so far | Stop ----------
+
+function menuItems() {
+  return [...$('bar-menu').querySelectorAll('[role=menuitem]')].filter((b) => !b.hidden && !b.disabled);
+}
+
+function closeMenu(focusMore = true) {
+  setBarRow('main');
+  if (focusMore) $('btn-more').focus();
+}
+
+$('btn-more').addEventListener('click', () => {
+  setBarRow('menu');
+  menuItems()[0]?.focus();
+});
+
+$('bar-menu').addEventListener('keydown', (ev) => {
+  const items = menuItems();
+  const i = items.indexOf(document.activeElement);
+  const go = (k) => { ev.preventDefault(); items[(k + items.length) % items.length]?.focus(); };
+  if (ev.key === 'ArrowRight' || ev.key === 'ArrowDown') go(i + 1);
+  else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowUp') go(i - 1);
+  else if (ev.key === 'Home') go(0);
+  else if (ev.key === 'End') go(items.length - 1);
+  else if (ev.key === 'Tab') closeMenu(false);
+});
+
+// A click outside the open menu (or the Stop confirm) closes it.
+document.addEventListener('pointerdown', (ev) => {
+  if (current !== 'bar') return;
+  const row = barRow();
+  if ((row === 'menu' || row === 'stop') && !$(`bar-${row}`).contains(ev.target) && !$('btn-more').contains(ev.target)) setBarRow('main');
+});
+
+$('m-retry').addEventListener('click', act(async () => {
+  run = await invoke('run_retry');
+  setBarRow('main');
+  renderBar();
+  toast('New attempt started');
+}));
+
+$('m-add').addEventListener('click', () => {
+  $('add-text').value = '';
+  setBarRow('add');
+  $('add-text').focus();
+});
+$('add-cancel').addEventListener('click', () => closeMenu());
+$('bar-add').addEventListener('submit', act(async () => {
+  const text = $('add-text').value.trim();
+  if (!text) { showError('Type the step text first.'); return; }
+  run = await invoke('run_add_step', { text });
+  setBarRow('main');
+  renderBar();
+  toast('Step added');
+}));
+
+$('m-review').addEventListener('click', act(async () => {
+  setBarRow('main');
+  await mode('full');
+  showReview();
+}));
+
+$('m-stop').addEventListener('click', () => {
+  setBarRow('stop');
+  $('stop-no').focus();
+});
+$('stop-no').addEventListener('click', () => closeMenu());
+$('stop-yes').addEventListener('click', act(async () => {
+  run = await invoke('run_stop', { fromFailAt: null });
+  setBarRow('main');
+  await mode('full');
+  showReview();
+}));
+
+$('btn-finish').addEventListener('click', act(async () => {
+  await saveStepText();
+  run = await invoke('run_finish');
+  showReview();
+}));
+
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Escape' || ev.defaultPrevented) return;
+  if (current === 'bar' && barRow() !== 'main') closeMenu();
+  else if (current === 'panel') $('panel-cancel').click();
+});
+
+async function refresh() {
+  if (current !== 'bar' || busy || barRow() !== 'main' || document.activeElement === $('step-text-input')) return;
+  busy++;
+  try {
+    const v = await invoke('run_view');
+    if (current !== 'bar') return;
+    if (!v) {
+      // The run was closed elsewhere: back to Home.
+      run = null;
+      await mode('full').catch(() => {});
+      await goHomeScreen();
+      return;
+    }
+    run = v;
+    if (run.state !== 'active') {
+      await mode('full').catch(() => {});
+      showReview();
+      return;
+    }
+    renderBar();
+    showNotice();
+  } catch (e) {
+    showError(e);
+  } finally {
+    busy--;
+  }
+}
+setInterval(refresh, 1000);
+window.addEventListener('focus', refresh);
+
+// ---------- Fail / Blocked / Skip panel ----------
+
+async function openPanel(kind) {
+  const s = currentStep();
+  if (!s) return;
+  await mode('panel');
+  panelKind = kind;
+  const label = kind === 'fail' ? 'Fail' : kind === 'blocked' ? 'Blocked' : 'Skip';
+  $('panel-title').textContent = `Step ${s.number} · ${label}`;
+  $('panel-step').textContent = s.text;
+  $('panel-step').title = s.expected ? `Expected: ${s.expected}` : '';
+  $('cat-wrap').hidden = kind !== 'blocked';
+  $('panel-stop').hidden = kind !== 'fail';
+  $('panel-label-text').textContent = kind === 'skipped' ? 'Reason for skipping' : 'Actual result (required)';
+  $('panel-text').placeholder = kind === 'skipped' ? 'Why is this step skipped?' : 'What happened instead?';
+  $('panel-text').value = kind === 'skipped' ? s.reason || '' : s.actual || '';
+  if (kind === 'blocked' && s.blockedCategory) $('panel-cat').value = s.blockedCategory;
+  $('panel-cat').value = '';
+  $('panel-save').textContent = kind === 'fail' ? 'Save as Fail' : kind === 'blocked' ? 'Save as Blocked' : 'Save as Skipped';
+  show('panel');
+}
+
+function panelArgs() {
+  const s = currentStep();
+  const text = $('panel-text').value.trim();
+  const args = { stepId: s.id, status: panelKind };
+  if (panelKind === 'skipped') args.reason = text;
+  else args.actual = text;
+  if (panelKind === 'blocked' && $('panel-cat').value) args.category = $('panel-cat').value;
+  return { s, args };
+}
+
+$('panel-form').addEventListener('submit', act(async () => {
+  const { args } = panelArgs();
+  run = await invoke('run_set_status', args);
+  if (args.status === 'skipped') await advance();
+  await mode('bar');
+  showBar();
+}));
+
+$('panel-cancel').addEventListener('click', act(async () => {
+  await mode('bar');
+  showBar();
+}));
+
+$('panel-stop').addEventListener('click', act(async () => {
+  const { s, args } = panelArgs();
+  run = await invoke('run_set_status', args);
+  run = await invoke('run_stop', { fromFailAt: s.number });
+  await mode('full');
+  showReview();
+}));
+
+// ---------- review ----------
+
+let thumbObserver = null;
+const thumbCache = new Map(); // evidenceId → data URL, so a re-render does not reload
+
+function showReview() {
+  editing = null;
+  renderReview();
+  show('review');
+}
+
+// editing: { stepId, kind: 'name' } or { stepId, kind: 'status', status }
+let editing = null;
+
+function renderReview(focusSel) {
+  const o = OVERALL[run.overall] ?? OVERALL.incomplete;
+  $('review-title').textContent = run.quick ? 'Review quick run' : 'Review steps';
+  const imgs = run.steps.reduce((a, s) => a + s.images.length, 0);
+  $('review-sub').textContent = [run.caseId, run.title, plural(run.steps.length, 'step'), plural(imgs, 'image')]
+    .filter(Boolean).join(' · ');
+  const b = $('review-banner');
+  b.className = `banner ${o.cls}`;
+  b.textContent = `Overall result: ${o.label}`;
+  $('review-notice').hidden = !run.notice;
+  $('review-notice').textContent = run.notice ?? '';
+  const exported = run.exportedVersion != null;
+  $('review-exported').hidden = !(exported && run.changedSinceExport);
+  $('review-exported').textContent = exported
+    ? `You changed this run after exporting. Export again to make version ${run.exportedVersion + 1}.`
+    : '';
+  $('export').textContent = exported ? 'Export again' : 'Export report';
+  $('review-back').hidden = run.state !== 'active';
+  $('export-confirm').hidden = true;
+
+  if (thumbObserver) thumbObserver.disconnect();
+  thumbObserver = 'IntersectionObserver' in window
+    ? new IntersectionObserver((entries) => {
+      for (const e of entries) if (e.isIntersecting) { thumbObserver.unobserve(e.target); loadThumb(e.target); }
+    }, { rootMargin: '200px' })
+    : null;
+
+  const list = $('review-steps');
+  if (!run.steps.length) {
+    list.replaceChildren(el('li', 'card pad hint', 'No steps captured.'));
+    return;
+  }
+  list.replaceChildren(...run.steps.map(stepCard));
+  if (focusSel) list.querySelector(focusSel)?.focus();
+}
+
+const cardSel = (s, cls) => `[data-step="${CSS.escape(s.id)}"] ${cls}`;
+
+function stepCard(s) {
+  const li = el('li', 'card pad stepcard');
+  li.dataset.step = s.id;
+  const head = el('div', 'stephead');
+  const isEditingName = editing && editing.stepId === s.id && editing.kind === 'name';
+
+  if (isEditingName) {
+    head.append(nameForm(s));
+  } else {
+    const h = el('h2', 'steptext');
+    h.append(el('span', 'num', `${s.number}.`), document.createTextNode(' '), el('span', null, s.text));
+    const pen = button('✎', 'icon edit-text', () => { editing = { stepId: s.id, kind: 'name' }; renderReview(cardSel(s, '.name-input')); },
+      `Edit step ${s.number} name`);
+    pen.title = 'Edit name';
+    head.append(h, pen);
+  }
+  head.append(statusMenu(s));
+  li.append(head);
+
+  if (s.editedInReview) li.append(el('span', 'tag', 'Edited in review'));
+
+  const isEditingStatus = editing && editing.stepId === s.id && editing.kind === 'status';
+  if (isEditingStatus) {
+    li.append(statusForm(s, editing.status));
+  } else {
+    if (s.expected) li.append(el('p', 'line', `Expected: ${s.expected}`));
+    if (s.actual) li.append(el('p', 'line', `Actual: ${s.actual}`));
+    if (s.status === 'blocked' && s.blockedCategory) li.append(el('p', 'line', `Reason: ${CATEGORY[s.blockedCategory] ?? s.blockedCategory}`));
+    if (s.reason) li.append(el('p', 'line', `Reason: ${s.reason}`));
+  }
+  if (s.attempts > 1) li.append(el('p', 'hint', `Attempts: ${s.attempts}`));
+  if (s.nameEdited) li.append(el('p', 'hint', 'Name edited in review.'));
+  for (const c of s.changes ?? []) {
+    li.append(el('p', 'hint', `Changed in review: ${STATUS[c.from]?.label ?? c.from} → ${STATUS[c.to]?.label ?? c.to}, ${c.at}.`));
+  }
+
+  const thumbs = el('ul', 'thumbs');
+  if (!s.images.length) thumbs.append(el('li', 'hint', 'No images for this step.'));
+  for (const img of s.images) {
+    const t = el('li', 'thumb');
+    const im = el('img');
+    im.alt = img.caption;
+    im.width = 160;
+    im.height = 100;
+    im.loading = 'lazy';
+    im.dataset.evidence = img.evidenceId;
+    const cap = el('span', 'hint', img.caption);
+    const rm = button('Remove', 'btn small', act(async () => {
+      run = await invoke('evidence_remove', { evidenceId: img.evidenceId });
+      renderReview();
+    }), `Remove ${img.fig}`);
+    t.append(im, cap, rm);
+    thumbs.append(t);
+    if (thumbCache.has(img.evidenceId)) im.src = thumbCache.get(img.evidenceId);
+    else if (thumbObserver) thumbObserver.observe(im); else loadThumb(im);
+  }
+  li.append(thumbs);
+  return li;
+}
+
+// ----- name edit -----
+
+function nameForm(s) {
+  const f = el('form', 'nameform grow');
+  const input = el('input', 'name-input');
+  input.value = s.text;
+  input.dir = 'auto';
+  input.setAttribute('aria-label', `Step ${s.number} name`);
+  const err = el('p', 'card-error');
+  err.setAttribute('role', 'alert');
+  const save = el('button', 'btn small primary', 'Save');
+  save.type = 'submit';
+  const cancel = button('Cancel', 'btn small', () => closeEdit(s, '.edit-text'));
+  input.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); closeEdit(s, '.edit-text'); } });
+  input.addEventListener('input', () => { err.textContent = ''; });
+  f.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const text = input.value.trim();
+    if (!text) { err.textContent = 'The step name cannot be empty.'; input.focus(); return; }
+    if (text === s.text) { closeEdit(s, '.edit-text'); return; }
+    save.disabled = true;
+    try {
+      run = await invoke('step_edit', { stepId: s.id, text });
+      closeEdit(s, '.edit-text');
+    } catch (e) {
+      err.textContent = String(e);
+      save.disabled = false;
+    }
+  });
+  const row = el('div', 'actions');
+  row.append(input, save, cancel);
+  f.append(row, err);
+  return f;
+}
+
+function closeEdit(s, focusCls) {
+  editing = null;
+  renderReview(cardSel(s, focusCls));
+}
+
+// ----- status dropdown (button + listbox popover) -----
+
+const STATUS_CHOICES = ['pass', 'fail', 'blocked', 'skipped', 'notRun'];
+let openMenu = null; // { pop, btn }
+
+function statusMenu(s) {
+  const wrap = el('div', 'status-wrap');
+  const info = STATUS[s.status] ?? STATUS.notRun;
+  const btn = el('button', 'status-menu');
+  btn.type = 'button';
+  btn.setAttribute('aria-haspopup', 'listbox');
+  btn.setAttribute('aria-expanded', 'false');
+  btn.setAttribute('aria-label', `Step ${s.number} status: ${info.label}. Change status`);
+  btn.append(chip(info), el('span', 'caret', '▾'));
+  btn.addEventListener('click', () => (openMenu && openMenu.btn === btn ? closeStatusMenu(true) : openStatusMenu(s, btn, wrap)));
+  btn.addEventListener('keydown', (ev) => {
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); openStatusMenu(s, btn, wrap); }
+  });
+  wrap.append(btn);
+  return wrap;
+}
+
+function openStatusMenu(s, btn, wrap) {
+  closeStatusMenu(false);
+  const pop = el('ul', 'listbox');
+  pop.setAttribute('role', 'listbox');
+  pop.setAttribute('aria-label', `Status for step ${s.number}`);
+  pop.tabIndex = -1;
+  for (const st of STATUS_CHOICES) {
+    const info = STATUS[st];
+    const o = el('li', 'option');
+    o.setAttribute('role', 'option');
+    o.id = `opt-${s.id}-${st}`;
+    o.dataset.value = st;
+    o.setAttribute('aria-selected', String(st === s.status));
+    if (st === 'notRun') {
+      o.setAttribute('aria-disabled', 'true');
+      o.title = 'A step nobody tested cannot be un-tested';
+    }
+    o.append(el('span', 'tick', st === s.status ? '✓' : ''), chip(info));
+    o.addEventListener('click', () => { if (st !== 'notRun') chooseStatus(s, st); });
+    o.addEventListener('pointermove', () => setActive(pop, o));
+    pop.append(o);
+  }
+  pop.addEventListener('keydown', (ev) => {
+    const opts = [...pop.querySelectorAll('[role=option]:not([aria-disabled=true])')];
+    const cur = opts.findIndex((o) => o.id === pop.getAttribute('aria-activedescendant'));
+    const move = (k) => { ev.preventDefault(); setActive(pop, opts[(k + opts.length) % opts.length]); };
+    if (ev.key === 'ArrowDown') move(cur + 1);
+    else if (ev.key === 'ArrowUp') move(cur - 1);
+    else if (ev.key === 'Home') move(0);
+    else if (ev.key === 'End') move(opts.length - 1);
+    else if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); if (opts[cur]) chooseStatus(s, opts[cur].dataset.value); }
+    else if (ev.key === 'Escape') { ev.preventDefault(); closeStatusMenu(true); }
+    else if (ev.key === 'Tab') closeStatusMenu(false);
+  });
+  wrap.append(pop);
+  btn.setAttribute('aria-expanded', 'true');
+  btn.setAttribute('aria-controls', pop.id = `lb-${s.id}`);
+  openMenu = { pop, btn };
+  const start = pop.querySelector(`[data-value="${s.status}"]:not([aria-disabled=true])`) || pop.querySelector('[role=option]');
+  setActive(pop, start);
+  pop.focus();
+}
+
+function setActive(pop, o) {
+  if (!o) return;
+  pop.querySelectorAll('.active').forEach((x) => x.classList.remove('active'));
+  o.classList.add('active');
+  pop.setAttribute('aria-activedescendant', o.id);
+  o.scrollIntoView({ block: 'nearest' });
+}
+
+function closeStatusMenu(focusBtn) {
+  if (!openMenu) return;
+  const { pop, btn } = openMenu;
+  openMenu = null;
+  pop.remove();
+  btn.setAttribute('aria-expanded', 'false');
+  if (focusBtn) btn.focus();
+}
+
+document.addEventListener('pointerdown', (ev) => {
+  if (openMenu && !openMenu.pop.contains(ev.target) && !openMenu.btn.contains(ev.target)) closeStatusMenu(false);
+});
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && current === 'review' && openMenu) closeStatusMenu(true);
+});
+
+async function chooseStatus(s, st) {
+  closeStatusMenu(false);
+  if (st === 'pass') {
+    try {
+      run = await invoke('review_set_status', { stepId: s.id, status: 'pass' });
+      editing = null;
+      renderReview(cardSel(s, '.status-menu'));
+    } catch (e) {
+      showError(e);
+      document.querySelector(cardSel(s, '.status-menu'))?.focus();
+    }
+    return;
+  }
+  editing = { stepId: s.id, kind: 'status', status: st };
+  renderReview(cardSel(s, '.edit-status select, .edit-status textarea'));
+}
+
+// ----- inline Fail / Blocked / Skipped form -----
+
+function statusForm(s, st) {
+  const f = el('form', 'edit-status stack');
+  const label = st === 'fail' ? 'Fail' : st === 'blocked' ? 'Blocked' : 'Skipped';
+  f.setAttribute('aria-label', `Mark step ${s.number} ${label}`);
+  let sel = null;
+  if (st === 'blocked') {
+    const l = el('label', 'f', 'Why is this step blocked?');
+    sel = el('select');
+    const first = el('option', null, 'Choose a reason…');
+    first.value = '';
+    sel.append(first);
+    for (const [v, t] of Object.entries(CATEGORY)) {
+      const o = el('option', null, t);
+      o.value = v;
+      sel.append(o);
+    }
+    sel.value = st === s.status && s.blockedCategory ? s.blockedCategory : '';
+    l.append(sel);
+    f.append(l);
+  }
+  const l2 = el('label', 'f', st === 'skipped' ? 'Reason for skipping' : 'Actual result (required)');
+  const ta = el('textarea');
+  ta.rows = 3;
+  ta.dir = 'auto';
+  ta.placeholder = st === 'skipped' ? 'Why is this step skipped?' : 'What happened instead?';
+  // Prefill only when correcting the same status; a new status starts empty so
+  // e.g. a Blocked reason never carries over into a Skip reason.
+  const same = st === s.status;
+  ta.value = !same ? '' : st === 'skipped' ? s.reason || '' : s.actual || '';
+  l2.append(ta);
+  f.append(l2);
+  const err = el('p', 'card-error');
+  err.setAttribute('role', 'alert');
+  const save = el('button', 'btn small primary', `Save as ${label}`);
+  save.type = 'submit';
+  const cancel = button('Cancel', 'btn small', () => closeEdit(s, '.status-menu'));
+  const row = el('div', 'actions end');
+  row.append(cancel, save);
+  f.append(err, row);
+  f.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); closeEdit(s, '.status-menu'); } });
+  f.addEventListener('input', () => { err.textContent = ''; });
+  f.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const text = ta.value.trim();
+    const args = { stepId: s.id, status: st };
+    if (st === 'skipped') args.reason = text; else args.actual = text;
+    if (sel && sel.value) args.category = sel.value;
+    save.disabled = true;
+    try {
+      run = await invoke('review_set_status', args);
+      closeEdit(s, '.status-menu');
+    } catch (e) {
+      err.textContent = String(e);
+      save.disabled = false;
+    }
+  });
+  return f;
+}
+
+async function loadThumb(im) {
+  try {
+    const src = await invoke('evidence_thumb', { evidenceId: im.dataset.evidence });
+    if (typeof src === 'string' && src.startsWith('data:image/')) {
+      thumbCache.set(im.dataset.evidence, src);
+      im.src = src;
+    }
+  } catch (e) {
+    showError(e);
+  }
+}
+
+$('review-back').addEventListener('click', act(async () => {
+  await mode('bar');
+  showBar();
+}));
+
+// ---------- export and done ----------
+
+async function doExport(confirmNotRun) {
+  $('export').disabled = true;
+  $('review-msg').textContent = 'Exporting…';
+  try {
+    const r = await invoke('export_run', { confirmNotRun });
+    $('review-msg').textContent = '';
+    if (r.needsConfirm) {
+      const n = r.needsConfirm.notRun;
+      $('confirm-text').textContent = `${n} ${n === 1 ? 'step is' : 'steps are'} Not run. Export anyway?`;
+      $('export-confirm').hidden = false;
+      $('confirm-ok').focus();
+      return;
+    }
+    showDone(r);
+  } catch (e) {
+    $('review-msg').textContent = '';
+    throw e;
+  } finally {
+    $('export').disabled = false;
+  }
+}
+
+$('export').addEventListener('click', act(() => doExport(false)));
+$('confirm-ok').addEventListener('click', act(() => { $('export-confirm').hidden = true; return doExport(true); }));
+$('confirm-cancel').addEventListener('click', () => { $('export-confirm').hidden = true; $('export').focus(); });
+
+function showDone(r) {
+  const o = OVERALL[r.overall] ?? OVERALL.incomplete;
+  const c = $('done-chip');
+  c.className = `chip ${o.cls}`;
+  c.textContent = `Overall: ${o.label}`;
+  $('done-version').textContent = r.version > 1 ? `Version ${r.version}` : '';
+  $('done-report').textContent = r.reportName;
+  $('done-folder').textContent = r.folder;
+  $('done-warning').hidden = !r.warning;
+  $('done-warning').textContent = r.warning ?? '';
+  const retest = r.overall === 'failed' || r.overall === 'blocked';
+  $('retest').hidden = !retest;
+  $('retest-hint').hidden = !retest;
+  show('done');
+}
+
+$('open-folder').addEventListener('click', act(() => invoke('open_output', { what: 'folder' })));
+// Done → Review: the run may have been dropped from memory, so reopen it first.
+$('done-review').addEventListener('click', act(async () => {
+  const v = await invoke('run_view');
+  if (v && (!run || v.runId === run.runId)) run = v;
+  else if (run) run = await invoke('run_resume', { runId: run.runId });
+  else throw 'This run is no longer open. Open it from Recent runs on Home.';
+  showReview();
+}));
+$('open-report').addEventListener('click', act(() => invoke('open_output', { what: 'report' })));
+
+$('retest').addEventListener('click', act(async () => {
+  run = await invoke('retest_start');
+  await mode('bar');
+  showBar();
+}));
+
+$('home-btn').addEventListener('click', act(async () => {
+  await invoke('go_home');
+  run = null;
+  await goHomeScreen();
+}));
+
+$('bar').querySelector('.error').addEventListener('click', clearError);
+
+start();
