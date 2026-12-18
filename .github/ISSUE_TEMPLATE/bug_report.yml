@@ -1,0 +1,26 @@
+name: Bug report
+description: Something does not work as described
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. …\n2. …"
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: DocGen version, OS and version, browser (if API evidence)
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: "Please remove personal data from screenshots and logs. Security issues: see SECURITY.md, do not file them here."
