@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Testmate DocGen prototype</title>
+<meta name="claude:search" content="A clickable prototype of Testmate DocGen, a desktop tool that captures step-by-step test evidence and builds a report. First launch, load test cases, capture each step with a hotkey, mark pass, fail, blocked or skip, attach failing API calls, review, run a privacy check, export and optionally upload to Jira, retest failed cases. Looks like a desktop app window with a floating two-row capture bar; switch between macOS and Windows. Also called a UI mock-up, interactive wireframe or app demo.">
+<style>
+:root{color-scheme:light dark;
+--canvas:light-dark(#f6f7f9,#12141a);--surface:light-dark(#fff,#1b1e25);--subtle:light-dark(#f1f3f6,#242832);--line:light-dark(#dde1e7,#333844);
+--ink:light-dark(#16181d,#eef0f4);--muted:light-dark(#5b6270,#a3aab6);--accent:light-dark(#2d5bff,#6f8cff);--accent-bg:light-dark(#e8eeff,#1e2747);
+--pass:light-dark(#1f8a4c,#4cc983);--pass-bg:light-dark(#e6f4ec,#163323);--fail:light-dark(#c8322e,#ff7a72);--fail-bg:light-dark(#fbeaea,#3a1a1a);
+--blk:light-dark(#8a5100,#f0b04a);--blk-bg:light-dark(#fff3df,#3a2a10);--skip:light-dark(#5b6270,#a3aab6);--skip-bg:light-dark(#eef0f3,#2a2e37);
+--bar:#1c1f26;--bar2:#2a2e37;--bartext:#f3f4f6;--barmuted:#b4bac5;--stage:light-dark(#dfe3ea,#0b0c10);
+--sans:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,Roboto,"Helvetica Neue",Arial,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--stage);color:var(--ink);font:14px/1.45 var(--sans);overflow-x:clip}
+button,input,textarea,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.top{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;padding:12px max(16px,3vw);background:var(--surface);border-bottom:1px solid var(--line)}
+.top h1{font-size:16px;margin:0;font-weight:700}
+.top p{margin:0;color:var(--muted);font-size:13px;flex:1 1 260px}
+.seg{display:inline-flex;background:var(--subtle);border-radius:8px;padding:3px}
+.seg button{border:0;background:none;padding:7px 12px;border-radius:6px;min-height:34px;font-weight:500;color:var(--muted)}
+.seg button[aria-pressed=true]{background:var(--surface);color:var(--ink);box-shadow:0 1px 2px #0002}
+.flow{display:flex;gap:6px;overflow-x:auto;padding:10px max(16px,3vw);background:var(--surface);border-bottom:1px solid var(--line)}
+.flow button{flex:none;border:1px solid var(--line);background:var(--surface);border-radius:16px;padding:6px 12px;font-size:13px;color:var(--muted)}
+.flow button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.stagewrap{padding:clamp(12px,3vw,32px) max(16px,3vw)}
+.win{max-width:1200px;margin:0 auto;background:var(--canvas);border-radius:10px;box-shadow:0 14px 40px #0003;overflow:hidden;min-height:680px;display:flex;flex-direction:column;position:relative}
+.tbar{display:flex;align-items:center;gap:8px;padding:9px 14px;background:var(--surface);border-bottom:1px solid var(--line);font-size:12px;color:var(--muted);font-weight:500}
+.tbar .t{flex:1;text-align:center}
+.dots{display:flex;gap:8px}.dots i{width:12px;height:12px;border-radius:50%;display:block}
+.wctl{display:flex;gap:18px;font-size:13px}
+.body{padding:clamp(16px,2.4vw,28px);display:flex;flex-direction:column;gap:18px;flex:1}
+h2{font-size:22px;line-height:1.15;margin:0;font-weight:600}
+.sub{color:var(--muted);margin:2px 0 0}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.end{justify-content:flex-end}
+.grow{flex:1}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:10px}
+.pad{padding:18px}
+.btn{border:1px solid transparent;border-radius:6px;padding:8px 14px;min-height:36px;font-weight:500;background:var(--subtle)}
+.btn.p{background:var(--accent);color:#fff}.btn.s{background:var(--surface);border-color:var(--line)}.btn.d{background:var(--fail);color:#fff}
+.btn.sm{padding:4px 10px;min-height:30px;font-size:12px;margin-left:6px}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.link{border:0;background:none;color:var(--accent);font-weight:500;padding:4px}
+.chip{display:inline-flex;align-items:center;gap:4px;border-radius:10px;padding:2px 8px;font-size:12px;font-weight:600;white-space:nowrap}
+.Passed{background:var(--pass-bg);color:var(--pass)}.Failed{background:var(--fail-bg);color:var(--fail)}.Blocked{background:var(--blk-bg);color:var(--blk)}.Skipped,.Notrun{background:var(--skip-bg);color:var(--skip)}
+.banner{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:12px 16px;border-radius:8px;background:var(--accent-bg)}
+.drop{border:1.5px dashed var(--accent);border-radius:10px;padding:22px;text-align:center;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:center;background:var(--surface)}
+.rfiles{display:flex;flex-wrap:wrap;gap:4px 12px;justify-content:center;align-items:center;margin-top:4px;font-size:13px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,340px);gap:16px}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,380px);gap:20px;flex:1}
+.g2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px 12px}
+table{width:100%;border-collapse:collapse}
+th{font-size:12px;color:var(--muted);text-align:left;font-weight:600;background:var(--subtle);padding:8px 16px}
+td{padding:8px 16px;border-top:1px solid var(--line)}
+.list button.item{display:flex;width:100%;gap:12px;align-items:center;text-align:left;border:0;border-top:1px solid var(--line);background:var(--surface);padding:9px 16px;min-height:42px}
+.list button.item.sel{background:var(--accent-bg)}
+.cb{width:16px;height:16px;border-radius:4px;border:1px solid var(--line);flex:none;background:var(--surface);display:inline-grid;place-items:center;font-size:12px;line-height:1;color:#fff}
+.cb.on{background:var(--accent);border-color:var(--accent)}
+label.f{display:flex;flex-direction:column;gap:5px;font-size:12px;font-weight:500;color:var(--muted)}
+label.f input,label.f select,textarea,.inp{font-size:14px;padding:7px 10px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink);width:100%}
+label.f input:disabled{background:var(--subtle)}
+.hint{font-size:12px;color:var(--muted)}
+.src{font-size:12px;color:var(--accent);font-weight:500}
+.note{padding:10px 12px;border-radius:8px;font-size:13px}
+.n-ok{background:var(--pass-bg);color:var(--pass)}.n-warn{background:var(--blk-bg);color:var(--blk)}.n-bad{background:var(--fail-bg);color:var(--fail)}.n-info{background:var(--subtle);color:var(--muted)}
+kbd{font:12px var(--mono);background:var(--subtle);border:1px solid var(--line);border-radius:4px;padding:1px 5px;white-space:nowrap;color:var(--ink)}
+kbd.recing{border-color:var(--accent);color:var(--accent)}
+.mono{font-family:var(--mono);font-size:12px}
+/* app under test */
+.aut{position:relative;flex:1;background:#fff;color:#16181d;min-height:640px;overflow:hidden}
+.aut .url{background:#eceef2;padding:12px 16px 12px 120px;font-size:12px;color:#5b6270}
+.aut .page{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,360px);gap:40px;padding:36px clamp(16px,5vw,70px) 170px}
+.aut h3{font-size:26px;margin:0 0 18px}
+.aut .fld{margin-bottom:16px}.aut .fld span{display:block;font-size:12px;color:#5b6270;margin-bottom:4px}.aut .fld div{border:1px solid #cfd3da;border-radius:6px;padding:9px 12px}
+.aut .err{background:#fbeaea;color:#c8322e;border-radius:6px;padding:12px 14px;font-weight:500}
+.aut .sum{background:#f6f7f9;border-radius:10px;padding:20px;font-weight:500;align-self:start}
+.aut .shop{display:flex;gap:16px;align-items:center;padding:10px clamp(16px,5vw,70px);background:#1d3b8f;color:#fff;flex-wrap:wrap}
+.aut .logo{font-size:18px}.aut .sbox{flex:1 1 220px;display:flex;justify-content:space-between;background:#fff;color:#5b6270;border-radius:6px;padding:8px 12px;font-size:13px}
+.aut .cart{font-weight:600}.aut .cart b{background:#ffc93c;color:#16181d;border-radius:9px;padding:0 6px;margin-left:4px}
+.aut .pagew{padding:28px clamp(16px,5vw,70px) 170px}.aut .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:16px}
+.aut .prod{display:flex;flex-direction:column;gap:4px;font-size:13px}.aut .prod span{color:#1f8a4c;font-size:12px}
+.aut .pimg{height:120px;border-radius:8px;background:radial-gradient(circle at 50% 45%,#3a3f4b 0 22%,#cfd5df 23% 30%,#eef1f5 31%)}.aut .pimg.big{height:220px;width:min(260px,100%)}
+.aut .pr{color:#16181d}.aut .page2{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start}
+.aut .buy{display:inline-block;background:#ffc93c;color:#16181d;font-weight:600;border-radius:6px;padding:10px 18px;margin-top:6px}
+.flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s}
+.flash.go{opacity:.85;transition:none}
+/* capture bar: two rows, max 480 x 112 */
+.cbwrap{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:8px;z-index:2;width:480px;max-width:calc(100% - 24px)}
+.cbar{width:100%;max-width:480px;max-height:112px;background:var(--bar);color:var(--bartext);border-radius:12px;padding:8px 10px;box-shadow:0 10px 28px #0005;display:flex;flex-direction:column;gap:6px;overflow:hidden}
+.cbar .r1{display:flex;align-items:center;gap:10px;font-size:12px;min-height:28px}
+.cbar .sn{display:flex;flex-direction:column;gap:4px;font-weight:700;color:var(--barmuted);white-space:nowrap;flex:none}
+.prog{display:block;width:64px;height:4px;border-radius:2px;background:var(--bar2);overflow:hidden}.prog i{display:block;height:100%;background:#6f8cff}
+.cbar .stx{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px;font-weight:500}
+.cbar .ic{white-space:nowrap;color:var(--barmuted);font-weight:600;flex:none}
+.cbar .r2{display:flex;align-items:center;gap:3px}
+.cbar button,.pop button{border:0;background:var(--bar2);color:var(--bartext);border-radius:7px;padding:6px 8px;font-size:12px;font-weight:600;min-height:32px;white-space:nowrap}
+.cbar .r2 .res{flex:1 0 auto;padding:6px 6px}.cbar #prev,.cbar #next,.cbar #more{padding:6px 8px}
+.cbar button.cap,.pop button.cap{background:#2d5bff;color:#fff}
+.cbar button.lnk{background:none;color:#a9b9ff;padding:2px 4px;min-height:24px;flex:none}
+.cbar button:disabled,.pop button:disabled{opacity:.45;cursor:not-allowed}
+.cbar .sep{width:1px;height:22px;background:#3a3f4b;flex:none;margin:0 2px}
+.cbar .splitb{display:flex;gap:1px;flex:none}.cbar .splitb button:first-child{border-radius:7px 0 0 7px}.cbar .splitb button:last-child{border-radius:0 7px 7px 0;padding:6px 7px}
+.cbmin{display:flex;gap:8px;align-items:center;background:var(--bar);color:var(--bartext);border-radius:20px;padding:4px 6px 4px 14px;box-shadow:0 10px 28px #0005;font-size:12px;font-weight:600}
+.cbmin button{border:0;background:var(--bar2);color:var(--bartext);border-radius:16px;padding:6px 10px;font-size:12px;font-weight:600}
+.pop{background:var(--bar);color:var(--bartext);border-radius:10px;padding:6px;box-shadow:0 10px 28px #0005;display:flex;flex-direction:column;gap:2px;width:300px;font-size:12px}
+.pop button{background:none;text-align:left;font-size:13px;font-weight:500;min-height:34px;padding:7px 10px}
+.pop button:hover,.pop button:focus-visible,.pop button[aria-pressed=true]{background:var(--bar2)}
+.pop .h{color:var(--barmuted);font-weight:600;padding:4px 10px}
+.pop .tx{padding:2px 10px 6px;font-size:13px}
+.pop kbd{background:var(--bar2);border-color:#3a3f4b;color:var(--bartext)}
+.toast{position:absolute;z-index:20;display:flex;gap:10px;align-items:center;background:var(--bar);color:var(--bartext);border-radius:8px;padding:8px 12px;font-size:13px;font-weight:500;box-shadow:0 10px 28px #0005;right:24px;top:56px;max-width:min(460px,calc(100% - 48px))}
+.toast button{border:0;background:none;color:#a9b9ff;font-weight:600;padding:4px 6px;border-radius:4px}
+.mini{width:44px;height:28px;border-radius:3px;background:#e6e9ee;position:relative;flex:none}
+/* fail panel */
+.fp{position:absolute;left:clamp(8px,6%,120px);bottom:128px;width:min(480px,calc(100% - 16px));height:420px;background:var(--surface);color:var(--ink);border-radius:12px;box-shadow:0 12px 36px #0006;display:flex;flex-direction:column;overflow:hidden;z-index:3}
+.fp header{display:flex;align-items:center;gap:8px;padding:8px 16px;background:var(--fail-bg);color:var(--fail);font-weight:600}
+.tabs{display:flex;gap:18px;padding:0 16px;border-bottom:1px solid var(--line)}
+.tabs button{border:0;background:none;padding:9px 0;font-size:13px;font-weight:500;color:var(--muted);border-bottom:2px solid transparent;min-height:36px}
+.tabs button[aria-selected=true]{color:var(--accent);border-color:var(--accent);font-weight:600}
+.fp .bd{flex:1;overflow:auto;padding:10px 16px;display:flex;flex-direction:column;gap:8px}
+.fp footer{display:flex;gap:8px;align-items:center;padding:9px 16px;background:var(--subtle)}
+.api{display:flex;gap:8px;align-items:center;padding:6px;border-radius:6px;border:0;background:none;width:100%;text-align:left;font-size:12px}
+.api:hover,.api.cur{background:var(--accent-bg)}
+.mt{font-size:12px;font-weight:700;background:var(--subtle);color:var(--muted);border-radius:4px;padding:1px 5px;flex:none}
+.api .u{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.api .s{font-weight:600;white-space:nowrap}.api .x{color:var(--muted);white-space:nowrap}
+.search{display:flex;gap:8px;align-items:center;border:1px solid var(--accent);border-radius:6px;padding:0 10px}
+.search input{border:0;background:none;padding:7px 0;flex:1;outline:0;font-size:14px}
+.kv{gap:8px;flex-wrap:nowrap;margin-bottom:6px}.kv .inp{padding:5px 8px;font-size:13px}
+.pv{position:absolute;bottom:128px;width:min(440px,calc(100% - 16px));height:420px;background:var(--surface);color:var(--ink);border-radius:12px;box-shadow:0 12px 36px #0006;display:flex;flex-direction:column;overflow:hidden;z-index:3;left:calc(clamp(8px,6%,120px) + 490px)}
+.pv pre{margin:0;flex:1;overflow:auto;background:var(--subtle);padding:12px 16px;font:12px/1.6 var(--mono)}
+.pv .mask{color:var(--blk)}
+/* review */
+.thumbs{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-start}
+.thumb{width:180px;display:flex;flex-direction:column}.thumb .im{height:112px;border-radius:6px;border:1px solid var(--line);background:#e6e9ee;position:relative;overflow:hidden}
+.thumb .im:before{content:"";position:absolute;left:10px;top:12px;width:55%;height:8px;background:#c3c8d0}.thumb .im:after{content:"";position:absolute;left:10px;top:30px;width:75%;height:40px;background:#fff;border-radius:3px;box-shadow:0 52px 0 -30px #f5c9c9}
+.stamp{position:absolute;z-index:1;background:#000b;color:#fff;font:600 12px/1.3 var(--sans);padding:2px 5px;border-radius:3px;max-width:calc(100% - 8px)}
+.stamp.below{position:static;display:block;max-width:none;border-radius:0 0 6px 6px;background:#16181d;padding:3px 6px}
+.impb{position:absolute;left:4px;top:4px;z-index:1;background:var(--accent);color:#fff;font-size:12px;font-weight:600;padding:1px 6px;border-radius:4px}
+.thumb>span{font-size:12px;color:var(--muted);margin-top:3px}
+.opt{display:flex;flex-direction:column;gap:8px;padding:14px 16px;border-top:1px solid var(--line)}.opt:first-child{border-top:0}.opt h4{margin:0;font-size:14px}.radios{display:flex;flex-wrap:wrap;gap:8px}.radios label{display:flex;gap:8px;align-items:center;border:1px solid var(--line);border-radius:8px;padding:8px 12px;min-height:40px;background:var(--surface)}.radios label:has(input:checked){border-color:var(--accent);background:var(--accent-bg)}.prev{font:12px var(--mono);background:var(--subtle);border-radius:6px;padding:8px 10px;overflow-wrap:anywhere}
+.fchip{display:inline-flex;gap:6px;align-items:center;border:1px solid var(--line);border-radius:14px;padding:4px 10px;font-size:12px;font-weight:500;background:var(--surface)}
+.steps button.item{flex-wrap:nowrap}
+.att{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--line);border-radius:8px;font-size:13px}
+/* privacy check */
+.pcgrid{display:flex;flex-wrap:wrap;gap:10px}
+.pci{width:118px;display:flex;flex-direction:column;gap:2px;font-size:12px}
+.pci .im{height:60px;border-radius:6px;border:1px solid var(--line);background:#e6e9ee}
+.pci.flag .im{border:2px solid var(--blk)}
+.pci.out .im{opacity:.45;background:repeating-linear-gradient(45deg,#e6e9ee 0 6px,#cfd3da 6px 12px)}
+.pci .link{padding:2px 0;text-align:left;font-size:12px}
+.frow{gap:10px;font-size:13px;flex-wrap:nowrap}
+/* side panel */
+.spwrap{padding-right:380px}.sp{position:absolute;top:0;right:0;bottom:0;width:min(380px,100%);background:var(--surface);color:var(--ink);border-left:1px solid var(--line);padding:16px;display:flex;flex-direction:column;gap:12px;overflow:auto}
+.modalbg{flex:1;background:#1e2128;display:grid;place-items:center;padding:24px;min-height:640px}
+.modal{background:var(--surface);color:var(--ink);border-radius:14px;padding:26px;max-width:640px;width:100%;display:flex;flex-direction:column;gap:14px;box-shadow:0 12px 36px #0006}
+.ov{position:absolute;inset:0;z-index:15;background:#0008;display:grid;place-items:center;padding:20px}
+.ov .modal{max-height:calc(100% - 20px);overflow:auto}
+.stepper{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.stepper b{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;font-size:12px;background:var(--subtle);color:var(--muted)}
+.stepper .done b{background:var(--pass);color:#fff}.stepper .now b{background:var(--accent);color:#fff}
+.stepper .sl{width:24px;height:1px;background:var(--line)}
+.code{font-size:34px;font-weight:700;color:var(--accent);letter-spacing:2px}
+.nav{display:flex;flex-direction:column;gap:2px;padding:12px;background:var(--surface);border-right:1px solid var(--line);width:220px;flex:none}
+.nav button{text-align:left;border:0;background:none;padding:9px 10px;border-radius:6px;min-height:38px}
+.nav button.on{background:var(--accent-bg);color:var(--accent);font-weight:600}
+.masks{display:flex;flex-wrap:wrap;gap:6px}
+.legend{max-width:1200px;margin:14px auto 0;color:var(--muted);font-size:13px}
+@media(max-width:860px){.spwrap{padding-right:0}.two,.split,.g2{grid-template-columns:minmax(0,1fr)!important}.aut .page{grid-template-columns:minmax(0,1fr)}.pv{left:8px;bottom:560px}.nav{width:100%;flex-direction:row;overflow-x:auto;border-right:0;border-bottom:1px solid var(--line)}.nav button{flex:none}.setw{flex-direction:column}}
+@media(prefers-reduced-motion:reduce){.flash{transition:none}}
+</style>
+</head>
+<body>
+<div class="top">
+  <h1>Testmate DocGen prototype</h1>
+  <p>Click through the real flow: first launch, start a run, capture steps, fail one with API evidence, review, privacy check, export, retest. Sample data throughout.</p>
+  <div class="seg" role="group" aria-label="Platform"><button id="os-mac" aria-pressed="true">macOS</button><button id="os-win" aria-pressed="false">Windows</button></div>
+  <a class="btn s" href="#flow-video" style="text-decoration:none">Watch the flow video</a><button class="btn s" id="reset">Reset demo</button>
+</div>
+<nav class="flow" id="flow" aria-label="Screens"></nav>
+<main class="stagewrap"><div class="win" id="win"></div>
+<p class="legend" id="legend"></p></main>
+<section id="flow-video" class="stagewrap" style="padding-top:0"><div style="max-width:1200px;margin:0 auto"><h2 style="margin:8px 0 4px">Flow video</h2><p class="sub" style="margin-bottom:12px">The same prototype clicked through end to end: first launch, capture, a failed step with its API call, a blocked step with a reason, review, privacy check, export, retest, the no-Jira path, Windows settings, pairing and the browser edition.</p><video controls preload="metadata" src="testmate-docgen-flow.mp4" style="width:100%;border-radius:10px;background:#000"></video></div></section>
+
+<script>
+{
+const S={first:'First launch',empty:'Empty Home',home:'Home',setup:'Run setup',capture:'Capture',review:'Review',export:'Export',done:'Done',prefs:'Settings',connect:'Connect browser',browser:'Browser edition'};
+const HASH={first:'first-launch',empty:'home-empty',home:'home',setup:'run-setup',capture:'capture',review:'review',export:'export',done:'done',prefs:'preferences',connect:'connect-browser',browser:'browser-edition'};
+const STEPS=[['Search for “wireless headphones”','Matching products are listed with price and rating.'],['Open a product and add it to the cart','Cart count shows 1.'],['Open the cart and click Proceed to checkout','Delivery address page opens.'],['Enter the delivery address and continue','Address is saved and the payment step opens.'],['Pay with the test card','Payment succeeds.'],['See the order confirmation','Order ID and delivery date are shown.'],['Receive the order email','Email arrives within 2 min.'],['Open My orders','The order is listed.'],['Cancel the order','Cancellation and refund are shown.']];
+const CASES=[['TC-012','Search and filter products',7,'P1'],['TC-013','Apply a coupon',5,'P2'],['TC-014','Place an order as a guest',9,'P0'],['TC-015','Pay with a saved card',8,'P1'],['TC-016','Payment declined',6,'P1'],['TC-017','Cancel an order',5,'P2']];
+const CALLS=[
+{id:1,m:'POST',u:'/api/v2/checkout/confirm',s:500,ms:812,t:-1.2,cid:'7f3c-91ab-44e2',pre:true,body:'{\n  "error": "PAYMENT_PROVIDER_TIMEOUT",\n  "orderId": "OD-55120",\n  "address": {\n    "phone": "M:phone",\n    "pincode": "560001"\n  },\n  "paymentToken": "M:token",\n  "retryable": true\n}',masked:2},
+{id:2,m:'POST',u:'/api/v2/checkout/payment-intent',s:0,ms:0,t:-0.4,cid:'a12e-0c4d',body:'(pending: no response yet)',masked:0},
+{id:3,m:'OPTIONS',u:'/api/v2/checkout/confirm',s:204,ms:31,t:-1.3,cid:'',body:'(CORS preflight)',masked:0},
+{id:4,m:'GET',u:'/api/v2/checkout/cart/8841',s:200,ms:94,t:-3.4,cid:'55d0-77aa',body:'{\n  "cartId": 8841,\n  "items": [{"sku": "HP-9917", "qty": 1}],\n  "total": 2499\n}',masked:0},
+{id:5,m:'POST',u:'/graphql · ApplyCoupon',s:200,ms:120,t:-6.0,cid:'b9e1-2f30',body:'{\n  "data": {"applyPromo": {"ok": false, "reason": "EXPIRED"}}\n}',masked:0},
+{id:6,m:'GET',u:'/api/v2/delivery/check?pincode=560001',s:200,ms:66,t:-8.1,cid:'',body:'{"deliverable": true, "days": 2} (×14 polled calls grouped)',masked:0,group:14},
+{id:7,m:'GET',u:'/api/v2/user/session',s:401,ms:45,t:-9.7,cid:'c0a4-11f8',body:'{"error":"TOKEN_EXPIRED"}',masked:0},
+{id:8,m:'POST',u:'/api/v2/auth/refresh',s:200,ms:140,t:-9.6,cid:'c0a4-11f9',body:'{\n  "accessToken": "M:token",\n  "expiresIn": 900\n}',masked:1},
+{id:9,m:'GET',u:'/static/config.json',s:304,ms:12,t:-14.2,cid:'',body:'(from cache)',masked:0},
+{id:10,m:'POST',u:'/api/v2/events (beacon)',s:204,ms:20,t:-15.0,cid:'',body:'(no body)',masked:0},
+{id:11,m:'GET',u:'/api/v2/products/HP-9917',s:200,ms:210,t:-21.5,cid:'d71b-3e02',body:'{"sku": "HP-9917", "name": "Wireless headphones", "price": 2499}',masked:0}];
+const CONSOLE=[['error','Uncaught (in promise) PaymentError: provider timeout',1],['error','Failed to load resource: 500 /api/v2/checkout/confirm',1],['warn','[deprecation] Synchronous XHR on the main thread',3]];
+const REASONS=['Environment down','Test data','OTP/Captcha','Third party','Other'];
+const MASK=['authorization','cookie','set-cookie','password','token','secret','otp','cvv','cvc','pan','expiry','upi','iban','account','email','phone','address'];
+const JRX=/^[A-Z][A-Z0-9]{1,9}-\d+$/;
+const FLAG='4.1';
+const mkStep=(d,e)=>({d,e,st:'Not run',imgs:0,imp:0,api:[],con:false,note:'',draft:'',bug:'',reason:'',data:[],attempts:[],pending:false});
+const fresh=()=>({v:3,cfg:{area:'Full screen',screen:'Screen with the app under test',delay:'Off',stamp:false,tz:'Local time with offset (14:41:08 +05:30)',datefmt:'2026-12-18 (YYYY-MM-DD)',pos:'Below the image',stampStep:true,stampUser:false,fmt:'PNG (lossless)',dir:'~/Testmate DocGen Results',sub:'{date}/{case}',pattern:'{case}_{title}_{result}_{date}_{time}',docx:true,pdf:true,appendix:true,zip:false,lang:'English (US)',theme:'System',login:false,updates:false},
+ hk:{},hkc:{},rec:null,scene:'home',os:'mac',quick:false,sample:false,qtitle:'Quick run – untitled 14:41',cases:{'TC-012':true,'TC-014':true,'TC-015':true},caseQ:'',jira:'QA-1423',jiraOn:true,cred:true,tester:'priya.n',
+ steps:STEPS.map(([d,e])=>mkStep(d,e)),cur:3,resumed:true,discardAsk:false,rv:null,
+ fp:null,toast:null,dlg:null,menu:null,more:false,collapsed:false,once:null,reason:null,rmenu:false,
+ netFail:false,pc:{out:{},files:{},ok:false},uploaded:null,pushed:false,retestOf:'',prefTab:'Capture and hotkeys',tested:false,pair:1,fl:0,flGrant:false,
+ recent:[{t:'Place an order as a guest (TC-014)',n:9,r:'Failed',j:'up',key:'QA-1423',w:'Today 14:32'},{t:'Sign in with OTP (TC-002)',n:6,r:'Passed',j:'up',key:'QA-1401',w:'Today 11:05'},{t:'Return and refund (TC-031)',n:12,r:'Blocked',j:'queued',key:'QA-1388',w:'Yesterday'},{t:'Quick run – sale banner',n:4,r:'Passed',j:'none',key:'',w:'Mon 16:20'}],
+ files:[['store_regression.xlsx','Today'],['checkout_smoke.csv','Yesterday'],['guest_orders.txt','Mon']],
+ meta:{url:'https://staging.demo-store.example',build:'web 2026.12.18-rc2 · commit a1b2c3d',acct:'guest-qa-07 · Guest buyer',locale:'en-IN · INR',browser:'Chrome 131 · 1440×900 · 100%'},
+ sp:{cur:3,res:['Pass','Pass','Pass','Not run']}});
+const seed=s=>{[0,1,2].forEach(i=>{s.steps[i].st='Pass';s.steps[i].imgs=i===1?2:1});return s};
+let st=window.claude?.hot?.data?.st;if(!st||st.v!==3)st=seed(fresh());
+const $=i=>document.getElementById(i);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const mac=()=>st.os==='mac';
+const DK={mac:{cap:'⇧⌘F8',reg:'⇧⌘F9',res:'⇧⌘F10',bar:'⇧⌘F7'},win:{cap:'Ctrl+Shift+F8',reg:'Ctrl+Shift+F9',res:'Ctrl+Shift+F10',bar:'Ctrl+Shift+F7'}};
+const SYS={mac:{'⇧⌘3':'the macOS screenshot','⇧⌘4':'the macOS area screenshot','⇧⌘5':'the macOS screenshot toolbar','⌘Q':'Quit','⌘C':'Copy','⌘V':'Paste','⌘W':'Close window'},win:{'Ctrl+Shift+Esc':'Task Manager','Ctrl+C':'Copy','Ctrl+V':'Paste','Ctrl+W':'Close tab','Ctrl+Shift+T':'Reopen closed tab','Win+Shift+S':'Snipping Tool'}};
+const HK=[['Capture','cap'],['Region capture','reg'],['Result menu (then P, F, B, K)','res'],['Show or hide bar','bar']];
+const key=k=>{if(k==='go')return mac()?'⌘↵':'Ctrl+Enter';if(k==='stop')return mac()?'⇧⌘↵':'Ctrl+Shift+Enter';const v=st.hk[st.os+k];return v===undefined?DK[st.os][k]:v};
+const CLS={Pass:'Passed',Passed:'Passed',Fail:'Failed',Failed:'Failed',Blocked:'Blocked',Skipped:'Skipped','Not run':'Notrun'};
+const ICON={Pass:'✓',Passed:'✓',Fail:'✕',Failed:'✕',Blocked:'■',Skipped:'↷','Not run':'○'};
+const chip=s=>`<span class="chip ${CLS[s]||'Notrun'}">${ICON[s]||''} ${esc(s)}</span>`;
+const overall=()=>{const a=st.steps.map(x=>x.st);if(a.includes('Fail'))return'Failed';if(!a.length||a.includes('Blocked')||a.includes('Not run'))return'Blocked';return'Passed'};
+const baseTitle=()=>st.sample?'Sample run – Demo Store':st.quick?st.qtitle:'Place an order as a guest (TC-014)';
+const title=()=>(st.retestOf?'Retest · ':'')+baseTitle();
+const caseId=()=>st.quick?'QUICK':st.sample?'SAMPLE':'TC-014';
+const slug=s=>String(s).replace(/\(.*?\)/g,'').replace(/^Retest · /,'').trim().replace(/[^A-Za-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,40)||'NA';
+const TOK={case:()=>caseId(),title:()=>slug(baseTitle()),result:()=>overall(),date:()=>'2026-12-18',time:()=>'1441',tester:()=>st.tester||'NA',env:()=>'Staging'};
+const outName=()=>st.cfg.pattern.replace(/\{(\w+)\}/g,(m,k)=>TOK[k]?TOK[k]():m);
+const badTok=()=>(st.cfg.pattern.match(/\{(\w+)\}/g)||[]).filter(m=>!TOK[m.slice(1,-1)]);
+const outDir=()=>{const d=mac()?st.cfg.dir:st.cfg.dir.replace(/^~\//,'%USERPROFILE%\\');const sub=st.cfg.sub==='One folder for all'?'':st.cfg.sub.replace('{date}','2026-12-18').replace('{case}',caseId()).replace('{project}','QA');return d+(sub?'/'+sub:'')+'/'};
+const filePrev=()=>{const b=badTok();return b.length?'Unknown field '+b.join(' ')+' — fix the pattern to save':outDir()+outName()+'.docx'};
+const exportFiles=()=>{const c=st.cfg,b=outName(),f=[];if(c.docx)f.push([b+'.docx','2.4 MB']);if(c.pdf)f.push([b+'.pdf','PDF/A-2b · 2.9 MB']);if(c.zip)f.push([b+'_images.zip','14 MB']);
+ st.steps.forEach((s,k)=>{const p='step-'+String(k+1).padStart(2,'0');s.api.forEach((id,j)=>{const m=CALLS.find(x=>x.id===id).masked;f.push([`${p}_api-${j+1}.json`,m?m+' masked':'no secrets'])});if(s.con)f.push([p+'_console.txt','3 messages'])});return f};
+const imgsAll=only=>{const out=[];st.steps.forEach((s,i)=>{if(only!=null&&i!==only)return;for(let k=0;k<s.imgs;k++)out.push({id:`${i+1}.${k+1}`,imp:k>=s.imgs-s.imp})});return out};
+const stampTxt=(i,k)=>{const c=st.cfg,sec=String((8+k*7)%60).padStart(2,'0');const d={'2026-12-18 (YYYY-MM-DD)':'2026-12-18','18/12/2026 (DD/MM/YYYY)':'18/12/2026','12/18/2026 (MM/DD/YYYY)':'12/18/2026','18 Dec 2026':'18 Dec 2026'}[c.datefmt];
+ const t={'Local time with offset (14:41:08 +05:30)':`14:41:${sec} +05:30`,'24-hour, no offset (14:41:08)':`14:41:${sec}`,'12-hour (2:41:08 PM)':`2:41:${sec} PM`,'UTC (09:11:08Z)':`09:11:${sec}Z`}[c.tz];return d+' '+t+(c.stampStep?' · Step '+(i+1):'')+(c.stampUser?' · '+st.tester:'')};
+const POS={'Bottom right':'right:4px;bottom:4px','Bottom left':'left:4px;bottom:4px','Top right':'right:4px;top:4px','Top left':'left:4px;top:4px'};
+const thumb=(i,k,w=180,h=112)=>{const s=st.steps[i],c=st.cfg,imp=k>=s.imgs-s.imp,below=c.pos==='Below the image';
+ const sx=c.stamp?`<b class="stamp${below?' below':''}" style="${below?'':POS[c.pos]}">${esc(stampTxt(i,k))}</b>`:'';
+ return `<div class="thumb" style="width:${w}px"><div class="im" style="height:${h}px">${below?'':sx}${imp?'<span class="impb">Imported</span>':''}</div>${below?sx:''}<span>Fig ${i+1}.${k+1}${imp?' · from file':''}${c.fmt.startsWith('JPEG')?' · JPEG in report':''}</span></div>`};
+const chrome=(t,inner)=>`<div class="tbar">${mac()?'<span class="dots"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></span>':'<span style="width:60px"></span>'}<span class="t">${esc(t)}</span>${mac()?'<span style="width:60px"></span>':'<span class="wctl" aria-hidden="true">— ▢ ✕</span>'}</div>${inner}`;
+const stepper=(labels,cur)=>`<div class="stepper">${labels.map((l,k)=>`<span class="row ${k<cur?'done':k===cur?'now':''}" style="gap:6px"><b>${k<cur?'✓':k+1}</b>${esc(l)}</span>`).join('<span class="sl"></span>')}</div>`;
+const save=()=>window.claude?.hot?.snapshot?.(()=>({st}));
+const go=s=>{Object.assign(st,{scene:s,fp:null,toast:null,dlg:null,menu:null,more:false,reason:null,rmenu:false,rec:null});if(location.hash!=='#'+HASH[s])history.replaceState(null,'','#'+HASH[s]);render()};
+const armToast=()=>{clearTimeout(armToast.t);armToast.t=setTimeout(()=>{st.toast=null;render()},5000)};
+const toast=(msg,undo)=>{st.toast={msg,undo};render();armToast()};
+const pcReset=()=>{st.pc={out:{},files:{},ok:false}};
+
+const V={};
+/* ---------- First launch ---------- */
+V.first=()=>{const f=st.fl;
+ const body=[
+ `<h2>Welcome to Testmate DocGen</h2><p class="sub">Capture one image per test step with a hotkey, mark the result, and get a Word or PDF report. Everything stays on this computer unless you upload it.</p><div class="row end"><button class="btn p" id="fl-next">Get started</button></div>`,
+ mac()?`<h2>Allow Screen Recording</h2><p class="sub">macOS asks for this once so DocGen can capture the app under test. DocGen's own windows are never captured.</p><ol class="hint" style="margin:0;padding-left:18px;font-size:13px"><li>Open System Settings › Privacy &amp; Security › Screen Recording</li><li>Turn on Testmate DocGen</li></ol>${st.flGrant?'<div class="note n-ok">✓ Permission turned on. macOS applies it after DocGen reopens.</div>':''}<div class="row end"><button class="btn s" id="fl-grant">Open System Settings</button><button class="btn p" id="fl-next" ${st.flGrant?'':'disabled'}>Continue</button></div>`
+ :`<h2>No permission needed</h2><p class="sub">Windows lets DocGen capture the screen without a prompt. DocGen's own windows are never captured.</p><div class="row end"><button class="btn p" id="fl-next">Continue</button></div>`,
+ `<h2>Quit and reopen</h2><p class="sub">${mac()?'macOS turns on Screen Recording only after DocGen restarts.':'Restart once so the global hotkeys register.'} Your settings are kept.</p><div class="note n-info">After reopening, press <kbd>${esc(key('cap'))}</kbd> once to check the Capture hotkey. If nothing arrives, DocGen offers another key set.</div><div class="row end"><button class="btn p" id="fl-next">Quit &amp; Reopen</button></div>`,
+ `<h2>You are ready</h2><p class="sub">Try a short sample run on the Demo Store page: three steps, no file and no Jira needed.</p><div class="note n-ok">✓ Capture hotkey received</div><div class="row end"><button class="btn" data-go="empty">Skip to Home</button><button class="btn p" id="sample">Try a 3-step sample run</button></div>`][f];
+ return chrome('Testmate DocGen — first launch',`<div class="modalbg"><div class="modal" role="dialog" aria-label="First launch">${stepper(['Welcome',mac()?'Screen Recording':'Permissions','Reopen','Sample run'],f)}${body}</div></div>`)};
+
+/* ---------- Home ---------- */
+const RESUME=()=>st.discardAsk?`<div class="banner" style="background:var(--fail-bg)"><div class="grow"><b>Discard this run?</b><div class="hint">Its images and notes are deleted. This cannot be undone.</div></div><button class="btn" id="discard-no">Keep it</button><button class="btn d" id="discard-yes">Discard run</button></div>`
+ :`<div class="banner"><div class="grow"><b>Unfinished run found</b><div class="hint">${esc(title())} · step ${st.cur+1} of ${st.steps.length} · auto-saved 2 min ago. Nothing was lost.</div></div><button class="btn" id="discard">Discard…</button><button class="btn s" id="exportasis">Export as is</button><button class="btn p" data-go="capture">Resume run</button></div>`;
+const jcell=r=>r.j==='up'?`<span class="hint">${esc(r.key)} · uploaded</span>`:r.j==='queued'?`<span style="color:var(--blk);font-weight:500">${esc(r.key)} · not uploaded</span>`:'<span class="hint">No issue key</span>';
+const RECENT=()=>`<div class="card" style="overflow:hidden"><div class="row" style="padding:12px 16px"><b class="grow">Recent runs</b><span class="hint">Not uploaded runs retry on their own when you are back online</span><button class="link">Open output folder</button></div>
+<table><thead><tr><th>Run</th><th>Steps</th><th>Result</th><th>Jira</th><th>When</th><th style="text-align:right">Actions</th></tr></thead><tbody>
+${st.recent.map((r,i)=>`<tr><td><b style="font-weight:500">${esc(r.t)}</b></td><td>${r.n}</td><td>${chip(r.r)}</td><td>${jcell(r)}</td><td class="hint">${esc(r.w)}</td><td style="text-align:right;white-space:nowrap">${r.j==='queued'?`<button class="btn s sm" data-retry="${i}">Retry upload</button>`:''}<button class="btn sm" data-del="${i}" aria-label="Delete ${esc(r.t)}">Delete</button></td></tr>`).join('')}
+</tbody></table></div>`;
+const HOME=empty=>chrome('Testmate DocGen',`<div class="body">
+<div class="row"><div class="grow"><h2>${empty?'Welcome':'Good afternoon'}</h2><p class="sub">Open your test cases, press one key per step, and get a report. Jira is optional.</p></div><button class="btn" data-go="prefs">Settings</button></div>
+${!empty&&st.resumed?RESUME():''}
+<div class="two"><div class="drop"><b style="font-size:15px">Open a test case file</b><span class="hint">Drop .xlsx, .csv or .txt here — one row per step</span><div class="row"><button class="btn s" id="browse">Browse…</button><button class="btn">Get sample template</button></div>
+${empty?'<span class="hint">Files you open appear here.</span>':`<div class="rfiles"><span class="hint" style="font-weight:600">Recent files:</span>${st.files.map(([n,w])=>`<button class="link" data-file="${esc(n)}">${esc(n)}</button><span class="hint">${esc(w)}</span>`).join('')}</div>`}</div>
+<div class="card pad" style="display:flex;flex-direction:column;gap:10px"><b style="font-size:15px">Quick run</b><span class="hint">No file? Name the test later; each Capture adds a step. Nothing needs to be uploaded.</span><div class="row"><button class="btn s" id="quick">Start quick run</button>${empty?'<button class="btn" id="sample2">Try a 3-step sample run</button>':''}</div></div></div>
+${empty?'<div class="card pad" style="text-align:center;display:flex;flex-direction:column;gap:6px;align-items:center;padding:36px"><b style="font-size:15px">No runs yet</b><p class="sub" style="margin:0">Runs appear here with their result and Jira state once you finish one.</p></div>':RECENT()}
+</div>`);
+V.home=()=>HOME(false);V.empty=()=>HOME(true);
+
+/* ---------- Run setup ---------- */
+const jnote=()=>!st.jira?['n-info','No key: the report is saved on this computer only. You can upload later.']:JRX.test(st.jira)?['n-ok',`✓ ${st.jira} found: “Store regression”`]:['n-bad','Use the format ABC-123: project key, dash, number.'];
+V.setup=()=>{const n=Object.values(st.cases).filter(Boolean).length,q=st.caseQ.trim().toLowerCase(),list=CASES.filter(c=>!q||(c[0]+' '+c[1]).toLowerCase().includes(q)),jn=jnote(),jOk=jn[0]!=='n-bad';
+ const M=(k,l,full)=>`<label class="f"${full?' style="grid-column:1/-1"':''}>${l}<input data-meta="${k}" value="${esc(st.meta[k])}"></label>`;
+ return chrome('Run setup — store_regression.xlsx',`<div class="body">
+<div class="row"><button class="link" data-go="home" aria-label="Back">←</button><div class="grow"><h2>Run setup</h2><p class="sub">store_regression.xlsx · 14 cases · 2 rows skipped (row 18: no steps, row 22: duplicate ID)</p></div></div>
+<div class="split" style="grid-template-columns:minmax(0,1fr) minmax(0,460px)"><div class="card list" style="overflow:hidden"><div class="row" style="padding:12px 16px 8px"><b class="grow">Select cases to run</b><span class="hint">${n} selected</span></div>
+<div style="padding:0 16px 10px"><input id="case-q" class="inp" placeholder="Search cases by ID or title" value="${esc(st.caseQ)}" aria-label="Search cases"></div>
+${list.map(([id,t,s,p])=>`<button class="item${id==='TC-014'?' sel':''}" data-case="${esc(id)}"><span class="cb${st.cases[id]?' on':''}">${st.cases[id]?'✓':''}</span><b style="width:64px;color:var(--muted)">${esc(id)}</b><span class="grow">${esc(t)}</span><span class="chip Notrun">${esc(p)}</span><span class="hint" style="width:56px;text-align:right">${s} steps</span></button>`).join('')||'<div class="hint" style="padding:12px 16px">No case matches.</div>'}
+<div style="padding:12px 16px;background:var(--subtle)"><div class="hint" style="font-weight:600">TC-014 preview</div>${STEPS.slice(0,4).map((x,i)=>`<div>${i+1}  ${esc(x[0])}</div>`).join('')}</div></div>
+<div class="card pad" style="display:flex;flex-direction:column;gap:12px"><b>Run details <span class="hint" style="font-weight:400">· printed on the report cover</span></b>
+<div class="g2"><label class="f">Tester<input id="f-tester" value="${esc(st.tester)}"></label><label class="f">Environment<select id="f-env"><option>Staging</option><option>QA</option><option>Production</option></select></label>
+${M('url','App base URL',1)}${M('build','Build and commit',1)}${M('acct','Test account and role (no password)')}${M('locale','Locale and currency')}${M('browser','Browser, viewport and zoom',1)}
+<label class="f">Jira issue key (optional)<input id="f-jira" value="${esc(st.jira)}" placeholder="e.g. QA-1423"></label><label class="f">Tab under test<select id="f-tab"><option>Demo Store – Chrome · paired</option><option>No browser (images only)</option></select></label></div>
+<div class="note ${jn[0]}" id="jira-note">${esc(jn[1])}</div>
+<div class="note n-info">Capture <kbd>${esc(key('cap'))}</kbd> · Region <kbd>${esc(key('reg'))}</kbd> · Result <kbd>${esc(key('res'))}</kbd></div>
+<div class="row end" style="margin-top:auto"><button class="btn" data-go="home">Cancel</button><button class="btn p" id="start" ${n&&jOk?'':'disabled'}>Start run (${n} case${n===1?'':'s'})</button></div></div></div></div>`)};
+
+/* ---------- Capture ---------- */
+const AUT=()=>{const c=Math.min(st.scene==='browser'?st.sp.cur:st.cur,3);
+ const head=`<div class="url">demo-store.example/${['search?q=wireless+headphones','product/HP-9917','cart','checkout/address'][c]}</div><div class="shop"><b class="logo">Demo Store</b><div class="sbox">wireless headphones<span>⌕</span></div><span class="cart">Cart <b>${c>=1?1:0}</b></span></div>`;
+ const prod=(n,p,r)=>`<div class="prod"><div class="pimg"></div><b>${n}</b><span>★ ${r}</span><b class="pr">₹${p}</b></div>`;
+ const page=c===0?`<div class="pagew"><h3>Results for “wireless headphones”</h3><div class="grid">${prod('Wireless headphones, 40 h battery','2,499','4.3')}${prod('Noise-cancelling headphones','5,999','4.5')}${prod('Sports earbuds','1,299','4.1')}${prod('Kids headphones, volume limit','999','4.0')}</div></div>`
+ :c<3?`<div class="pagew"><h3>${c===1?'Wireless headphones, 40 h battery':'Your cart (1 item)'}</h3><div class="page2"><div class="pimg big"></div><div><b class="pr" style="font-size:22px">₹2,499</b><p>Free delivery by Friday · In stock</p><span class="buy">${c===1?'Add to cart':'Proceed to checkout'}</span></div></div></div>`
+ :`<div class="page"><div><h3>Delivery address</h3><div class="fld"><span>Full name</span><div>Jordan Lee</div></div><div class="fld"><span>Mobile number</span><div>98765 43210</div></div><div class="fld"><span>Pincode</span><div>560001</div></div><div class="fld"><span>Address</span><div>12 MG Road, Bengaluru</div></div>
+ <div class="err">Something went wrong. Please try again.</div></div><div class="sum">Order summary<br><span style="font-weight:400">Wireless headphones × 1</span><br><span style="font-weight:400">Delivery: Free</span><br>Total ₹2,499</div></div>`;
+ return `<div class="aut" id="aut">${head}${page}<div class="flash" id="flash"></div></div>`};
+const finishOk=()=>!st.quick||st.steps.some(s=>s.imgs);
+const BAR=()=>{const s=st.steps[st.cur],total=st.quick?Math.max(st.steps.length,st.cur+1):st.steps.length,n=st.cur+1,done=st.steps.filter(x=>x.st!=='Not run').length;
+ if(st.collapsed)return `<div class="cbmin" role="toolbar" aria-label="Capture bar (collapsed)">Step ${n}/${total} · ${s?s.imgs:0} img<button class="cap" id="cap" style="background:#2d5bff">◉ Capture</button><button id="expand" aria-label="Expand bar">▴</button></div>`;
+ const txt=s?s.d:`Press Capture to add step ${n}`;const dis=s?'':'disabled';
+ return `<div class="cbar" role="toolbar" aria-label="Capture bar">
+<div class="r1"><span class="sn">Step ${n}/${total}<i class="prog" aria-hidden="true"><i style="width:${Math.round(done/Math.max(total,1)*100)}%"></i></i></span><span class="stx" title="${esc(txt)}">${esc(txt)}</span>${s?`<button class="lnk" id="stepmore" aria-expanded="${st.more}">More</button>`:''}<span class="ic" title="Images for this step">▣ ${s?s.imgs:0} image${s&&s.imgs===1?'':'s'}</span></div>
+<div class="r2"><span class="splitb"><button class="cap" id="cap" title="${esc(key('cap'))}">◉ ${st.once?esc(st.once)+' once':'Capture'}</button><button class="cap" id="capmenu" aria-haspopup="menu" aria-expanded="${st.menu==='cap'}" aria-label="Capture area for this capture only">▾</button></span><span class="sep"></span>
+<button class="res" data-res="Pass" ${dis}>✓ Pass</button><button class="res" data-res="Fail" ${dis}>✕ Fail</button><button class="res" data-res="Blocked" ${dis}>■ Blocked</button><button class="res" data-res="Skipped" ${dis}>↷ Skip</button><span class="sep"></span>
+<button id="prev" aria-label="Previous step">‹</button><button id="next" aria-label="Next step">›</button><button id="more" aria-haspopup="menu" aria-expanded="${st.menu==='more'}" aria-label="More actions">⋯</button></div></div>`};
+const POPS=()=>{const s=st.steps[st.cur];
+ if(st.reason)return `<div class="pop" role="dialog" aria-label="Reason"><span class="h">${st.reason.r==='Blocked'?'Why is step '+(st.cur+1)+' blocked?':'Why skip step '+(st.cur+1)+'?'}</span>${REASONS.map(r=>`<button data-cat="${r}" aria-pressed="${st.reason.cat===r}">${st.reason.cat===r?'●':'○'} ${r}</button>`).join('')}<div class="row end" style="gap:6px;padding:4px"><button id="rs-cancel" style="background:var(--bar2)">Cancel</button><button id="rs-save" class="cap" ${st.reason.cat?'':'disabled'}>Mark ${st.reason.r==='Blocked'?'Blocked':'Skipped'}</button></div></div>`;
+ if(st.menu==='cap')return `<div class="pop" role="menu" aria-label="Capture area"><span class="h">This capture only · the default stays in Settings</span>${[['Full screen','Full'],['Active window','Window'],['Selected region','Region']].map(([l,v])=>`<button role="menuitem" data-once="${v}">${l}</button>`).join('')}</div>`;
+ if(st.menu==='more')return `<div class="pop" role="menu" aria-label="More actions"><button role="menuitem" id="m-add">＋ Add step after this one</button><button role="menuitem" id="m-import">⇪ Add image from file or clipboard</button><button role="menuitem" id="m-stop" ${s?'':'disabled'}>■ Stop run…</button><button role="menuitem" id="m-finish" ${finishOk()?'':'disabled'}>✓ Finish run${st.quick&&!finishOk()?' (capture once first)':''}</button><button role="menuitem" id="m-collapse">▾ Collapse bar · ${esc(key('bar'))}</button></div>`;
+ if(st.rmenu&&s)return `<div class="pop" role="menu" aria-label="Result"><span class="h">Result for step ${st.cur+1} · press a letter</span>${[['P','Pass','Pass'],['F','Fail','Fail'],['B','Blocked','Blocked'],['K','Skipped','Skip']].map(([k,r,l])=>`<button role="menuitem" data-res="${r}"><kbd>${k}</kbd> ${l}</button>`).join('')}</div>`;
+ if(st.more&&s)return `<div class="pop" role="dialog" aria-label="Step details"><span class="h">Step ${st.cur+1}</span><div class="tx">${esc(s.d)}</div><span class="h">Expected result</span><div class="tx">${esc(s.e)}</div></div>`;
+ return ''};
+const visibleCalls=()=>{const base=CALLS.filter(c=>c.m!=='OPTIONS'),q=st.fp.q.trim().toLowerCase();
+ if(!q){const f=base.filter(c=>c.s>=400),r=[...base].sort((a,b)=>b.t-a.t).slice(0,5);return [...new Map([...r,...f].map(c=>[c.id,c])).values()]}
+ return base.filter(c=>/^[45]xx$/.test(q)?String(c.s)[0]===q[0]:(c.m+' '+c.u+' '+c.s+' '+c.body).toLowerCase().includes(q))};
+const callRow=c=>{const sc=c.s>=500||c.s===401?'var(--fail)':c.s===0?'var(--muted)':'var(--pass)',sl=c.s===0?'◌ Pending':c.s>=400?`✕ ${c.s}`:`✓ ${c.s}`,on=st.fp.sel.includes(c.id);
+ return `<button class="api${st.fp.pv===c.id?' cur':''}" data-call="${c.id}" aria-label="${esc(c.m+' '+c.u)}${on?', attached':''}"><span class="cb${on?' on':''}" title="Attach (Space)">${on?'✓':''}</span><span class="mt">${c.m}</span><span class="u">${esc(c.u)}${c.group?` ×${c.group}`:''}${c.pre?' <span class="hint">+ preflight</span>':''}</span><span class="s" style="color:${sc}">${sl}</span><span class="x">${c.ms?c.ms+' ms':'—'}</span><span class="x">${c.t} s</span></button>`};
+const FP=()=>{const f=st.fp,s=st.steps[st.cur],list=visibleCalls();
+ const tab=f.tab==='api'?`<div class="hint" style="color:var(--pass)">● Recording since 14:32:05 · 240 calls · 0 dropped</div>
+ <label class="search"><span aria-hidden="true">⌕</span><input id="q" placeholder="Search URL, status (4xx), operation or body" value="${esc(f.q)}" aria-label="Search API calls"><span class="hint" style="white-space:nowrap">${f.q?list.length+' of 240':'last 5 + failed'}</span></label>
+ ${list.length?list.map(callRow).join(''):`<div class="note n-info">No calls match “${esc(f.q)}” in 240 calls. <button class="link" id="clearq">Clear</button></div>`}
+ <div class="hint">Click a row to preview · tick its box or press Space to attach · type 4xx or 5xx to filter</div>`
+ :f.tab==='console'?`<div class="hint">Errors and warnings from 30 s before to 5 s after the failure</div>${CONSOLE.map(([l,m,n])=>`<div class="row" style="gap:8px;flex-wrap:nowrap"><span class="chip ${l==='error'?'Failed':'Blocked'}">${l}</span><span class="mono grow">${esc(m)}</span><span class="hint">×${n}</span></div>`).join('')}
+ <label class="row" style="gap:8px"><input type="checkbox" id="con" ${f.con?'checked':''}> Attach console messages to this step</label>`
+ :`<label class="f">Actual result (required)<textarea id="note" rows="3" placeholder="What happened instead?">${esc(f.note)}</textarea></label>
+ <div><div class="hint" style="font-weight:600;margin-bottom:4px">Step data · printed with this step</div>${f.data.map(([k,v],j)=>`<div class="row kv"><input class="inp" id="kk${j}" data-kv="${j}" data-kp="0" value="${esc(k)}" placeholder="Field" aria-label="Field name" style="width:40%;flex:none"><input class="inp" id="kv${j}" data-kv="${j}" data-kp="1" value="${esc(v)}" placeholder="Value" aria-label="Value for ${esc(k)}"></div>`).join('')}<button class="link" id="kvadd">＋ Add field</button></div>
+ <div class="row"><button class="btn s" id="logbug" ${st.jiraOn&&!f.bug?'':'disabled'}>${f.bug?'✓ '+esc(f.bug)+' logged':'Log bug…'}</button><button class="btn" id="linkbug" ${st.jiraOn?'':'disabled'}>Link bug</button>${st.jiraOn?'':'<span class="hint">Jira is off in Settings, so bugs cannot be logged.</span>'}</div>
+ ${s.imgs?'':`<div class="note n-warn">No image yet for this step. Press Capture (${esc(key('cap'))}).</div>`}`;
+ const pv=f.pv&&f.tab==='api'?CALLS.find(c=>c.id===f.pv):null,body=pv?esc(pv.body).replace(/M:(\w+)/g,'<span class="mask">••••• masked ($1)</span>'):'';
+ return `<section class="fp" role="dialog" aria-label="Fail panel"><header><span class="grow">${f.stop?'Stop run at step':'Step'} ${st.cur+1} of ${st.steps.length} · Fail</span><span style="font-size:12px;color:var(--muted);font-weight:400">Esc keeps a draft</span></header>
+ <div class="tabs" role="tablist">${[['result','Result'],['api',`API calls (${list.length})`],['console',`Console (${CONSOLE.length})`]].map(([k,l])=>`<button role="tab" aria-selected="${f.tab===k}" data-tab="${k}">${l}</button>`).join('')}</div>
+ <div class="bd">${tab}</div><footer><span class="hint grow">Selected: ${f.sel.length} call${f.sel.length===1?'':'s'}${f.con?' · console':''}${f.data.some(x=>x[1])?' · step data':''}</span><button class="btn ${f.stop?'d':''}" id="stop" ${f.note.trim()?'':'disabled'} title="${esc(key('stop'))} · needs the actual result">Stop run</button>${f.stop?'<button class="btn s" id="stopcancel">Cancel</button>':`<button class="btn p" id="cont" ${f.note.trim()?'':'disabled'} title="${esc(key('go'))}">Continue</button>`}</footer></section>
+ ${pv?`<section class="pv" aria-label="API call preview"><div style="padding:10px 16px"><div class="row" style="gap:8px"><span class="mt">${pv.m}</span><b style="overflow-wrap:anywhere">${esc(pv.u)}</b><button class="link" id="pvclose" style="margin-left:auto">Close</button></div>
+ <div class="hint">${pv.s||'pending'} · ${pv.ms} ms · ${pv.t} s before Fig ${st.cur+1}.1${pv.pre?' · OPTIONS preflight 204 grouped':''}</div>${pv.cid?`<div class="mono hint">x-request-id: ${esc(pv.cid)}</div>`:''}</div><pre>${body}</pre><div class="row" style="padding:8px 16px"><span class="hint grow">${pv.masked} field${pv.masked===1?'':'s'} masked · masked values cannot be shown</span><button class="btn s sm" data-attach="${pv.id}">${f.sel.includes(pv.id)?'✓ Attached':'Attach to step'}</button></div></section>`:''}`};
+V.capture=()=>chrome(title(),`<div style="position:relative;flex:1;display:flex">${AUT()}<div class="cbwrap">${POPS()}${BAR()}</div>${st.fp?FP():''}</div>`);
+
+/* ---------- Review ---------- */
+V.review=()=>{const o=overall();if(!st.steps.length)return chrome('Review',`<div class="body"><h2>No steps captured</h2><button class="btn" data-go="capture">Back to run</button></div>`);
+ let i=st.rv??st.steps.findIndex(s=>s.st==='Fail');if(i<0||i>=st.steps.length)i=0;const s=st.steps[i],imgs=st.steps.reduce((a,b)=>a+b.imgs,0),api=st.steps.reduce((a,b)=>a+b.api.length,0);
+ const actual=s.note||(s.pending?'Actual result pending (draft kept)':s.st==='Pass'?'As expected.':s.reason||'—');
+ return chrome('Review — '+title(),`<div class="body"><div class="row"><div class="grow">${st.quick?`<label class="f" style="max-width:420px">Run title<input id="qtitle" value="${esc(st.qtitle)}"></label>`:'<h2>Review steps</h2>'}<div class="row" style="gap:8px;margin-top:6px"><span class="hint">Overall result</span>${chip(o)}<span class="hint">· ${st.steps.length} steps · ${imgs} images · ${api} API files · any Fail → Failed, any Blocked or Not run → Blocked</span></div></div><button class="btn" data-go="capture">Back to run</button><button class="btn p" data-go="export">Export report…</button></div>
+ ${st.retestOf?`<div class="note n-info">Retest of “${esc(st.retestOf)}”, linked to the original run. The original run, report and upload are unchanged.</div>`:''}
+ <div class="split" style="grid-template-columns:minmax(0,330px) minmax(0,1fr)"><div class="card list steps" style="overflow:hidden">${st.steps.map((x,k)=>`<button class="item${k===i?' sel':''}" data-rv="${k}"><b style="color:var(--muted)">${k+1}</b><span class="grow"><span style="display:block;font-weight:500">${esc(x.d)}</span><span class="hint">${x.imgs} image${x.imgs===1?'':'s'}${x.api.length?` · ${x.api.length} API`:''}${x.attempts.length?` · attempt ${x.attempts.length+1}`:''}${x.pending?' · actual result pending':''}${x.reason&&x.st!=='Fail'?' · '+esc(x.reason):''}</span></span>${chip(x.st)}</button>`).join('')}</div>
+ <div class="card pad" style="display:flex;flex-direction:column;gap:14px"><div class="row"><b class="grow" style="font-size:16px">Step ${i+1} · ${esc(s.d)}</b>${chip(s.st)}${s.st==='Fail'||s.st==='Blocked'?`<button class="btn s sm" data-again="${i}">Retry step</button>`:''}</div>
+ <div class="g2"><div class="note n-info"><b style="display:block;font-size:12px">Expected</b>${esc(s.e)}</div><div class="note n-info"><b style="display:block;font-size:12px">Actual</b>${esc(actual)}</div></div>
+ ${s.data.some(x=>x[1])?`<div class="row" style="gap:8px"><span class="hint">Step data</span>${s.data.filter(x=>x[1]).map(([k,v])=>`<span class="fchip">${esc(k)}: <b>${esc(v)}</b></span>`).join('')}</div>`:''}
+ <div class="thumbs">${s.imgs?Array.from({length:s.imgs},(_,k)=>thumb(i,k)).join(''):'<span class="hint">No images for this step.</span>'}</div>
+ ${s.api.length||s.con?`<div class="row" style="gap:8px">${s.api.map((id,j)=>{const c=CALLS.find(x=>x.id===id);return `<span class="fchip">⇅ step-${String(i+1).padStart(2,'0')}_api-${j+1}.json · ${c.m} ${esc(c.u)} · ${c.s||'pending'}${c.masked?` · ${c.masked} masked`:''}</span>`}).join('')}${s.con?`<span class="fchip">›_ step-${String(i+1).padStart(2,'0')}_console.txt</span>`:''}</div>`:''}
+ ${s.attempts.length?`<div style="display:flex;flex-direction:column;gap:6px"><b class="hint">Attempts · the step result is the last attempt</b>${s.attempts.map((a,k)=>`<div class="att"><b>Attempt ${k+1}</b>${chip(a.st)}<span class="hint grow">${esc(a.note||a.reason||'—')} · ${a.imgs} image${a.imgs===1?'':'s'}${a.api?` · ${a.api} API`:''}</span></div>`).join('')}<div class="att" style="border-color:var(--accent)"><b>Attempt ${s.attempts.length+1}</b>${chip(s.st)}<span class="hint grow">current · ${s.imgs} image${s.imgs===1?'':'s'}</span></div></div>`:''}
+ ${s.bug?`<div class="note n-bad">Bug ${esc(s.bug)} logged from this step. <button class="link">Open in Jira ↗</button></div>`:''}</div></div></div>`)};
+
+/* ---------- Privacy check ---------- */
+const PC=(im,files)=>{const p=st.pc,inc=im.filter(x=>!p.out[x.id]).length;
+ return `${im.some(x=>x.id===FLAG)&&!p.out[FLAG]?`<div class="note n-warn">Fig ${FLAG} may show a phone number. Leave it out, or keep it if it is test data.</div>`:''}
+ <b class="hint">Images · ${inc} of ${im.length} included</b><div class="pcgrid">${im.map(x=>`<div class="pci${p.out[x.id]?' out':''}${x.id===FLAG?' flag':''}"><div class="im"></div><span>Fig ${x.id}${x.imp?' · imported':''}${p.out[x.id]?' · left out':''}</span><button class="link" data-lo="${x.id}" aria-pressed="${!!p.out[x.id]}">${p.out[x.id]?'Include again':'Leave out'}</button></div>`).join('')||'<span class="hint">No images.</span>'}</div>
+ <b class="hint">Files to send · untick to leave a file out</b>${files.map(([n,sz])=>`<label class="row frow"><input type="checkbox" data-pf="${esc(n)}" ${p.files[n]===false?'':'checked'}><span class="grow" style="font-weight:500;overflow-wrap:anywhere">${esc(n)}</span><span class="hint" style="white-space:nowrap">${esc(sz)}</span></label>`).join('')}
+ <label class="row note n-info" style="gap:10px;flex-wrap:nowrap"><input type="checkbox" id="confirm" ${p.ok?'checked':''}> I checked for personal data</label>`};
+
+/* ---------- Export ---------- */
+V.export=()=>{const jira=!!st.jira&&st.jiraOn,c=st.cfg,outOk=(c.docx||c.pdf)&&!badTok().length,files=exportFiles();
+ return chrome('Export'+(jira?' and upload':''),`<div class="body"><h2>Export${jira?' and upload':''}</h2><div class="split" style="grid-template-columns:minmax(0,340px) minmax(0,1fr)"><div class="card pad" style="display:flex;flex-direction:column;gap:12px"><b style="font-size:15px">Report</b>
+ ${[['docx','Word (.docx)'],['pdf','PDF/A-2b (archive)'],['appendix','API and console appendix'],['zip','Images as separate .zip']].map(([k,l])=>`<label class="row" style="gap:10px"><input type="checkbox" data-cfg="${k}" ${c[k]?'checked':''}> ${l}</label>`).join('')}
+ ${outOk?'':'<div class="note n-bad">Pick Word or PDF. Nothing can be saved with every output off.</div>'}
+ <div><div class="hint" style="font-weight:600">File name · from Settings › Output</div><div class="prev">${esc(outName())}</div></div>
+ <div class="hint">Folder: ${esc(outDir())}</div>
+ <div class="hint">Images in the report: ${c.fmt.startsWith('JPEG')?'JPEG':'PNG'} · originals kept as PNG · stamp ${c.stamp?'on, '+esc(c.pos.toLowerCase()):'off'}</div>
+ ${jira?`<button class="btn s" id="exportonly" style="align-self:start;margin-top:auto" ${outOk?'':'disabled'}>Export only (no upload)</button>`:''}</div>
+ <div class="card pad" style="display:flex;flex-direction:column;gap:12px">${jira?`<div class="row"><b class="grow" style="font-size:15px">Privacy check before upload to ${esc(st.jira)}</b><span class="hint">Runs before every send to Jira</span></div>
+ ${PC(imgsAll(),files)}
+ <label class="row hint" style="gap:8px"><input type="checkbox" id="netfail" ${st.netFail?'checked':''}> Demo: simulate a network failure</label>
+ <div class="row end" style="margin-top:auto"><button class="btn" data-go="review">Back</button><button class="btn p" id="upload" ${st.pc.ok&&outOk?'':'disabled'}>Export and upload to ${esc(st.jira)}</button></div>`
+ :`<b style="font-size:15px">Save on this computer</b><div class="note n-info">${st.jiraOn?'No Jira key for this run':'Jira is off'}, so nothing leaves your computer. You can upload later from Done or Recent runs.</div>
+ <b class="hint">Files</b>${files.map(([n,s])=>`<div class="row frow"><span class="grow" style="font-weight:500;overflow-wrap:anywhere">${esc(n)}</span><span class="hint">${esc(s)}</span></div>`).join('')||'<span class="hint">No files.</span>'}
+ <div class="row end" style="margin-top:auto"><button class="btn" data-go="review">Back</button><button class="btn p" id="exportonly" ${outOk?'':'disabled'}>Export report</button></div>`}</div></div></div>`)};
+
+/* ---------- Done ---------- */
+V.done=()=>{const u=st.uploaded,o=overall(),c={Pass:0,Fail:0,Blocked:0,Skipped:0,'Not run':0};st.steps.forEach(s=>c[s.st]++);
+ return chrome('Done',`<div class="body" style="align-items:center;padding-top:60px"><div class="card pad" style="max-width:640px;width:100%;text-align:center;display:flex;flex-direction:column;gap:12px;align-items:center;padding:32px">
+ <div style="font-size:36px;color:${u==='queued'?'var(--blk)':'var(--pass)'}">${u==='queued'?'!':'✓'}</div><h2>${u==='ok'?'Report saved and uploaded':u==='queued'?'Report saved — upload waiting':'Report saved'}</h2>
+ <p class="sub">${u==='ok'?`Attached to ${esc(st.jira)} with a comment and checksums.`:u==='queued'?'The network failed. The upload is queued and retries on its own when you are back online.':'Saved on this computer only. Nothing was uploaded.'}</p>
+ <div class="row" style="justify-content:center">${chip(o)}<span class="hint">${Object.entries(c).filter(([,n])=>n).map(([k,n])=>n+' '+k.toLowerCase()).join(' · ')}</span></div>
+ <div class="row" style="justify-content:center"><button class="btn p">Open report</button>${u==='ok'?`<button class="btn s">Open ${esc(st.jira)} ↗</button>`:''}${u==='queued'?'<button class="btn s" id="retrynow">Retry now…</button>':''}${u==='local'&&st.jiraOn?'<button class="btn s" id="uplater">Upload to Jira…</button>':''}<button class="btn s">Open folder</button></div>
+ <div class="row" style="justify-content:center">${o!=='Passed'?'<button class="btn" id="retest">Retest failed cases</button>':''}<button class="btn" id="home2">Back to Home</button></div>
+ ${o!=='Passed'?'<span class="hint">Retest starts a new run linked to this one, with the failed and blocked cases. This report stays as it is.</span>':''}</div></div>`)};
+
+/* ---------- Settings ---------- */
+const radios=(name,opts)=>`<div class="radios">${opts.map(o=>`<label><input type="radio" name="${name}" data-cfg="${name}" value="${esc(o)}" ${st.cfg[name]===o?'checked':''}>${esc(o)}</label>`).join('')}</div>`;
+const sel=(k,opts)=>`<select data-cfg="${k}">${opts.map(o=>`<option ${st.cfg[k]===o?'selected':''}>${esc(o)}</option>`).join('')}</select>`;
+const hkRows=()=>HK.map(([a,k])=>{const c=st.hkc[st.os+k],v=key(k);return `<tr><td>${a}</td><td>${st.rec===k?'<kbd class="recing">Press keys…</kbd>':v?`<kbd>${esc(v)}</kbd>`:'<span class="hint">Not set</span>'}</td><td>${c?`<span style="color:var(--fail);font-weight:500">✕ ${esc(c.try)} ${esc(c.msg)}. Not saved.</span>`:v?'<span style="color:var(--pass)">✓ No conflict</span>':'<span class="hint">Off</span>'}</td><td style="text-align:right;white-space:nowrap"><button class="btn s sm" data-hrec="${k}">${st.rec===k?'Cancel':'Record'}</button><button class="btn sm" data-hclr="${k}">Clear</button></td></tr>`}).join('');
+const PT={};
+PT['General']=()=>`<div><h2>General</h2><p class="sub">Applies to every run.</p></div><div class="card"><div class="opt"><h4>Theme</h4>${radios('theme',['System','Light','Dark'])}</div><div class="opt"><h4>Report language</h4><label class="f" style="max-width:280px">Language of report labels${sel('lang',['English (US)'])}</label><span class="hint">English at v1.0. Dates and numbers follow the locale on Run setup.</span></div><div class="opt"><h4>Tester name</h4><label class="f" style="max-width:280px">Default (from the computer user)<input id="f-tester" value="${esc(st.tester)}"></label></div><div class="opt"><h4>Start</h4><label class="row" style="gap:10px"><input type="checkbox" data-cfg="login" ${st.cfg.login?'checked':''}> Open DocGen when I sign in</label></div><div class="opt"><h4>Help</h4><div class="row"><button class="btn s">Keyboard shortcuts</button><button class="btn s">User guide ↗</button><button class="btn s">Export diagnostics…</button></div></div></div>`;
+PT['Capture and hotkeys']=()=>{const c=st.cfg;return `<div><h2>Capture and hotkeys</h2><p class="sub">Defaults for every run. The bar's Capture ▾ menu changes the area for one capture only.</p></div><div class="card">
+<div class="opt"><h4>What to capture</h4>${radios('area',['Full screen','Active window','Selected region'])}<span class="hint">Selected region: Enter reuses the last box, a drag draws a new one, arrows nudge 1 px (Shift 10 px). Active window = the frontmost window that is not DocGen.</span></div>
+<div class="opt"><h4>Which screen</h4>${radios('screen',['Screen with the app under test','All screens','Main screen'])}<span class="hint">App under test = the screen of the last focused non-DocGen window. All screens = one image per screen at native scale.</span></div>
+<div class="opt"><h4>Delay before capture</h4>${radios('delay',['Off','3 s'])}<span class="hint">Use a delay to open a menu or hover state. The time saved is the shutter time, after the delay.</span></div>
+<div class="opt"><h4>Date and time stamp</h4><label class="row" style="gap:10px"><input type="checkbox" data-cfg="stamp" ${c.stamp?'checked':''}> Stamp the date and time on report images</label><span class="hint">Off by default. The captured PNG is never changed: its SHA-256 is taken first, and the stamp is drawn only on the report copy.</span>${c.stamp?`<div class="g2"><label class="f">Date format${sel('datefmt',['2026-12-18 (YYYY-MM-DD)','18/12/2026 (DD/MM/YYYY)','12/18/2026 (MM/DD/YYYY)','18 Dec 2026'])}</label><label class="f">Time${sel('tz',['Local time with offset (14:41:08 +05:30)','24-hour, no offset (14:41:08)','12-hour (2:41:08 PM)','UTC (09:11:08Z)'])}</label><label class="f">Position${sel('pos',['Below the image','Bottom right','Bottom left','Top right','Top left'])}</label><div style="display:flex;flex-direction:column;gap:8px;justify-content:end"><label class="row" style="gap:8px"><input type="checkbox" data-cfg="stampStep" ${c.stampStep?'checked':''}> Add step number</label><label class="row" style="gap:8px"><input type="checkbox" data-cfg="stampUser" ${c.stampUser?'checked':''}> Add tester name</label></div></div>
+<div class="row" style="align-items:flex-start;gap:16px"><div class="thumb" style="width:300px"><div class="im" style="height:150px">${c.pos==='Below the image'?'':`<b class="stamp" style="${POS[c.pos]}">${esc(stampTxt(3,0))}</b>`}</div>${c.pos==='Below the image'?`<b class="stamp below">${esc(stampTxt(3,0))}</b>`:''}</div><span class="hint grow">Shutter time from this computer's clock with its UTC offset. Regions smaller than 400 × 200 always get the stamp below the image.</span></div>`:''}</div>
+<div class="opt"><h4>Image format</h4>${radios('fmt',['PNG (lossless)','JPEG (report images only)'])}<label class="row" style="gap:10px"><input type="checkbox" checked disabled> Keep original images (PNG) <span class="hint">· always on: checksums need the originals</span></label></div>
+<div class="opt"><h4>Always on</h4><span class="hint">The DocGen bar, toasts and panels never appear in captures.</span></div></div>
+<div class="row"><h4 style="margin:6px 0 0;font-size:15px" class="grow">Global hotkeys</h4><button class="link" id="hkdemo">Show a conflict example</button><button class="link" id="hkreset">Restore defaults</button></div><div class="card" style="overflow:hidden"><table><thead><tr><th>Action</th><th>${mac()?'macOS':'Windows'}</th><th>Status</th><th></th></tr></thead><tbody>${hkRows()}</tbody></table></div><p class="hint">Record, then press the new keys. Defaults never type a character on the 9 tested keyboard layouts and never override standard ${mac()?'macOS':'Windows'}, browser or Office shortcuts.</p>`};
+PT['Jira']=()=>`<div><h2>Jira</h2><p class="sub">Optional. Without Jira, every report is still saved on this computer.</p></div>
+<label class="row" style="gap:10px"><input type="checkbox" id="jiraon" ${st.jiraOn?'checked':''}> Use Jira for uploads and bugs</label>
+${st.cred?`<div class="g2"><label class="f">Jira type<select id="p-type"><option>Jira Cloud</option></select></label><label class="f">Site URL<input id="p-site" value="https://yourcompany.atlassian.net"></label>
+<label class="f">Email<input id="p-mail" value="priya@yourcompany.example"></label><label class="f">API token (kept in the system keychain)<input id="p-token" type="password" value="xxxxxxxxxxxxxxxx"></label>
+<label class="f">Token expires (for reminders)<input id="p-exp" value="2027-03-01"></label><label class="f">Default project for bugs<input id="p-proj" value="QA" disabled><span class="src">Overridden by docgen.yml (team config) · your value: QA-SANDBOX</span></label></div>`:'<div class="note n-info">No Jira credentials saved. Add an email and API token to upload or log bugs.</div>'}
+<div class="row">${st.tested&&st.cred?'<div class="note n-ok grow">✓ Connected as Priya N. · can add attachments and comments in QA · can create Bug issues</div>':'<span class="grow hint">Not tested yet.</span>'}<button class="btn s" id="test" ${st.cred?'':'disabled'}>Test connection</button><button class="btn" id="rmcred" ${st.cred?'':'disabled'}>Remove Jira credentials</button></div>`;
+PT['API evidence']=()=>`<h2>API evidence</h2><p class="sub">Records API calls and console messages of one browser tab, so a failed step can include them without reloading.</p><div class="note n-ok">✓ Chrome · Profile “Work” paired</div><button class="btn s" data-go="connect" style="align-self:start">Connect another browser…</button><label class="f" style="max-width:320px">Keep in memory<select id="p-buf"><option>Last 500 calls or 50 MB</option><option>Last 200 calls</option></select></label>`;
+PT['Privacy and masking']=()=>`<div><h2>Privacy and masking</h2><p class="sub">Values of these fields are masked in API evidence before they are saved. Matching ignores case.</p></div><div class="card pad" style="display:flex;flex-direction:column;gap:10px"><b>Masked fields (defaults)</b><div class="masks">${MASK.map(m=>`<span class="fchip mono">${esc(m)}</span>`).join('')}</div><button class="link" style="align-self:start">＋ Add field</button></div><div class="note n-info">The privacy check runs before every upload and every Log bug. It cannot be turned off.</div>`;
+PT['Output and reports']=()=>`<div><h2>Output and reports</h2><p class="sub">Where reports and evidence are saved on this computer.</p></div><div class="card"><div class="opt"><h4>Save reports to</h4><div class="row"><input id="o-dir" class="inp grow" data-cfgt="dir" value="${esc(mac()?st.cfg.dir:st.cfg.dir.replace(/^~\//,'%USERPROFILE%\\'))}"><button class="btn s">Change…</button><button class="btn">Open folder</button></div><span class="hint">Not a OneDrive, iCloud or network folder while a run is open: the live run is kept in app data and copied here when it ends.</span></div>
+<div class="opt"><h4>Folder for each run</h4>${radios('sub',['{date}/{case}','{case}/{date}','{project}/{date}/{case}','One folder for all'])}</div>
+<div class="opt"><h4>File name</h4><input id="o-pat" class="inp" data-cfgt="pattern" value="${esc(st.cfg.pattern)}"><span class="hint">Fields: {case} {title} {result} {date} {time} {tester} {env}. A second save of the same name adds _v2.</span><div class="prev" id="o-prev"></div></div>
+<div class="opt"><h4>Outputs</h4><div class="row"><label class="row" style="gap:8px"><input type="checkbox" data-cfg="docx" ${st.cfg.docx?'checked':''}> Word (.docx)</label><label class="row" style="gap:8px"><input type="checkbox" data-cfg="pdf" ${st.cfg.pdf?'checked':''}> PDF/A-2b (archive)</label><label class="row" style="gap:8px"><input type="checkbox" data-cfg="appendix" ${st.cfg.appendix?'checked':''}> API and console appendix</label><label class="row" style="gap:8px"><input type="checkbox" checked disabled> Original images <span class="hint">· always kept</span></label></div>${!st.cfg.docx&&!st.cfg.pdf?'<div class="note n-bad">Pick Word or PDF. Export is blocked while every report output is off.</div>':''}</div></div>`;
+PT['About and updates']=()=>`<div><h2>About and updates</h2><p class="sub">Testmate DocGen 0.9.0 (pilot beta)</p></div><div class="card"><div class="opt"><h4>Updates</h4><label class="row" style="gap:10px"><input type="checkbox" data-cfg="updates" ${st.cfg.updates?'checked':''}> Check for updates (signed, sends no identifiers)</label><button class="btn s" style="align-self:start">Check now</button></div><div class="opt"><h4>Support</h4><div class="row"><button class="btn s">Export diagnostics…</button><button class="btn s">Open logs folder</button><button class="btn s">Report an issue ↗</button></div><span class="hint">Crash logs stay on this computer and are redacted.</span></div></div>`;
+V.prefs=()=>chrome('Settings',`<div style="display:flex;flex:1" class="setw"><div class="nav">${Object.keys(PT).map(t=>`<button class="${st.prefTab===t?'on':''}" data-pt="${esc(t)}">${esc(t)}</button>`).join('')}</div><div class="body">${(PT[st.prefTab]||PT['General'])()}</div></div>`);
+
+V.connect=()=>chrome('Settings › API evidence',`<div class="modalbg"><div class="modal" role="dialog" aria-label="Connect browser"><h2>Connect your browser for API evidence</h2>
+ <p class="sub">The companion extension records API calls and console messages of one tab while you test, so a failed step can include them without reloading the page.</p>
+ ${stepper(['Install','Pair','Permission','Test call'],st.pair)}
+ ${[`<div class="note n-info">Install “Testmate DocGen companion” from the Chrome Web Store or Edge Add-ons, then come back.</div>`,
+ `<div class="note n-info" style="text-align:center">Check that the extension shows the same code<div class="code">482 – 913</div><span class="hint">Chrome · Profile “Work” · expires in 4:52</span></div>`,
+ `<div class="note n-warn">Chrome will show “Testmate DocGen started debugging this browser”. That bar is expected while a run records and closes when the run ends. If your company blocks it, page-hook mode is used and some calls may be missing.</div>`,
+ `<div class="note n-ok">✓ Test call recorded: GET /api/v2/products/HP-9917 · 200 · 210 ms. API evidence is ready.</div>`][Math.min(st.pair,3)]}
+ <div class="row end"><button class="btn" data-go="prefs">Cancel</button>${st.pair<3?`<button class="btn p" id="pairnext">${['I installed it','Codes match – pair','Allow and continue'][st.pair]}</button>`:'<button class="btn p" data-go="prefs">Done</button>'}</div></div></div>`);
+
+V.browser=()=>{const p=st.sp;return `<div class="tbar"><span class="dots"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></span><span class="t">Browser edition (phase 6) — Chrome side panel</span><span style="width:60px"></span></div>
+ <div class="spwrap" style="position:relative;flex:1;display:flex">${AUT()}<aside class="sp" aria-label="DocGen side panel"><div class="row"><b class="grow">Testmate DocGen</b><span style="color:var(--fail);font-size:12px;font-weight:500">● Recording</span></div>
+ <span class="hint">TC-014 · step ${p.cur+1} of 9</span><div class="note" style="background:var(--accent-bg)"><b>${p.cur+1}  ${esc(STEPS[p.cur][0])}</b><div class="hint">Expected: ${esc(STEPS[p.cur][1])}</div></div>
+ <div class="row" style="gap:6px"><button class="btn p" id="spcap">◉ Capture tab</button><button class="btn s">Full page</button><button class="btn s">Region</button></div>
+ <div class="row" style="gap:6px"><button class="btn s" data-sp="Pass">✓ Pass</button><button class="btn d" data-sp="Fail">✕ Fail</button><button class="btn s" data-sp="Blocked">Blocked</button><button class="btn" data-sp="Skipped">Skip</button></div>
+ <label class="row hint" style="gap:8px"><input type="checkbox" id="fullw" checked> Capture at full width (hide this panel while capturing)</label>
+ <b class="hint">Latest API calls</b>${CALLS.slice(0,4).filter(c=>c.m!=='OPTIONS').map(c=>`<div class="row" style="gap:8px;background:var(--subtle);border-radius:6px;padding:6px 8px;flex-wrap:nowrap"><span class="mt">${c.m}</span><span class="grow" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.u)}</span><b style="font-size:12px;color:${c.s>=400?'var(--fail)':'var(--pass)'}">${c.s||'…'}</b></div>`).join('')}
+ <b class="hint">Steps</b>${p.res.map((r,k)=>`<div class="row" style="gap:8px;flex-wrap:nowrap"><span class="grow" style="font-size:12px">${k+1}  ${esc(STEPS[k][0])}</span>${chip(r)}</div>`).join('')}</aside></div>`};
+
+/* ---------- Dialogs ---------- */
+const DLG=()=>{const d=st.dlg;if(!d)return'';let h='';
+ if(d.kind==='del'){const r=st.recent[d.idx];h=`<h2>Delete this run?</h2><p class="sub">“${esc(r.t)}” is removed from Recent runs and app data. Report files already saved in the output folder are kept.</p><div class="row end"><button class="btn" id="dlg-cancel">Cancel</button><button class="btn d" id="dlg-ok">Delete run</button></div>`}
+ else if(d.kind==='notrun'){const n=st.steps.filter(s=>s.st==='Not run').length;h=`<h2>${n} step${n===1?' is':'s are'} Not run</h2><p class="sub">They are listed as Not run in the report, and the overall result is Blocked. Export anyway?</p><div class="row end"><button class="btn" id="dlg-cancel">Back</button><button class="btn p" id="dlg-ok">Export anyway</button></div>`}
+ else{const r=d.kind==='retry'?st.recent[d.idx]:null,s=st.steps[st.cur];
+  const im=d.kind==='bug'?imgsAll(st.cur):r?[{id:'1.1'},{id:'2.1'},{id:'3.1'}]:imgsAll();
+  const files=d.kind==='bug'?[['bug-body.txt','steps 1–'+(st.cur+1)+' + test data'],...(st.fp?st.fp.sel:[]).map((id,j)=>[`step-${String(st.cur+1).padStart(2,'0')}_api-${j+1}.json`,CALLS.find(c=>c.id===id).masked+' masked'])]:r?[[slug(r.t)+'_'+r.r+'.docx','2.1 MB'],[slug(r.t)+'_'+r.r+'.pdf','PDF/A-2b · 2.6 MB']]:exportFiles();
+  const tt={bug:'Log bug — privacy check',retry:`Upload “${esc(r?.t)}” to ${esc(r?.key)}`,queue:`Retry upload to ${esc(st.jira)}`,later:'Upload to Jira'}[d.kind];
+  const att=s?s.attempts.length+1:1,rep=s?s.attempts.filter(a=>a.st==='Fail').length+1:1;
+  const extra=d.kind==='bug'?`<label class="f">Summary<input class="inp" value="Step ${st.cur+1} fails: ${esc((st.fp?.note||'').slice(0,60))}"></label><div class="note n-info">Body: steps 1–${st.cur+1} with test data · first seen 2026-12-18 09:11:08Z · Reproduced ${rep} of ${att} attempt${att===1?'':'s'} · x-request-id 7f3c-91ab-44e2</div>`
+   :d.kind==='later'?`<label class="f">Jira issue key<input id="later-key" value="${esc(d.key||'')}" placeholder="e.g. QA-1423"></label>${d.key&&!JRX.test(d.key)?'<div class="note n-bad">Use the format ABC-123.</div>':''}`:'';
+  const ok=st.pc.ok&&(d.kind!=='later'||JRX.test(d.key||''));
+  h=`<h2>${tt}</h2><p class="sub">The privacy check runs before anything leaves this computer.</p>${extra}${PC(im,files)}<div class="row end"><button class="btn" id="dlg-cancel">Cancel</button><button class="btn p" id="dlg-ok" ${ok?'':'disabled'}>${d.kind==='bug'?'Create bug':'Upload'}</button></div>`}
+ return `<div class="ov"><div class="modal" role="dialog" aria-modal="true">${h}</div></div>`};
+
+const LEG={first:'First launch: welcome, Screen Recording permission (macOS), quit and reopen, then a 3-step sample run.',empty:'Home before the first run: no recent runs or files yet.',
+home:'Try: Resume run, Export as is, Discard (asks first), Browse, a recent file, Retry upload (privacy check first) or Delete a run.',setup:'Try: search cases, type a bad Jira key such as qa1423, or clear it for the local-only path, then Start run.',
+capture:`Try: Capture (Shift+F8 here), the Capture ▾ menu (this capture only), Blocked or Skip (asks a reason), ⋯ for Add step, Add image, Stop run, Finish, Collapse. Shift+F10 opens the Result menu where P, F, B, K work. On step 4 press Fail.`,
+review:'Overall: any Fail → Failed, any Blocked or Not run → Blocked, else Passed. Retry step on a failed step starts Attempt 2.',export:'The privacy check must be ticked before upload; leaving an image out clears the tick. Tick “simulate a network failure” to see the queue.',
+done:'Every branch ends with a saved report. Retest failed cases starts a new linked run; it is hidden when the run passed.',prefs:'Unshipped options are hidden. Switch platform at the top to see macOS or Windows hotkeys; Record a hotkey or show a conflict.',connect:'One-time pairing of the companion extension.',browser:'Last phase: the same flow in a Chrome or Edge side panel.'};
+
+function render(){
+ document.body.classList.toggle('os-win',!mac());$('os-mac').setAttribute('aria-pressed',mac());$('os-win').setAttribute('aria-pressed',!mac());
+ $('flow').innerHTML=Object.entries(S).map(([k,l])=>`<button class="${st.scene===k?'on':''}" data-go="${k}">${l}</button>`).join('');
+ const w=$('win'),a=document.activeElement,qFocus=a?.id,caret=a?.selectionStart;
+ w.innerHTML=V[st.scene]()+(st.toast?`<div class="toast" role="status"><span class="mini" aria-hidden="true"></span><span>${esc(st.toast.msg)}</span>${st.toast.undo?'<button id="undo">Undo</button>':''}</div>`:'')+DLG();
+ $('legend').textContent=LEG[st.scene];
+ if($('o-prev'))$('o-prev').textContent=filePrev();
+ if(qFocus&&$(qFocus)&&/^(q|note|f-jira|case-q|later-key|qtitle|f-tester|k[kv]\d+)$/.test(qFocus)){$(qFocus).focus();try{$(qFocus).setSelectionRange(caret,caret)}catch(e){}}
+ save()}
+
+/* ---------- Actions ---------- */
+const capture=area=>{if(st.scene!=='capture'||st.dlg)return;if(!st.steps[st.cur]){if(!st.quick)return;st.steps.push(mkStep('Step '+(st.cur+1),'—'))}
+ const s=st.steps[st.cur];s.imgs++;const a=area||st.once||{'Full screen':'Full screen','Active window':'Window','Selected region':'Region'}[st.cfg.area];st.once=null;st.menu=null;
+ toast(`Saved Fig ${st.cur+1}.${s.imgs} · ${a} · step ${st.cur+1}`,true);const f=$('flash');if(f){f.classList.add('go');setTimeout(()=>f.classList.remove('go'),40)}};
+const advance=()=>{if(st.quick){st.cur++;return render()}if(st.cur<st.steps.length-1){st.cur++;render()}else go('review')};
+const setRes=r=>{const s=st.steps[st.cur];if(!s)return;st.rmenu=false;st.menu=null;
+ if(r==='Fail'){st.fp={tab:'result',q:'',sel:[...s.api],pv:null,con:s.con,note:s.note||s.draft,bug:s.bug,data:s.data.length?s.data.map(x=>[...x]):[['Order ID','']],stop:false};render();setTimeout(()=>$('note')?.focus(),0);return}
+ if(r==='Blocked'||r==='Skipped'){st.reason={r,cat:''};return render()}
+ Object.assign(s,{st:'Pass',pending:false,reason:''});advance()};
+const startStop=()=>{setRes('Fail');if(st.fp){st.fp.stop=true;render()}};
+const pushRecent=()=>{if(st.pushed)return;st.recent.unshift({t:title(),n:st.steps.length,r:overall(),j:st.uploaded==='ok'?'up':st.uploaded==='queued'?'queued':'none',key:st.uploaded==='ok'||st.uploaded==='queued'?st.jira:'',w:'Just now'});st.recent=st.recent.slice(0,6);st.pushed=true};
+const doExport=kind=>{st.uploaded=kind==='upload'?(st.netFail?'queued':'ok'):'local';st.pushed=false;go('done')};
+const toggleCall=id=>{const f=st.fp;f.sel=f.sel.includes(id)?f.sel.filter(x=>x!==id):[...f.sel,id]};
+const fpSave=s=>{const f=st.fp;Object.assign(s,{api:f.sel,con:f.con,data:f.data.filter(x=>x[0]||x[1]),bug:f.bug})};
+const newRun=over=>{const q=fresh();Object.assign(q,{os:st.os,cfg:st.cfg,hk:st.hk,jiraOn:st.jiraOn,cred:st.cred,tested:st.tested,tester:st.tester,recent:st.recent,files:st.files,resumed:false},over);st=q};
+
+document.addEventListener('click',e=>{const t=e.target.closest('button,[data-go],input[type=checkbox],input[type=radio]');if(!t||t.disabled)return;const d=t.dataset;
+ if(!(t.id==='capmenu'||t.id==='more'||t.closest('.pop[role=menu]')))st.menu=null;
+ if(t.id!=='stepmore')st.more=false;
+ if(d.go)return go(d.go);
+ if(t.id==='os-mac'||t.id==='os-win'){st.os=t.id==='os-mac'?'mac':'win';st.rec=null;return render()}
+ if(t.id==='reset'){st=seed(fresh());return go('home')}
+ /* first launch */
+ if(t.id==='fl-next'){st.fl=Math.min(3,st.fl+1);return render()}
+ if(t.id==='fl-grant'){st.flGrant=true;return render()}
+ if(t.id==='sample'||t.id==='sample2'){newRun({sample:true,jira:'',recent:t.id==='sample'?[]:st.recent,steps:STEPS.slice(0,3).map(([a,b])=>mkStep(a,b)),cur:0});return go('capture')}
+ /* home */
+ if(t.id==='discard'){st.discardAsk=true;return render()}
+ if(t.id==='discard-no'){st.discardAsk=false;return render()}
+ if(t.id==='discard-yes'){st.discardAsk=false;st.resumed=false;return toast('Unfinished run discarded')}
+ if(t.id==='exportasis')return go('export');
+ if(t.id==='browse'||d.file!==undefined)return go('setup');
+ if(t.id==='quick'){newRun({quick:true,jira:'',steps:[],cur:0});go('capture');return toast('Quick run: each Capture adds a step. Name the run in Review.')}
+ if(d.retry!==undefined){pcReset();st.dlg={kind:'retry',idx:+d.retry};return render()}
+ if(d.del!==undefined){st.dlg={kind:'del',idx:+d.del};return render()}
+ /* dialogs */
+ if(t.id==='dlg-cancel'){st.dlg=null;return render()}
+ if(t.id==='dlg-ok'){const g=st.dlg;st.dlg=null;
+  if(g.kind==='del'){const r=st.recent.splice(g.idx,1)[0];return toast(`Deleted “${r.t}”. Report files in the output folder are kept.`)}
+  if(g.kind==='notrun')return doExport(g.then);
+  if(g.kind==='bug'){st.fp.bug='QA-1431';return toast(`Bug QA-1431 created from step ${st.cur+1}`)}
+  if(g.kind==='retry'){const r=st.recent[g.idx];r.j='up';r.w='Just now';return toast(`Uploaded “${r.t}” to ${r.key}`)}
+  if(g.kind==='queue'){st.uploaded='ok';st.recent.forEach(r=>{if(r.t===title()&&r.j==='queued')r.j='up'});return render()}
+  if(g.kind==='later'){st.jira=g.key;st.uploaded='ok';return render()}}
+ if(d.lo){st.pc.out[d.lo]=!st.pc.out[d.lo];st.pc.ok=false;return render()}
+ if(d.pf!==undefined){st.pc.files[d.pf]=t.checked;st.pc.ok=false;return render()}
+ if(t.id==='confirm'){st.pc.ok=t.checked;return render()}
+ /* setup */
+ if(d.case){st.cases[d.case]=!st.cases[d.case];return render()}
+ if(t.id==='start'){newRun({jira:st.jira,meta:st.meta,cases:st.cases});seed(st);return go('capture')}
+ /* capture bar */
+ if(t.id==='cap')return capture();
+ if(t.id==='capmenu'){st.menu=st.menu==='cap'?null:'cap';return render()}
+ if(d.once){st.once=d.once;st.menu=null;return render()}
+ if(t.id==='more'){st.menu=st.menu==='more'?null:'more';return render()}
+ if(t.id==='stepmore'){st.more=!st.more;return render()}
+ if(t.id==='expand'){st.collapsed=false;return render()}
+ if(t.id==='m-collapse'){st.collapsed=true;st.menu=null;return render()}
+ if(t.id==='m-add'){st.menu=null;const at=Math.min(st.cur+1,st.steps.length);st.steps.splice(at,0,mkStep('New step '+(at+1)+' (edit in Review)','—'));st.cur=at;return toast(`Step ${at+1} added after step ${at}`)}
+ if(t.id==='m-import'){st.menu=null;if(!st.steps[st.cur])st.steps.push(mkStep('Step '+(st.cur+1),'—'));const s=st.steps[st.cur];s.imgs++;s.imp++;return toast(`Added Fig ${st.cur+1}.${s.imgs} from the clipboard · marked imported`,true)}
+ if(t.id==='m-stop'){st.menu=null;return startStop()}
+ if(t.id==='m-finish'){st.menu=null;if(st.quick){st.steps=st.steps.filter(x=>x.imgs||x.st!=='Not run');st.cur=Math.min(st.cur,st.steps.length-1);st.rv=null;return go('review')}
+  if(st.steps.some((x,k)=>k>st.cur&&x.st==='Not run'))return startStop();st.rv=null;return go('review')}
+ if(t.id==='undo'){const s=st.steps[st.cur];if(s){s.imgs=Math.max(0,s.imgs-1);s.imp=Math.min(s.imp,s.imgs)}st.toast=null;return render()}
+ if(d.res)return setRes(d.res);
+ if(d.cat){st.reason.cat=d.cat;return render()}
+ if(t.id==='rs-cancel'){st.reason=null;return render()}
+ if(t.id==='rs-save'){const s=st.steps[st.cur];Object.assign(s,{st:st.reason.r,reason:st.reason.cat,pending:false});st.reason=null;return advance()}
+ if(t.id==='prev'){st.cur=Math.max(0,st.cur-1);return render()}
+ if(t.id==='next'){if(st.quick?st.cur<st.steps.length:st.cur<st.steps.length-1)st.cur++;return render()}
+ /* fail panel */
+ if(d.tab){st.fp.tab=d.tab;return render()}
+ if(d.call){const id=+d.call;if(e.target.closest('.cb'))toggleCall(id);else st.fp.pv=id;return render()}
+ if(d.attach){toggleCall(+d.attach);return render()}
+ if(t.id==='pvclose'){st.fp.pv=null;return render()}
+ if(t.id==='clearq'){st.fp.q='';return render()}
+ if(t.id==='con'){st.fp.con=t.checked;return render()}
+ if(t.id==='kvadd'){st.fp.data.push(['','']);return render()}
+ if(t.id==='logbug'){pcReset();st.dlg={kind:'bug'};return render()}
+ if(t.id==='stopcancel'){st.fp=null;return render()}
+ if(t.id==='cont'||t.id==='stop'){const s=st.steps[st.cur],f=st.fp;if(!f.note.trim())return;fpSave(s);Object.assign(s,{st:'Fail',note:f.note,draft:'',pending:false});st.fp=null;
+  if(t.id==='stop'){const n=st.cur+1;st.steps.forEach((x,k)=>{if(k>st.cur&&x.st==='Not run')Object.assign(x,{st:'Blocked',reason:'Blocked by failure at step '+n})});st.rv=st.cur;return go('review')}return advance()}
+ /* review */
+ if(d.rv){st.rv=+d.rv;return render()}
+ if(d.again!==undefined){const i=+d.again,s=st.steps[i];s.attempts.push({st:s.st,imgs:s.imgs,note:s.note,api:s.api.length,reason:s.reason});Object.assign(s,{st:'Not run',imgs:0,imp:0,api:[],con:false,note:'',draft:'',reason:'',pending:false});st.cur=i;st.rv=i;go('capture');return toast(`Attempt ${s.attempts.length+1} of step ${i+1} started. Attempt ${s.attempts.length} is kept.`)}
+ /* export + done */
+ if(t.id==='netfail'){st.netFail=t.checked;return}
+ if(t.id==='upload'||t.id==='exportonly'){const k=t.id==='upload'?'upload':'local';if(st.steps.some(s=>s.st==='Not run')){st.dlg={kind:'notrun',then:k};return render()}return doExport(k)}
+ if(t.id==='retrynow'){pcReset();st.dlg={kind:'queue'};return render()}
+ if(t.id==='uplater'){pcReset();st.dlg={kind:'later',key:''};return render()}
+ if(t.id==='retest'){pushRecent();const orig=baseTitle(),q=st.quick,smp=st.sample,qt=st.qtitle,steps=st.steps.map(s=>mkStep(s.d,s.e));newRun({retestOf:orig,quick:q,sample:smp,qtitle:qt,jira:st.jira,meta:st.meta,steps,cur:0});go('capture');return toast('Retest started as a new linked run. The original run and report are unchanged.')}
+ if(t.id==='home2'){pushRecent();return go('home')}
+ /* settings */
+ if(d.pt){st.prefTab=d.pt;st.rec=null;return render()}
+ if(d.hrec){st.rec=st.rec===d.hrec?null:d.hrec;return render()}
+ if(d.hclr){st.hk[st.os+d.hclr]='';delete st.hkc[st.os+d.hclr];return render()}
+ if(t.id==='hkdemo'){st.hkc[st.os+'reg']={try:mac()?'⇧⌘4':'Ctrl+Shift+Esc',msg:'conflicts with '+(mac()?'the macOS area screenshot':'Task Manager')};return render()}
+ if(t.id==='hkreset'){HK.forEach(([,k])=>{delete st.hk[st.os+k];delete st.hkc[st.os+k]});return render()}
+ if(t.dataset.cfg){st.cfg[t.dataset.cfg]=t.type==='checkbox'?t.checked:t.value;return render()}
+ if(t.id==='test'){st.tested=true;return render()}
+ if(t.id==='rmcred'){st.cred=false;st.tested=false;return toast('Jira credentials removed from the system keychain')}
+ if(t.id==='jiraon'){st.jiraOn=t.checked;return render()}
+ if(t.id==='pairnext'){st.pair++;return render()}
+ if(d.sp){const p=st.sp;p.res[p.cur]=d.sp;if(p.cur<8){p.cur++;if(p.res.length<=p.cur)p.res.push('Not run')}return render()}
+});
+document.addEventListener('input',e=>{const t=e.target;
+ if(t.id==='q'){st.fp.q=t.value;st.fp.pv=null;render()}
+ else if(t.id==='note'){st.fp.note=t.value;const ok=!!t.value.trim();['cont','stop'].forEach(i=>{if($(i))$(i).disabled=!ok});save()}
+ else if(t.dataset.kv!==undefined){st.fp.data[+t.dataset.kv][+t.dataset.kp]=t.value;save()}
+ else if(t.dataset.cfgt){st.cfg[t.dataset.cfgt]=t.dataset.cfgt==='dir'?t.value.replace(/^%USERPROFILE%\\/,'~/'):t.value;if($('o-prev'))$('o-prev').textContent=filePrev();save()}
+ else if(t.dataset.cfg&&t.tagName==='SELECT'){st.cfg[t.dataset.cfg]=t.value;render()}
+ else if(t.dataset.meta){st.meta[t.dataset.meta]=t.value;save()}
+ else if(t.id==='f-tester'){st.tester=t.value;save()}
+ else if(t.id==='case-q'){st.caseQ=t.value;render()}
+ else if(t.id==='qtitle'){st.qtitle=t.value;save()}
+ else if(t.id==='later-key'){st.dlg.key=t.value.trim();render()}
+ else if(t.id==='f-jira'){st.jira=t.value.trim();const [c,m]=jnote(),n=$('jira-note');if(n){n.className='note '+c;n.textContent=m}const b=$('start');if(b)b.disabled=c==='n-bad'||!Object.values(st.cases).some(Boolean);save()}});
+document.addEventListener('keydown',e=>{const typing=/INPUT|TEXTAREA|SELECT/.test(e.target.tagName);
+ if(st.rec&&st.scene==='prefs'){if(['Shift','Meta','Control','Alt'].includes(e.key))return;e.preventDefault();if(e.key==='Escape'){st.rec=null;return render()}
+  const k=st.rec,nm=e.key.length===1?e.key.toUpperCase():e.key,mods=e.ctrlKey||e.metaKey||e.altKey;
+  const combo=mac()?(e.ctrlKey?'⌃':'')+(e.altKey?'⌥':'')+(e.shiftKey?'⇧':'')+(e.metaKey?'⌘':'')+nm:[e.ctrlKey&&'Ctrl',e.altKey&&'Alt',e.shiftKey&&'Shift',e.metaKey&&'Win',nm].filter(Boolean).join('+');
+  const dup=HK.find(([,o])=>o!==k&&key(o)===combo),sys=SYS[st.os][combo];
+  const msg=!mods&&!/^F\d+$/.test(nm)?'would type a character':sys?'conflicts with '+sys:dup?'is already used by '+dup[0]:'';
+  if(msg)st.hkc[st.os+k]={try:combo,msg};else{st.hk[st.os+k]=combo;delete st.hkc[st.os+k]}st.rec=null;return render()}
+ if(e.key==='Escape'){
+  if(st.dlg){st.dlg=null;return render()}
+  if(st.reason||st.menu||st.rmenu||st.more){st.reason=null;st.menu=null;st.rmenu=false;st.more=false;return render()}
+  if(st.fp){const f=st.fp;if(f.q&&e.target.id==='q'){f.q='';return render()}
+   const s=st.steps[st.cur];if(f.note.trim()){fpSave(s);Object.assign(s,{st:'Fail',pending:true,draft:f.note});st.fp=null;return toast(`Step ${st.cur+1}: Fail – actual result pending. Draft kept.`)}st.fp=null;return render()}}
+ if(st.scene!=='capture'||st.dlg)return;
+ if(e.key===' '&&e.target.closest?.('[data-call]')){e.preventDefault();const id=+e.target.closest('[data-call]').dataset.call;toggleCall(id);render();$('win').querySelector(`[data-call="${id}"]`)?.focus();return}
+ if(e.shiftKey&&/^F(7|8|9|10)$/.test(e.key)){e.preventDefault();if(e.key==='F8')return capture();if(e.key==='F9')return capture('Region');if(e.key==='F7'){st.collapsed=!st.collapsed;return render()}st.rmenu=!st.rmenu;return render()}
+ if(st.fp){if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();$(e.shiftKey?'stop':'cont')?.click()}return}
+ if(st.rmenu&&!typing){const r={p:'Pass',f:'Fail',b:'Blocked',k:'Skipped'}[e.key.toLowerCase()];if(r){e.preventDefault();setRes(r)}}});
+document.addEventListener('mouseover',e=>{if(e.target.closest?.('.toast'))clearTimeout(armToast.t)});
+document.addEventListener('mouseout',e=>{const t=e.target.closest?.('.toast');if(t&&!t.contains(e.relatedTarget))armToast()});
+document.addEventListener('focusin',e=>{if(e.target.closest?.('.toast'))clearTimeout(armToast.t)});
+const fromHash=()=>{const k=Object.keys(HASH).find(k=>'#'+HASH[k]===location.hash);if(k&&k!==st.scene)go(k)};
+addEventListener('hashchange',fromHash);
+const start=()=>{if(location.hash)fromHash();render()};
+window.claude?.hot?.ready?window.claude.hot.ready(d=>{if(d?.st&&d.st.v===3)st=d.st;start()}):start();
+}
+</script>
+</body>
+</html>
