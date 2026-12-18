@@ -1,0 +1,6 @@
+Case ID,Title,Step,Expected,Jira
+TC-014,Place an order as a guest,Search for wireless headphones,Matching products are listed with price and rating.,QA-1423
+TC-014,,Open a product and add it to the cart,Cart count shows 1.,
+TC-014,,Open the cart and click Proceed to checkout,Delivery address page opens.,
+TC-014,,Enter the delivery address and continue,Address is saved and the payment step opens.,
+TC-014,,Pay with the test card,Payment succeeds.,

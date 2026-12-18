@@ -1,0 +1,9 @@
+Case ID,Title,Step,Expected,Test Data,Priority,Jira
+TC-021,Search the Demo Store catalogue,Open the Demo Store home page,Home page loads with the search box.,,High,QA-1501
+TC-021,,Search for wireless headphones,Matching products are listed.,wireless headphones,,
+TC-021,,,Results are sorted by relevance.,,,
+TC-022,Sign in as a returning customer,Open the sign-in page,Sign-in form is shown.,,Medium,
+TC-022,,Enter the test account and sign in,The account name shows in the header.,demo.user@example.test,,
+TC-021,Search again under a reused ID,Search for a phone case,Matching products are listed.,,,
+TC-023,Subscribe to the newsletter,Scroll to the page footer,Newsletter box is visible.,,Low,
+TC-023,,Enter an email address and subscribe,A confirmation message is shown.,demo.user@example.test,,

@@ -1,0 +1,346 @@
+// docs/dev/spec-bar-and-review-edit.md: A (capture bar layout) and B (edit in Review).
+const { test, expect } = require('@playwright/test');
+const { boot, calls, expectOnly, startRun, startQuick, finish, failStep } = require('./helpers');
+
+const card = (page, n) => page.locator('#review-steps > li').nth(n - 1);
+const banner = (page) => page.locator('#review-banner');
+const menuItem = (scope, name) =>
+  scope.locator('[role=menuitem],[role=menuitemradio],[role=option]').filter({ hasText: name });
+
+/** Open the status dropdown of step n and return its options scope. */
+async function openStatus(page, n) {
+  const c = card(page, n);
+  await c.locator('.status-menu').click();
+  return c;
+}
+
+/** Ended run of TC-014: step 1 Failed via "Save and stop run" (rest Blocked). */
+async function failedRun(page) {
+  await boot(page);
+  await startRun(page);
+  await failStep(page, 'Search shows no results.', true);
+  await expectOnly(page, 'review');
+  await expect(banner(page)).toContainText(/Failed/);
+}
+
+// ---------- A. capture bar ----------
+
+test.describe('A. capture bar', () => {
+  test('Finish is in row 1 of a planned run and not in the ⋯ menu', async ({ page }) => {
+    await boot(page);
+    await startRun(page);
+    await expect(page.locator('#bar .r1 #btn-finish')).toBeVisible();
+    await expect(page.locator('#bar-menu #btn-finish')).toHaveCount(0);
+    await expect(page.locator('#btn-add-step')).toBeHidden();
+  });
+
+  test('Quick run: Finish in row 1, disabled with a tooltip until the first capture', async ({ page }) => {
+    await boot(page);
+    await startQuick(page);
+    const fin = page.locator('#bar .r1 #btn-finish');
+    await expect(fin).toBeVisible();
+    await expect(fin).toBeDisabled();
+    await expect(fin).toHaveAttribute('title', 'Capture at least one screenshot to finish');
+    await expect(page.locator('#btn-add-step')).toBeVisible();
+    await page.click('#btn-capture');
+    await expect(fin).toBeEnabled();
+    await fin.click();
+    await expectOnly(page, 'review');
+  });
+
+  test('⋯ menu order is Retry, Add step after this, Review so far, separator, Stop run; no Finish or ✕', async ({ page }) => {
+    await boot(page);
+    await startRun(page);
+    await page.click('#btn-more');
+    const menu = page.locator('#bar-menu');
+    await expect(menu).toBeVisible();
+    await expect(page.locator('#btn-more')).toHaveAttribute('aria-expanded', 'true');
+    const items = await menu.locator(':scope > *').evaluateAll((els) =>
+      els.filter((e) => e.offsetParent !== null || e.getAttribute('role') === 'separator').map((e) => e.id || e.getAttribute('role') || e.className),
+    );
+    expect(items).toEqual(['m-retry', 'm-add', 'm-review', 'separator', 'm-stop']);
+    await expect(menu).not.toContainText(/Finish/);
+    await expect(menu.locator('#m-close')).toHaveCount(0);
+  });
+
+  test('Quick run ⋯ menu has no Add step after this (＋ Step replaces it)', async ({ page }) => {
+    await boot(page);
+    await startQuick(page);
+    await page.click('#btn-more');
+    await expect(page.locator('#m-add')).toBeHidden();
+    await expect(page.locator('#m-review')).toBeVisible();
+  });
+
+  test('Esc closes the ⋯ menu', async ({ page }) => {
+    await boot(page);
+    await startRun(page);
+    await page.click('#btn-more');
+    await expect(page.locator('#bar-menu')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#bar-menu')).toBeHidden();
+    await expect(page.locator('#bar-main')).toBeVisible();
+    await expect(page.locator('#btn-more')).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  test('a click outside closes the ⋯ menu', async ({ page }) => {
+    await boot(page);
+    await startRun(page);
+    await page.click('#btn-more');
+    await page.locator('#bar-title').click();
+    await expect(page.locator('#bar-menu')).toBeHidden();
+  });
+
+  test('Stop run asks first: Keep testing does nothing', async ({ page }) => {
+    await boot(page);
+    await startRun(page);
+    await page.click('#btn-more');
+    await page.click('#m-stop');
+    await expect(page.locator('#bar-stop')).toBeVisible();
+    await expect(page.locator('#bar-stop')).toContainText('Stop the run? Steps not done stay Not run.');
+    await page.click('#stop-no');
+    await expect(page.locator('#bar-stop')).toBeHidden();
+    await expectOnly(page, 'bar');
+    expect(await calls(page, 'run_stop')).toEqual([]);
+  });
+
+  test('Stop run → Stop run reaches Review with the rest Not run', async ({ page }) => {
+    await boot(page);
+    await startRun(page);
+    await page.click('#btn-more');
+    await page.click('#m-stop');
+    await page.click('#stop-yes');
+    await expectOnly(page, 'review');
+    expect((await calls(page, 'run_stop')).map((c) => c.args)).toEqual([{ fromFailAt: null }]);
+    await expect(banner(page)).toContainText(/Incomplete/);
+    await expect(page.locator('#review-back')).toBeHidden();
+  });
+
+  test('Review so far keeps the run active and shows Back to run', async ({ page }) => {
+    await boot(page);
+    await startRun(page);
+    await page.click('#btn-capture');
+    await page.click('#btn-more');
+    await page.click('#m-review');
+    await expectOnly(page, 'review');
+    await expect(page.locator('#review-back')).toBeVisible();
+    await expect(page.locator('#review-back')).toHaveText(/Back to run/);
+    expect(await calls(page, 'run_stop')).toEqual([]);
+    expect(await calls(page, 'run_finish')).toEqual([]);
+    await page.click('#review-back');
+    await expectOnly(page, 'bar');
+    await expect(page.locator('#bar')).toContainText(/Step 1\s*\/\s*5/);
+  });
+
+  test('Quick run: ＋ Step adds a step, moves to it and focuses the step text field', async ({ page }) => {
+    await boot(page);
+    await startQuick(page);
+    await page.click('#btn-capture');
+    await page.click('#btn-add-step');
+    const input = page.locator('#step-text-input');
+    await expect(input).toBeVisible();
+    await expect(input).toBeFocused();
+    await expect(input).toHaveAttribute('placeholder', 'What are you checking? (optional)');
+    await expect(page.locator('#bar-title')).toHaveText(/Step 2/);
+    expect((await calls(page, 'run_add_step')).length).toBe(1);
+  });
+
+  test('Quick run: Enter in the step text saves it with step_edit', async ({ page }) => {
+    await boot(page);
+    await startQuick(page);
+    await page.click('#btn-capture');
+    const input = page.locator('#step-text-input');
+    await input.fill('Open the Demo Store cart');
+    await input.press('Enter');
+    const edits = await calls(page, 'step_edit');
+    expect(edits.pop().args.text).toBe('Open the Demo Store cart');
+    await expect(input).toHaveValue('Open the Demo Store cart');
+  });
+
+  test('Quick run: Esc in the step text puts back the old text and saves nothing', async ({ page }) => {
+    await boot(page);
+    await startQuick(page);
+    await page.click('#btn-capture');
+    const input = page.locator('#step-text-input');
+    const old = await input.inputValue();
+    await input.fill('Something else');
+    await input.press('Escape');
+    await expect(input).toHaveValue(old);
+    expect(await calls(page, 'step_edit')).toEqual([]);
+  });
+
+  test('planned run shows the step text read-only', async ({ page }) => {
+    await boot(page);
+    await startRun(page);
+    await expect(page.locator('#step-text-input')).toBeHidden();
+    await expect(page.locator('#bar-step')).toHaveText('Search for wireless headphones');
+  });
+});
+
+// ---------- B. Review edit ----------
+
+test.describe('B. edit in Review', () => {
+  test('✎ edits the step name: Enter saves via step_edit, tag "Edited in review"', async ({ page }) => {
+    await failedRun(page);
+    const c = card(page, 2);
+    await expect(c.locator('.edit-text')).toHaveAttribute('aria-label', 'Edit step 2 name');
+    await c.locator('.edit-text').click();
+    const field = c.locator('input[type=text], input:not([type])').first();
+    await expect(field).toBeFocused();
+    await field.fill('Open a product and add two to the cart');
+    await field.press('Enter');
+    await expect(c).toContainText('2. Open a product and add two to the cart');
+    await expect(c).toContainText('Edited in review');
+    expect((await calls(page, 'step_edit')).pop().args.text).toBe('Open a product and add two to the cart');
+  });
+
+  test('✎ an empty name is refused and Esc cancels', async ({ page }) => {
+    await failedRun(page);
+    const c = card(page, 2);
+    await c.locator('.edit-text').click();
+    const field = c.locator('input[type=text], input:not([type])').first();
+    await field.fill('   ');
+    await c.getByRole('button', { name: /^Save/ }).click();
+    await expect(c.locator('.error, [role=alert]').first()).not.toBeEmpty();
+    await expect(c).not.toContainText('Edited in review');
+    await field.press('Escape');
+    await expect(c).toContainText('2. Open a product and add it to the cart');
+  });
+
+  test('status dropdown lists 4 statuses; Not run is shown but cannot be chosen', async ({ page }) => {
+    await failedRun(page);
+    const c = await openStatus(page, 3);
+    for (const s of ['Pass', 'Fail', 'Blocked', 'Skipped']) await expect(menuItem(c, s)).toBeEnabled();
+    const notRun = menuItem(c, 'Not run');
+    await expect(notRun).toBeVisible();
+    await expect(notRun).toBeDisabled();
+    expect((await calls(page, 'review_set_status')).length).toBe(0);
+  });
+
+  test('status dropdown is keyboard operable', async ({ page }) => {
+    await failedRun(page);
+    const btn = card(page, 3).locator('.status-menu');
+    await btn.focus();
+    await page.keyboard.press('Enter');
+    await expect(btn).toHaveAttribute('aria-expanded', 'true');
+    // Move to Pass with the arrow keys and choose it.
+    for (let i = 0; i < 6; i++) {
+      const name = await page.evaluate(() => {
+        const a = document.activeElement;
+        const id = a && a.getAttribute('aria-activedescendant');
+        const o = id ? document.getElementById(id) : a;
+        return o ? o.textContent : '';
+      });
+      if (/^\W*Pass/.test((name || '').trim())) break;
+      await page.keyboard.press('ArrowDown');
+    }
+    await page.keyboard.press('Enter');
+    const last = (await calls(page, 'review_set_status')).pop();
+    expect(last.args).toMatchObject({ status: 'pass' });
+    await expect(btn).toBeFocused();
+  });
+
+  test('Esc closes the status dropdown without saving', async ({ page }) => {
+    await failedRun(page);
+    const btn = card(page, 3).locator('.status-menu');
+    await btn.click();
+    await page.keyboard.press('Escape');
+    await expect(btn).toHaveAttribute('aria-expanded', 'false');
+    expect(await calls(page, 'review_set_status')).toEqual([]);
+  });
+
+  test('Pass saves at once and the overall result recalculates', async ({ page }) => {
+    await failedRun(page);
+    const c = await openStatus(page, 1);
+    await menuItem(c, 'Pass').click();
+    expect((await calls(page, 'review_set_status')).pop().args).toMatchObject({ status: 'pass' });
+    // Steps 2–5 are still Blocked (by the failure), so the run is now Blocked.
+    await expect(banner(page)).toContainText(/Blocked/);
+    await expect(c).toContainText('Edited in review');
+    await expect(c.locator('.status-menu')).toContainText(/Pass/);
+  });
+
+  test('Fail needs the actual result: empty shows the error inline, text saves', async ({ page }) => {
+    await failedRun(page);
+    const c = await openStatus(page, 2);
+    await menuItem(c, 'Fail').click();
+    const ta = c.locator('textarea');
+    await expect(ta).toBeVisible();
+    await ta.fill('');
+    await c.getByRole('button', { name: /^Save/ }).click();
+    await expect(c.locator('.error, [role=alert]').first()).toHaveText('Fail needs an actual result.');
+    await ta.fill('Cart count shows 0.');
+    await c.getByRole('button', { name: /^Save/ }).click();
+    await expect(c.locator('textarea')).toBeHidden();
+    expect((await calls(page, 'review_set_status')).pop().args).toMatchObject({ status: 'fail', actual: 'Cart count shows 0.' });
+  });
+
+  test('Fail again on a failed step opens the form filled with the current actual result', async ({ page }) => {
+    await failedRun(page);
+    const c = await openStatus(page, 1);
+    await menuItem(c, 'Fail').click();
+    await expect(c.locator('textarea')).toHaveValue('Search shows no results.');
+    await c.getByRole('button', { name: /^Cancel$/ }).click();
+    await expect(c.locator('textarea')).toBeHidden();
+    expect(await calls(page, 'review_set_status')).toEqual([]);
+  });
+
+  test('Blocked needs a chosen reason ("Choose a reason…") and the actual result', async ({ page }) => {
+    await failedRun(page);
+    const c = await openStatus(page, 1);
+    await menuItem(c, 'Blocked').click();
+    const sel = c.locator('select');
+    await expect(sel.locator('option').first()).toHaveText('Choose a reason…');
+    await sel.selectOption({ index: 0 });
+    await c.locator('textarea').fill('Search service is down.');
+    await c.getByRole('button', { name: /^Save/ }).click();
+    await expect(c.locator('.error, [role=alert]').first()).toHaveText('Blocked needs a reason category.');
+    await sel.selectOption('thirdParty');
+    await c.getByRole('button', { name: /^Save/ }).click();
+    expect((await calls(page, 'review_set_status')).pop().args).toMatchObject({ status: 'blocked', category: 'thirdParty', actual: 'Search service is down.' });
+    await expect(banner(page)).toContainText(/Blocked/);
+  });
+
+  test('Skipped needs a reason', async ({ page }) => {
+    await failedRun(page);
+    const c = await openStatus(page, 2);
+    await menuItem(c, 'Skipped').click();
+    await c.locator('textarea').fill('');
+    await c.getByRole('button', { name: /^Save/ }).click();
+    await expect(c.locator('.error, [role=alert]').first()).toHaveText('Skipped needs a reason.');
+  });
+
+  test('editing does not add an attempt', async ({ page }) => {
+    await failedRun(page);
+    const c = await openStatus(page, 1);
+    await menuItem(c, 'Pass').click();
+    const v = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('run_view'));
+    expect(v.steps[0].attempts).toBe(1);
+    await expect(c).not.toContainText(/Attempt 2/);
+  });
+
+  test('editing works from Review so far while the run is active', async ({ page }) => {
+    await boot(page);
+    await startRun(page);
+    await page.click('#btn-pass');
+    await page.click('#btn-more');
+    await page.click('#m-review');
+    const c = await openStatus(page, 1);
+    await menuItem(c, 'Skipped').click();
+    await c.locator('textarea, input').last().fill('Covered elsewhere.');
+    await c.getByRole('button', { name: /^Save/ }).click();
+    expect((await calls(page, 'review_set_status')).pop().args).toMatchObject({ status: 'skipped', reason: 'Covered elsewhere.' });
+  });
+
+  test('after an export, an edit shows the note and "Export again"', async ({ page }) => {
+    await failedRun(page);
+    // Export behind the UI's back so this does not depend on a Done → Review path.
+    await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('export_run', { confirmNotRun: true }));
+    const c = await openStatus(page, 1);
+    await menuItem(c, 'Pass').click();
+    await expect(page.locator('#review')).toContainText('You changed this run after exporting. Export again to make version 2.');
+    await expect(page.locator('#export')).toHaveText(/Export again/);
+    await page.click('#export');
+    await expectOnly(page, 'done');
+    await expect(page.locator('#done')).toContainText('_v2');
+  });
+});

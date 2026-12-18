@@ -1,0 +1,4 @@
+# TC-014 Place an order as a guest @jira QA-1423
+1. Search for wireless headphones => Matching products are listed with price and rating
+2. Open a product and add it to the cart => Cart count shows 1
+3. Open the cart and click Proceed to checkout => Delivery address page opens

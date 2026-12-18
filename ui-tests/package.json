@@ -1,0 +1,11 @@
+{
+  "name": "testmate-qa-evidence-ui-tests",
+  "private": true,
+  "description": "Playwright tests for ui/ against a mocked Tauri IPC (docs/dev/ipc-contract.md).",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1"
+  }
+}
