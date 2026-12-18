@@ -10,6 +10,6 @@
 
 - [ ] `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings` pass
 - [ ] Tests added or updated (`cargo test --workspace`)
-- [ ] The core still builds for WebAssembly (`cargo build -p docgen-core --target wasm32-unknown-unknown`)
-- [ ] No OS calls added to `docgen-core` (they go behind a trait in `host.rs`)
+- [ ] The core still builds for WebAssembly (`cargo build -p testmate-core --target wasm32-unknown-unknown`)
+- [ ] No OS calls added to `testmate-core` (they go behind a trait in `host.rs`)
 - [ ] Commits follow Conventional Commits and are signed off (`git commit -s`)

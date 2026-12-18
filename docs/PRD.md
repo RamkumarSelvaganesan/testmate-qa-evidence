@@ -1,17 +1,17 @@
-# Testmate DocGen — PRD and design
+# Testmate QA Evidence — PRD and design
 
 Dec 18, 2026 · @Ram · Draft for review
 
 ## Summary
 
-Testmate DocGen is a free, open-source desktop tool that turns a manual test run into a finished evidence report. Load your test cases, press one hotkey per step, and get a step-by-step Word and PDF report saved on your computer. Uploading it to Jira is optional. It replaces the loop of testing, pressing Print Screen, pasting into Word and attaching files by hand.
+Testmate QA Evidence is a free, open-source desktop tool that turns a manual test run into a finished evidence report. Load your test cases, press one hotkey per step, and get a step-by-step Word and PDF report saved on your computer. Uploading it to Jira is optional. It replaces the loop of testing, pressing Print Screen, pasting into Word and attaching files by hand.
 
 - **Who:** manual testers and QA leads in any company, any domain and any test management setup, on macOS and Windows.
 - **MVP (v0.9 pilot beta):** 14 Must features, M1–M14: test case import (Excel, CSV, plain text), Quick run, a capture bar run by global hotkeys, capture, step statuses with a defined overall result, crash-safe auto-save, DOCX + PDF + image export, optional Jira Cloud upload behind a privacy check, settings, signed installers, capture and output settings, and a first-run pre-check that installs anything missing with one click.
 - **v1.0 launch:** adds S7 API and console evidence and the Should features that are ready (see Release plan and gates).
-- **Design rule:** zero config to start; one Settings screen and one `docgen.yml` file for everything else.
+- **Design rule:** zero config to start; one Settings screen and one `testmate.yml` file for everything else.
 - **Design of record:** the clickable prototype and flow video (see Screens and UX).
-- **Built on:** the existing Testmate DocGen spec sheet and the EvidenceXpert Java prototype (see Appendix A).
+- **Built on:** the existing Testmate QA Evidence spec sheet and the EvidenceXpert Java prototype (see Appendix A).
 
 **Works with nothing uploaded.** Neither a test case file nor Jira is required. Quick run starts with no file. A run with no Jira key, or with Jira not set up, ends with the report saved on the tester’s computer, and Upload stays available later from Recent runs. Every Jira feature is an add-on to a complete offline flow.
 
@@ -32,7 +32,7 @@ Every product question is decided. Each decision names what would make it change
 | Data at rest | No app-level encryption in v1.0; run folders are 0700; FileVault or BitLocker is advised | OS disk encryption already covers it | A pilot team’s IT requires app-level encryption |
 | Updates | Opt-in, signed update check with no identifiers; no automatic updates | Privacy-first; no surprise changes during a run | – |
 | Licence | Apache-2.0, with DCO sign-off on commits | As permissive as MIT, plus an explicit patent grant that company legal teams prefer; DCO is lighter than a CLA | – |
-| Name | Testmate DocGen | Already used in the spec sheet and repo | The trademark check at the PRD gate finds a conflict |
+| Name | Testmate QA Evidence | Already used in the spec sheet and repo | The trademark check at the PRD gate finds a conflict |
 | Company neutrality | Fully neutral: no company-specific behaviour, branding or data | Required for adoption by any organisation | – |
 | Tech stack | Tauri 2 with a Rust core that also compiles to WebAssembly, as the plan of record | Small installers on macOS and Windows, one core for desktop and browser | Spike SP-08 finds a blocker in capture or report writing; then Electron with a TypeScript core |
 | Repository | A new GitHub organisation with a clean repository; the old personal repo is archived | Neutral ownership; no client material in history | – |
@@ -44,7 +44,7 @@ Every product question is decided. Each decision names what would make it change
 Owner actions that need a person, not a decision:
 
 - [ ] Written IP and employer approval to open-source the idea and prototype.
-- [ ] Trademark check for “Testmate DocGen”.
+- [ ] Trademark check for “Testmate QA Evidence”.
 - [ ] Create the GitHub organisation and the Apple Developer account.
 - [ ] Run the Data Center survey with 10 target organisations.
 
@@ -67,7 +67,7 @@ The UI, the report and this PRD use only these words. Where another section repe
 | Imported image | An image added from a file or the clipboard instead of captured; marked imported, with its source and file time. |
 | Shutter time | The moment the image is taken: after the delay, if one is set. Every capture time in the report is shutter time. |
 | Stamp | Date and time drawn on a report rendition of an image. The captured PNG is never changed. |
-| App under test | The last focused window that is not DocGen; its monitor is the default capture screen. |
+| App under test | The last focused window that is not Testmate; its monitor is the default capture screen. |
 | Fail panel | The panel that opens on Fail. |
 | API call | One recorded HTTP request and its response (S7). |
 | Log bug / Link bug | Create a Jira bug from a failed step, or link the step to an existing one (S2). |
@@ -134,7 +134,7 @@ Non-goals for the MVP:
 - A hosted cloud service: all data stays on the tester’s machine unless they upload it.
 - Mobile device capture (phones are tested through mirroring or emulators for now).
 
-**Evidence time** is computed from `session.jsonl`: the time from `runStarted` to the end of the first export, minus the time the app under test had focus (from the focus events). It counts only time spent on DocGen and on evidence.
+**Evidence time** is computed from `session.jsonl`: the time from `runStarted` to the end of the first export, minus the time the app under test had focus (from the focus events). It counts only time spent on Testmate and on evidence.
 
 | ID | Metric | Target | How we measure |
 | --- | --- | --- | --- |
@@ -166,21 +166,21 @@ The MVP is the 14 Must features, M1–M14; it ships as the v0.9 pilot beta. Shou
 | M6 | Step and overall result | **AC-M06.1** Each step takes a status from the Glossary; Fail and Blocked require an actual result, Blocked a reason category and Skipped a reason. **AC-M06.2** Overall result: any Fail → Failed; else any Blocked → Blocked; else any Not run → Incomplete; else no Pass (all Skipped, or 0 steps) → Incomplete; else Passed. The rule is tested for all 5^5 status combinations. **AC-M06.3** Retry step adds an attempt; the step status is the last attempt’s and the report lists every attempt. **AC-M06.N1** An override to Passed is refused while a Fail exists. |
 | M7 | Crash-safe auto-save | **AC-M07.1** Kills at 1,000 random points during a run lose 0 committed events. **AC-M07.2** Resume restores every image, step status and note; an unsaved note is kept as a draft. **AC-M07.N1** An event log damaged at the last line: that line is dropped, everything before it is restored, and the tester is told what was recovered. |
 | M8 | Export DOCX + PDF + images | **AC-M08.1** Given a finished run, a DOCX, a PDF/A-2b and the original images are written locally, with the content and order in Report layout. **AC-M08.2** The API and console appendix is an export option, on by default (content from S7). **AC-M08.3** Export needs no Jira and no network. **AC-M08.N1** Export with Not run steps asks to confirm. |
-| M9 | Jira Cloud upload (optional) | **AC-M09.1** Upload run twice after a network drop: exactly one attachment per file and one comment, found by the run’s `docgen-run:<uuid>` marker. **AC-M09.N1** 401, 403, 404, 413 and 429 each lead to their documented outcome; the run stays in the Not uploaded queue with the reason, retries on reconnect, and offers Retry now. |
+| M9 | Jira Cloud upload (optional) | **AC-M09.1** Upload run twice after a network drop: exactly one attachment per file and one comment, found by the run’s `testmate-run:<uuid>` marker. **AC-M09.N1** 401, 403, 404, 413 and 429 each lead to their documented outcome; the run stays in the Not uploaded queue with the reason, retries on reconnect, and offers Retry now. |
 | M10 | Pre-upload privacy check | **AC-M10.1** Every image is shown with a Leave-out toggle, and every file is a row with a toggle. **AC-M10.2** An image left out: the uploaded report is a new report version without it. **AC-M10.3** The check runs before every outbound call: Upload, Log bug and every Retry. **AC-M10.N1** Upload stays disabled until “I checked for personal data” is ticked; any Leave-out change clears the tick. |
-| M11 | Settings + docgen.yml | **AC-M11.1** A capture works on first launch without opening Settings. **AC-M11.2** A value set at several levels: Settings shows the winning value and “Overridden by \<path>”. **AC-M11.N1** A `docgen.yml` syntax error: the app starts with defaults and shows the line number. |
+| M11 | Settings + testmate.yml | **AC-M11.1** A capture works on first launch without opening Settings. **AC-M11.2** A value set at several levels: Settings shows the winning value and “Overridden by \<path>”. **AC-M11.N1** A `testmate.yml` syntax error: the app starts with defaults and shows the line number. |
 | M12 | Signed installers for macOS and Windows | **AC-M12.1** On a clean macOS 13+ and a clean Windows 10/11 machine, the installer launches with Gatekeeper and SmartScreen on, with no warning, or the warning is documented in the install guide. **AC-M12.2** The full tier-1 test matrix passes. **AC-M12.N1** Uninstall removes app data, native-host keys and credentials, and leaves reports. |
 | M13 | Capture and output settings | **AC-M13.R1** File names follow one token set, `{case} {title} {result} {date} {time} {tester} {env}`; the default is `{case}_{title}_{result}_{date}_{time}`. **AC-M13.R2** The Settings preview is byte-equal to the path written. **AC-M13.R3** An unknown token, or all outputs off, blocks Save with the reason. **AC-M13.R4** A token with no value writes `NA`. **AC-M13.R5** `{result}` is evaluated once, at the first export; later report versions keep it. **AC-M13.R6** The run folder `{date}/{case}/` is created atomically (create-new); a clash adds `_2`, `_3`. **AC-M13.R7** Each token is sanitised on its own, and the path budget is checked on the longest child path. **AC-M13.R8** Captured images are always PNG; the JPEG setting applies to report images only; Keep original images cannot be turned off. **AC-M13.R9** The stamp is off by default and drawn only on report renditions, with a numeric UTC offset. **AC-M13.R10** (v1.1) Retention defaults to Never, and runs not uploaded or anchored in Jira are never deleted automatically. |
-| M14 | First-run pre-check | **AC-M14.1** On first launch, and from Help → Run pre-check, DocGen checks the machine and lists each item as Ready, Needs action or Missing, with what it is for. **AC-M14.2** Every item that can be fixed has one Fix button: a permission opens the exact OS settings page; a missing component downloads the vendor’s evergreen (always latest) installer, verifies its signature, installs it silently and checks again; the browser extension opens its store page. DocGen never bundles or pins an old version of a third-party component. **AC-M14.3** Only Required items block Start (macOS: OS version and Screen Recording; Windows: OS version and WebView2 Runtime; both: a writable results folder); a missing browser or extension turns off API evidence only, and an unreachable Jira turns off upload only. **AC-M14.N1** With no network, a Fix that downloads says so and offers Retry; capture still works when the Required items pass. |
+| M14 | First-run pre-check | **AC-M14.1** On first launch, and from Help → Run pre-check, Testmate checks the machine and lists each item as Ready, Needs action or Missing, with what it is for. **AC-M14.2** Every item that can be fixed has one Fix button: a permission opens the exact OS settings page; a missing component downloads the vendor’s evergreen (always latest) installer, verifies its signature, installs it silently and checks again; the browser extension opens its store page. Testmate never bundles or pins an old version of a third-party component. **AC-M14.3** Only Required items block Start (macOS: OS version and Screen Recording; Windows: OS version and WebView2 Runtime; both: a writable results folder); a missing browser or extension turns off API evidence only, and an unreachable Jira turns off upload only. **AC-M14.N1** With no network, a Fix that downloads says so and offers Retry; capture still works when the Required items pass. |
 
 ### Should (v1.0 if ready, else v1.1)
 
 | # | Feature | Acceptance criteria |
 | --- | --- | --- |
-| S1 | Window capture + delay | **AC-S01.1** Delay options 3, 5 and 10 s; an open dropdown with a 3 s delay is in the image; the capture time is shutter time. **AC-S01.2** Window captures the frontmost non-DocGen window at the moment of the hotkey. **AC-S01.N1** That window closed before the shutter: a message shows and nothing is captured. |
-| S2 | Log bug or Link bug from a failed step | **AC-S02.1** Log bug opens the privacy check, then creates a Jira bug in `jira.bugProject` with steps 1..N and test data, expected vs actual, environment, first-seen UTC time, “Reproduced k of n attempts”, correlation IDs and the failed step’s images (earlier images only if picked), linked to the tested issue with the configured link type. **AC-S02.2** Required custom fields are asked for before submit; Link bug accepts a key or a search. **AC-S02.N1** Log bug retried after a timeout: exactly one bug, found by its `docgen-<uuid>` label. **AC-S02.N2** No network: the bug draft is queued. Jira off: Log bug is unavailable. |
+| S1 | Window capture + delay | **AC-S01.1** Delay options 3, 5 and 10 s; an open dropdown with a 3 s delay is in the image; the capture time is shutter time. **AC-S01.2** Window captures the frontmost non-Testmate window at the moment of the hotkey. **AC-S01.N1** That window closed before the shutter: a message shows and nothing is captured. |
+| S2 | Log bug or Link bug from a failed step | **AC-S02.1** Log bug opens the privacy check, then creates a Jira bug in `jira.bugProject` with steps 1..N and test data, expected vs actual, environment, first-seen UTC time, “Reproduced k of n attempts”, correlation IDs and the failed step’s images (earlier images only if picked), linked to the tested issue with the configured link type. **AC-S02.2** Required custom fields are asked for before submit; Link bug accepts a key or a search. **AC-S02.N1** Log bug retried after a timeout: exactly one bug, found by its `testmate-<uuid>` label. **AC-S02.N2** No network: the bug draft is queued. Jira off: Log bug is unavailable. |
 | S3 | Integrity checksums | **AC-S03.1** At Finish run, `manifest.json` lists the SHA-256 of every image and of the report, the app version and UTC times; removed images stay listed as removed. **AC-S03.2** When uploaded, the Jira comment carries the manifest hash. It detects accidental change, not deliberate tampering. **AC-S03.N1** One byte changed: Verify run names the file and exits with code 1. |
-| S3b | Verify run | **AC-S3b.1** Help → Verify run and `docgen verify <folder>` recompute every hash against `manifest.json` and against the manifest hash in the Jira comment. Exit code 0 = unchanged, 1 = changed, 2 = missing. |
+| S3b | Verify run | **AC-S3b.1** Help → Verify run and `testmate verify <folder>` recompute every hash against `manifest.json` and against the manifest hash in the Jira comment. Exit code 0 = unchanged, 1 = changed, 2 = missing. |
 | S4 | Attach file or image to a step | **AC-S04.1** Any file (log, HAR, video) can be attached to a step; it is hashed and listed in the report. **AC-S04.2** Add image from file or clipboard: the image is marked imported, with source and file time, and `imported: true` in the manifest. |
 | S5 | Retest failed cases | **AC-S05.1** “Retest failed cases” opens a new run as defined in the Glossary (Retest). **AC-S05.N1** A run with nothing Failed or Blocked: the button is hidden. |
 | S6 | Multi-case run | **AC-S06.1** Several selected cases run one after another; one report per case. |
@@ -196,7 +196,7 @@ The MVP is the 14 Must features, M1–M14; it ships as the v0.9 pilot beta. Shou
 | Feature | Why later |
 | --- | --- |
 | Keep runs for (v1.1): Never (default) · 1 year · 90 days. Runs not uploaded, and runs anchored in Jira, are never deleted automatically | Deleting evidence needs pilot feedback first |
-| Screen recording: a video of the run with a marker at each step, through the OS encoders, no audio, DocGen windows excluded, not uploaded by default and listed in the privacy check | Large files and Jira size limits |
+| Screen recording: a video of the run with a marker at each step, through the OS encoders, no audio, Testmate windows excluded, not uploaded by default and listed in the privacy check | Large files and Jira size limits |
 | Blur and annotate (boxes, arrows, text) | High privacy value; needs an image editor |
 | Jira Data Center (personal access token) | Moves into the MVP if the Discovery survey finds over 30% of target orgs on Data Center |
 | Exploratory mode: charter, timebox, notes tagged Bug / Question / Idea, SBTM session sheet | Different flow from scripted runs |
@@ -216,7 +216,7 @@ The MVP is the 14 Must features, M1–M14; it ships as the v0.9 pilot beta. Shou
 
 ### Browser edition (last phase, built for from day one)
 
-The browser edition is a Chrome and Edge extension with a side panel that runs the whole DocGen flow inside the browser, so web testers can use it with no desktop install. It ships last (v2.0), but the desktop build is structured from the first sprint so the browser edition reuses the same core (Appendix E). It grows from the companion extension built for S7.
+The browser edition is a Chrome and Edge extension with a side panel that runs the whole Testmate flow inside the browser, so web testers can use it with no desktop install. It ships last (v2.0), but the desktop build is structured from the first sprint so the browser edition reuses the same core (Appendix E). It grows from the companion extension built for S7.
 
 | # | Feature | Acceptance criteria |
 | --- | --- | --- |
@@ -226,7 +226,7 @@ The browser edition is a Chrome and Edge extension with a side panel that runs t
 | P4 | API and console evidence | S7 works the same way, with no separate companion extension needed. |
 | P5 | Save and export | A dedicated worker writes the event log through OPFS `SyncAccessHandle.flush()` (fallback: IndexedDB with `durability: 'strict'`), with the `unlimitedStorage` permission. Run state lives outside the panel. Side panel closed or extension updated mid-run: the run and buffer survive, and the update waits for the run to end. DOCX, PDF and images download with the same layout as the desktop report. |
 | P6 | Jira | Upload and Log bug as in the desktop app. Sign-in only by pairing with the desktop app (the desktop proxies Jira calls; the token is never handed to the extension) or by a scoped API token typed by the tester. OAuth 3LO is deferred until a PKCE public client is confirmed (SP-13). No refresh token is stored in plain text in `chrome.storage.local`. |
-| P7 | Same files | Runs move between desktop and browser as an exported `.docgen` zip (same session, manifest and report formats). A session from a newer version opens read-only with a warning. |
+| P7 | Same files | Runs move between desktop and browser as an exported `.testmate` zip (same session, manifest and report formats). A session from a newer version opens read-only with a warning. |
 
 Extension updates are deferred while a run is active; app and extension versions are checked at pairing.
 
@@ -248,7 +248,7 @@ Fourteen more areas were assessed against the primary user, effort and privacy, 
 | Area | What it would do | Value | Effort and risk | Decision |
 | --- | --- | --- | --- | --- |
 | Results back to the test case file | Writes status, actual result, run date and report path into a copy of the Excel or CSV file | High: Excel users keep their sheet as the source of truth | Low | **S8 Should** |
-| Open evidence format | Publishes the session, manifest and report model as a versioned JSON schema | High: other tools can read and write DocGen runs | Low; formats already exist | **S9 Should** |
+| Open evidence format | Publishes the session, manifest and report model as a versioned JSON schema | High: other tools can read and write Testmate runs | Low; formats already exist | **S9 Should** |
 | Environment auto-detect | The extension adds browser, version, viewport, page URL and app build to the run | Medium | Low; part of S7 | Added to S7 |
 | Compare with the previous run | On a retest, shows old and new screenshots of each step side by side, with differences highlighted | High for regression and bug verification | Medium | Could, with S5 |
 | Automation reporters | Playwright, Selenium/Cucumber and Cypress reporters that write the same evidence format | High for mixed teams | Medium; community-built on S9 | Could, after v1.0 |
@@ -305,7 +305,7 @@ The deep dive is where engineers confirm the stack, the capture approach on macO
 
 The tester spends almost the whole run in the capture bar and never has to leave the app under test: the main bar actions have global hotkeys, and the bar never takes focus.
 
-**Design of record:** the [clickable prototype](https://claude.ai/artifact/NtjuKRW2xeH6AAH563eyKX) and its flow video (`testmate-docgen-flow.mp4`, 87 s). Where the two differ, the prototype wins. Figma holds components and colour tokens only. The sample data in both is the neutral Demo Store case TC-014 “Place an order as a guest”.
+**Design of record:** the [clickable prototype](https://claude.ai/artifact/NtjuKRW2xeH6AAH563eyKX) and its flow video (`testmate-qa-evidence-flow.mp4`, 87 s). Where the two differ, the prototype wins. Figma holds components and colour tokens only. The sample data in both is the neutral Demo Store case TC-014 “Place an order as a guest”.
 
 The app has 7 screens, plus First launch and Empty Home:
 
@@ -444,7 +444,7 @@ These parts still need design before build:
 
 ## Configuration
 
-Every setting has a default, so a tester can capture on first launch without opening Settings. The Settings screen and `docgen.yml` hold the same values; editing either updates the other. Settings for features that have not shipped are hidden.
+Every setting has a default, so a tester can capture on first launch without opening Settings. The Settings screen and `testmate.yml` hold the same values; editing either updates the other. Settings for features that have not shipped are hidden.
 
 ### Settings tabs
 
@@ -464,9 +464,9 @@ Each value shows its source file, and “Overridden by \<path>” when a higher 
 
 These rules are stated once here; M13 tests them.
 
-- **Default folder:** `~/Testmate DocGen Results` on macOS and `%USERPROFILE%\Testmate DocGen Results` on Windows, resolved through the OS known-folder APIs. The home folder is used instead of Desktop or Documents because those are often redirected to OneDrive or iCloud. The spec sheet’s Desktop location stays as an option.
-- **Live runs:** kept in `~/Library/Application Support/TestmateDocGen/runs` on macOS and `%LOCALAPPDATA%\TestmateDocGen\runs` on Windows, then copied to the output folder when the run ends. Run folders are created with mode 0700 on macOS.
-- **Cloud folders:** when the output folder is inside OneDrive, iCloud Drive, Dropbox, Google Drive or Box, DocGen warns once.
+- **Default folder:** `~/Testmate QA Evidence Results` on macOS and `%USERPROFILE%\Testmate QA Evidence Results` on Windows, resolved through the OS known-folder APIs. The home folder is used instead of Desktop or Documents because those are often redirected to OneDrive or iCloud. The spec sheet’s Desktop location stays as an option.
+- **Live runs:** kept in `~/Library/Application Support/TestmateQAEvidence/runs` on macOS and `%LOCALAPPDATA%\TestmateQAEvidence\runs` on Windows, then copied to the output folder when the run ends. Run folders are created with mode 0700 on macOS.
+- **Cloud folders:** when the output folder is inside OneDrive, iCloud Drive, Dropbox, Google Drive or Box, Testmate warns once.
 - **Token set:** `{case}`, `{title}`, `{result}`, `{date}`, `{time}`, `{tester}`, `{env}`. Default file name `{case}_{title}_{result}_{date}_{time}`; default run folder `{date}/{case}/`. An unknown token blocks Save; an empty value writes `NA`; `{result}` is fixed at the first export.
 - **Collisions:** the run folder is created atomically (create-new); if it exists, `_2`, `_3` is added. Report versions follow the Glossary.
 - **Cleaning:** each token is sanitised on its own: characters not allowed in file names, Windows reserved names (CON, NUL, COM1), trailing dots and spaces; NFC normalisation; 80 characters per token. The full title stays inside the report.
@@ -474,7 +474,7 @@ These rules are stated once here; M13 tests them.
 - **Evidence names:** `images/step-{stepId}_K.png`, `files/step-{stepId}_api-K.json`, `files/step-{stepId}_console.txt`. The stable step ID is used, so inserting or reordering steps never renames a file.
 - **Image formats:** captured images are always PNG, never modified, and hashed (SHA-256) before anything else. JPEG applies only to images inside the report. Keep original images cannot be turned off, because the hashes need the originals.
 
-Example for TC-014: `~/Testmate DocGen Results/2026-12-18/TC-014/TC-014_Place-an-order-as-a-guest_Failed_2026-12-18_1441.docx`.
+Example for TC-014: `~/Testmate QA Evidence Results/2026-12-18/TC-014/TC-014_Place-an-order-as-a-guest_Failed_2026-12-18_1441.docx`.
 
 ### Date and time stamp
 
@@ -489,21 +489,21 @@ Example for TC-014: `~/Testmate DocGen Results/2026-12-18/TC-014/TC-014_Place-an
 Config files are merged key by key; for each key the highest level that sets it wins:
 
 1. `--config <path>` on the command line (lets a team ship one file to everyone).
-2. `docgen.yml` next to the test case file (per-project settings in the repo).
-3. The user config folder (`~/Library/Application Support/TestmateDocGen/` on macOS, `%APPDATA%\TestmateDocGen\` on Windows).
+2. `testmate.yml` next to the test case file (per-project settings in the repo).
+3. The user config folder (`~/Library/Application Support/TestmateQAEvidence/` on macOS, `%APPDATA%\TestmateQAEvidence\` on Windows).
 4. Built-in defaults.
 
 Safety rules for config files:
 
-- A project `docgen.yml` may set only `output`, `capture`, `report` and `import`. `jira` and `network` settings are read only from the user config or `--config`, so a downloaded file can never send the stored token to another server or weaken masking.
-- The first time a project file is used, DocGen shows its contents and asks the tester to trust it.
+- A project `testmate.yml` may set only `output`, `capture`, `report` and `import`. `jira` and `network` settings are read only from the user config or `--config`, so a downloaded file can never send the stored token to another server or weaken masking.
+- The first time a project file is used, Testmate shows its contents and asks the tester to trust it.
 - Settings always writes to the user file. Values in a `--config` file can be marked `locked: true` (v1.1); locked values win and show as locked.
 
 Default file:
 
 ```yaml
 output:
-  folder: ~/Testmate DocGen Results
+  folder: ~/Testmate QA Evidence Results
   runFolder: "{date}/{case}"
   fileName: "{case}_{title}_{result}_{date}_{time}"
   formats: [docx, pdf, images]                 # at least one report format; images always kept
@@ -567,7 +567,7 @@ Spec sheet rules carried over: an empty output folder means the default; a plain
 
 Excel and CSV use one row per step, so files exported from most test tools load with only a column mapping. Plain text uses a simple heading-and-list style that anyone can type.
 
-**Excel / CSV.** Required columns: `Title` and `Step`. Optional: `Case ID`, `Step ID`, `Expected`, `Test Data`, `Preconditions`, `Postconditions`, `Priority`, `Jira`. Rows with the same Case ID (or, without IDs, rows under a filled Title cell) form one test case, which matches the spec sheet’s Sample Test case tab. Column names are matched case-insensitively with common aliases (`Test Case`, `Scenario`, `Action`, `Expected Result`). If a required column is not found, the app asks the tester to map it once and saves the mapping in `docgen.yml`.
+**Excel / CSV.** Required columns: `Title` and `Step`. Optional: `Case ID`, `Step ID`, `Expected`, `Test Data`, `Preconditions`, `Postconditions`, `Priority`, `Jira`. Rows with the same Case ID (or, without IDs, rows under a filled Title cell) form one test case, which matches the spec sheet’s Sample Test case tab. Column names are matched case-insensitively with common aliases (`Test Case`, `Scenario`, `Action`, `Expected Result`). If a required column is not found, the app asks the tester to map it once and saves the mapping in `testmate.yml`.
 
 Reading rules:
 
@@ -627,11 +627,11 @@ Upload steps:
 2. Read the site’s attachment settings (enabled, size limit) before sending anything.
 3. Show the pre-upload privacy check (M10). Leaving out an image creates a new report version without it, with a “Removed before upload” placeholder, and the manifest marks the image `excludedFromUpload`.
 4. Attach the report (and the images zip or evidence files if turned on) as a multipart upload with the `X-Atlassian-Token: no-check` header.
-5. Add one comment: overall result, counts per status, environment, tester, date, file names, the manifest hash and the run marker `docgen-run:<uuid>`. Cloud (API v3) takes Atlassian Document Format; Data Center (API v2) takes wiki markup.
+5. Add one comment: overall result, counts per status, environment, tester, date, file names, the manifest hash and the run marker `testmate-run:<uuid>`. Cloud (API v3) takes Atlassian Document Format; Data Center (API v2) takes wiki markup.
 6. Store attachment and comment IDs in the session.
 7. A later upload of the same run adds the new report version and a comment that names the version it replaces; older attachments are never deleted, to keep the audit trail.
 
-**Idempotency.** Every run has a UUID. Before any retry, DocGen searches the issue’s comments for `docgen-run:<uuid>` and its attachments by file name, so a retry never creates a second comment or attachment. A bug from Log bug carries the label `docgen-<uuid>`, and a retry first searches for that label, so exactly one bug is created. SP-06 verifies both.
+**Idempotency.** Every run has a UUID. Before any retry, Testmate searches the issue’s comments for `testmate-run:<uuid>` and its attachments by file name, so a retry never creates a second comment or attachment. A bug from Log bug carries the label `testmate-<uuid>`, and a retry first searches for that label, so exactly one bug is created. SP-06 verifies both.
 
 Failure handling: no network or a 5xx error keeps the run in the Not uploaded queue, which retries by itself on reconnect and has Retry now; a 429 waits for the `Retry-After` time plus jitter; 401 or 403 opens Settings with the reason; a file over the site limit falls back to PDF only, then to compressed images. There is no cloud share-link fallback. The queue survives a restart; items whose token expired stay queued with Reconnect.
 
@@ -643,7 +643,7 @@ Endpoint names and limits above follow the Jira REST API as generally documented
 
 ## Install, update, remove and support
 
-DocGen installs without admin rights, never updates itself, and removes everything except the tester’s reports.
+Testmate installs without admin rights, never updates itself, and removes everything except the tester’s reports.
 
 | Topic | v1.0 behaviour |
 | --- | --- |
@@ -652,7 +652,7 @@ DocGen installs without admin rights, never updates itself, and removes everythi
 | First launch | The First launch screen (SCR-08); M12 covers Gatekeeper and SmartScreen |
 | Update | An opt-in update check (off by default) reads a signed release feed and sends no identifiers. Updates are never installed automatically and never offered during a run |
 | Remove, Windows | The uninstaller removes app data, live runs, the native-messaging host and its registry keys, and the Credential Manager entry |
-| Remove, macOS | Settings → Remove DocGen data removes the same items, including the Keychain entry and the native-host manifests, before the app is dragged to Trash |
+| Remove, macOS | Settings → Remove Testmate data removes the same items, including the Keychain entry and the native-host manifests, before the app is dragged to Trash |
 | Kept on removal | Reports and output folders are never removed |
 | Delete one run | Home → Recent runs → Delete run removes its live data and, after a confirm, its output folder; the Jira upload is not touched |
 | Support | GitHub Issues for bugs, GitHub Discussions for questions, SECURITY.md for private security reports, and a docs site with the user guide |
@@ -661,25 +661,25 @@ DocGen installs without admin rights, never updates itself, and removes everythi
 
 ### First-run pre-check (M14)
 
-DocGen is for testers on any machine, so the first launch checks what the machine needs and fixes it with one click. The same list is under Help → Run pre-check.
+Testmate is for testers on any machine, so the first launch checks what the machine needs and fixes it with one click. The same list is under Help → Run pre-check.
 
 | Item | Platform | Need | One-click fix |
 | --- | --- | --- | --- |
-| OS version (macOS 13+, Windows 10 1903+ or 11) | Both | Required | Help article (cannot be fixed by DocGen) |
-| Screen Recording permission | macOS | Required | Opens System Settings → Privacy → Screen Recording, then Restart DocGen |
+| OS version (macOS 13+, Windows 10 1903+ or 11) | Both | Required | Help article (cannot be fixed by Testmate) |
+| Screen Recording permission | macOS | Required | Opens System Settings → Privacy → Screen Recording, then Restart Testmate |
 | Microsoft Edge WebView2 Runtime | Windows | Required | Downloads the Evergreen bootstrapper from Microsoft, checks the Microsoft signature, installs silently |
 | Results folder can be written | Both | Required | Creates the folder, or asks for another one |
-| 500 MB free disk space | Both | Recommended | Help article |
+| 100 MB free disk space | Both | Recommended | Help article |
 | Capture hotkeys free | Both | Recommended | Opens hotkey settings |
 | Chrome or Edge installed | Both | API evidence | Opens the browser's download page |
-| DocGen browser extension | Both | API evidence | Opens the Chrome Web Store or Edge Add-ons page |
-| Browser connection registered | Both | API evidence | DocGen registers its native-messaging host |
+| Testmate browser extension | Both | API evidence | Opens the Chrome Web Store or Edge Add-ons page |
+| Browser connection registered | Both | API evidence | Testmate registers its native-messaging host |
 | Jira site reachable (only when one is set) | Both | Jira upload | Opens Jira settings |
-| DocGen up to date (only when update checks are on) | Both | Recommended | Opens the signed release page |
+| Testmate up to date (only when update checks are on) | Both | Recommended | Opens the signed release page |
 
 Rules:
 
-- **Evergreen sources only.** Every installer DocGen runs is the vendor's always-latest channel; the extension comes from the store, which keeps it updated. So a machine fixed today is not left on an old component, and future DocGen updates do not depend on what was installed at first launch.
+- **Evergreen sources only.** Every installer Testmate runs is the vendor's always-latest channel; the extension comes from the store, which keeps it updated. So a machine fixed today is not left on an old component, and future Testmate updates do not depend on what was installed at first launch.
 - **Signature checked before running** (Microsoft for WebView2). A failed check never runs the file.
 - **No admin rights where avoidable.** The WebView2 per-user install is used when the tester is not an admin.
 - The installer also bundles the WebView2 bootstrapper (Tauri `downloadBootstrapper` mode), so most Windows machines pass this item before first launch.
@@ -697,7 +697,7 @@ Screenshots often contain customer data, so the tool is offline-first: nothing l
 | Performance (p95 on reference machines, measured in the deep dive and then fixed) | Capture to image on disk under 1 s; 50-image DOCX + PDF at 4K under 10 s; 5,000-row import under 3 s. Installer size and memory are measured in SP-07 and then fixed; no number is stated until then |
 | Reliability | 0 lost captures in 1,000 forced kills during a run |
 | Privacy | No telemetry by default; opt-in counts only; no cloud storage; pre-upload privacy check (M10) |
-| Secrets | Jira token in macOS Keychain or Windows Credential Manager only; never in logs, docgen.yml, session files or crash output |
+| Secrets | Jira token in macOS Keychain or Windows Credential Manager only; never in logs, testmate.yml, session files or crash output |
 | Data at rest | No app-level encryption in v1.0. Run and output folders are created owner-only (0700 on macOS; current-user ACL on Windows). The user guide advises FileVault or BitLocker |
 | Crash logs | Kept locally only and never sent; tokens, auth headers and masked values are removed. Help → Export diagnostics makes a zip the tester can share |
 | Logging | Rotating logs in the app data folder (7 files × 5 MB) with the same redaction |
@@ -749,7 +749,7 @@ The project needs at least two maintainers before the PRD gate and a funded sign
 
 ## Go-to-market
 
-- **Launch content:** a docs site, a 2-minute demo video, sample test case files and a “from Word to DocGen in 10 minutes” guide.
+- **Launch content:** a docs site, a 2-minute demo video, sample test case files and a “from Word to Testmate in 10 minutes” guide.
 - **Channels:** Ministry of Testing, Atlassian Community, r/QualityAssurance and r/softwaretesting, LinkedIn QA groups, and talks at QA meetups.
 - **Distribution:** GitHub Releases, Homebrew cask on macOS, winget on Windows.
 - **Community:** 10 good-first-issues ready at launch (new importers, translations, report templates).
@@ -759,7 +759,7 @@ The project needs at least two maintainers before the PRD gate and a funded sign
 | Dependency | Needed for | Owner |
 | --- | --- | --- |
 | Written IP and employer approval to open-source | Going public | Project lead |
-| Trademark check for “Testmate DocGen” | Final name | Project lead |
+| Trademark check for “Testmate QA Evidence” | Final name | Project lead |
 | Apple Developer account, Windows signing service | Signed installers (M12) | Maintainers |
 | Two Atlassian Cloud developer sites; Data Center trial | Jira testing | QA |
 | Test hardware: Intel Mac, Apple silicon Mac, Windows ARM laptop, three Windows laptop brands, a second monitor with different scaling | Tier-1 matrix and SP-03 | QA |
@@ -777,7 +777,7 @@ The idea is proven, but the current build is a single-user prototype: it has no 
 
 | Input | What it gives us | What is missing |
 | --- | --- | --- |
-| Testmate DocGen spec sheet (.xlsx) | 4 screens: Configuration Setup, Take Screenshot, quick Take Screenshot, Summary. Output folder rules (default Desktop/“Testmate DocGen Results”), Screenshot and Document on/off flags, a sample e-commerce test case, 4 user journeys. Repo: github.com/RamkumarSelvaganesan/Testmate-DocGen | Test case import, step status, Jira, report template choice |
+| Testmate QA Evidence spec sheet (.xlsx) | 4 screens: Configuration Setup, Take Screenshot, quick Take Screenshot, Summary. Output folder rules (default Desktop/“Testmate QA Evidence Results”), Screenshot and Document on/off flags, a sample e-commerce test case, 4 user journeys. Repo: github.com/RamkumarSelvaganesan/testmate-qa-evidence | Test case import, step status, Jira, report template choice |
 | EvidenceXpert deck (.pptx) | Problem statement (switching between app and Word, losing count of screenshots), flow diagram, Java 11 + Swing + Apache POI jar. Next steps it lists: Jira/Zephyr plugin, storage on a VDI drive, threat analysis | Metrics, personas, cross-platform plan |
 | Screen utility code (.zip) | Working Java 8 Swing loop: dialog, full-screen capture with `Robot`, image added to a .docx through Apache POI, “Executed by / Executed date” footer | See gaps below |
 
@@ -793,7 +793,7 @@ Gaps in the prototype code that the new build must close:
 
 The spec sheet and prototype are the baseline; 16 areas need to be raised to what testers expect from commercial tools. The last column is what this PRD commits to.
 
-| Area | Baseline today | Industry expectation | DocGen decision |
+| Area | Baseline today | Industry expectation | Testmate decision |
 | --- | --- | --- | --- |
 | Test input | Typed title and step note per screenshot | Import from files or test tools; steps, expected results, preconditions, test data | M1 import + M2 Quick run; more sources later |
 | Hands-free run | Click a dialog for every screenshot | Keyboard-only flow that never leaves the app under test | M3 non-activating bar + M4 global hotkeys |
@@ -827,23 +827,23 @@ No free tool found loads a tester’s own test case file, walks the steps, build
 
 The Scribe, Tango, ShareX, Greenshot, Snagit, Testpad and TestRail rows above, and the habits and tools below, are from general knowledge and must be checked before launch:
 
-- **Snipping Tool or Print Screen + Word:** the default habit that DocGen replaces directly.
+- **Snipping Tool or Print Screen + Word:** the default habit that Testmate replaces directly.
 - **Windows Steps Recorder:** records clicks with screenshots; Microsoft has announced it is deprecated, which leaves Windows testers looking for a replacement.
 - **Azure Test Plans (Test & Feedback extension):** browser capture tied to Azure DevOps.
 - **Qase, Testiny and similar test management tools:** store results and attachments, but capture is not their focus.
 
-Why a team on Xray or Zephyr would still use DocGen: their testers keep scripted cases in Excel for UAT and vendor work, or need a filed Word/PDF evidence document that those tools do not produce.
+Why a team on Xray or Zephyr would still use Testmate: their testers keep scripted cases in Excel for UAT and vendor work, or need a filed Word/PDF evidence document that those tools do not produce.
 
 Where we win: open source and free, reads Excel, CSV and plain text (more formats through importers), works offline, produces an audit-ready document, and connects to Jira Cloud when wanted, with other trackers through adapters.
 
 ## C. Industry standards
 
-The report follows the structure and vocabulary QA teams and auditors already know, so any company can adopt it without changing its process. DocGen follows these standards; it does not claim certified compliance with any of them.
+The report follows the structure and vocabulary QA teams and auditors already know, so any company can adopt it without changing its process. Testmate follows these standards; it does not claim certified compliance with any of them.
 
-| Standard or practice | What DocGen does |
+| Standard or practice | What Testmate does |
 | --- | --- |
 | ISO/IEC/IEEE 29119-3 (test documentation) | Report structure modelled on a test execution log; a logged bug (S2) follows the incident report fields |
-| ISTQB glossary | Terms: test case, test step, expected result, actual result. Step statuses are DocGen’s own set (Glossary), mapped to Xray (PASS, FAIL, ABORTED, TODO) and Zephyr (Pass, Fail, Blocked, Unexecuted) in the adapter docs |
+| ISTQB glossary | Terms: test case, test step, expected result, actual result. Step statuses are Testmate’s own set (Glossary), mapped to Xray (PASS, FAIL, ABORTED, TODO) and Zephyr (Pass, Fail, Blocked, Unexecuted) in the adapter docs |
 | Traceability | Each run carries the Jira key of the case or story when there is one; bugs from S2 link back to it; retests link to the earlier run |
 | ISO 8601 time | Stored in UTC with the numeric local offset (for example +05:30) and a monotonic time; the report states that times come from the system clock |
 | Audit evidence | Tester = OS user plus Jira account ID when connected; checksums in `manifest.json` (S3), anchored by the Jira comment time when uploaded. No claim of 21 CFR Part 11 or GAMP compliance |
@@ -882,7 +882,7 @@ Every branch below ends in a defined state: the tester is never left with a froz
 | EC-2.01 | File type not supported | Message lists supported types and links the sample files | v0.9 | P2 | AC-M01.N2 | Unit |
 | EC-2.02 | Excel with several sheets | Ask which sheet; remember the choice per file | v0.9 | P1 | AC-M01.1 | E2E |
 | EC-2.03 | Header row not on row 1, merged cells, hidden rows or columns | Detect the header row; unmerge by carrying values down; ignore hidden rows and say so | v0.9 | P1 | AC-M01.N1 | Unit |
-| EC-2.04 | Required column missing | Column-mapping dialog; mapping saved to docgen.yml | v0.9 | P0 | AC-M01.N1 | E2E |
+| EC-2.04 | Required column missing | Column-mapping dialog; mapping saved to testmate.yml | v0.9 | P0 | AC-M01.N1 | E2E |
 | EC-2.05 | Duplicate case IDs | Load both, suffix the second (TC-01 (2)) and warn | v0.9 | P2 | AC-M01.N1 | Unit |
 | EC-2.06 | Empty steps or very long cells (over 2,000 characters) | Skip empty rows; keep long text, More in the bar, full text in the report | v0.9 | P2 | AC-M01.1 | Unit |
 | EC-2.07 | CSV with ; separator, UTF-8 BOM, UTF-16, or Windows line endings | Detect separator and encoding; preview before load | v0.9 | P1 | AC-M01.3 | Unit |
@@ -910,7 +910,7 @@ Every branch below ends in a defined state: the tester is never left with a froz
 | ID | Case | Behaviour | Release | Priority | Parent AC | Test level |
 | --- | --- | --- | --- | --- | --- | --- |
 | EC-4.01 | Hotkey pressed when no run is active | Asks “Start a quick run?”; nothing is captured until the tester confirms | v0.9 | P1 | AC-M02.2 | E2E |
-| EC-4.02 | Window mode while DocGen has focus | Captures the frontmost non-DocGen window | v1.0 | P1 | AC-S01.2 | Integration |
+| EC-4.02 | Window mode while Testmate has focus | Captures the frontmost non-Testmate window | v1.0 | P1 | AC-S01.2 | Integration |
 | EC-4.03 | Region cancelled with Esc | No image, no error, the bar returns | v0.9 | P2 | AC-M05.4 | E2E |
 | EC-4.04 | Region drawn over the bar | The bar is excluded from the image anyway | v0.9 | P0 | AC-M05.2 | Integration |
 | EC-4.05 | Enter after the display, rectangle or scale changed | Region is asked again; `displayChanged` logged | v0.9 | P0 | AC-M05.4 | Integration |
@@ -920,7 +920,7 @@ Every branch below ends in a defined state: the tester is never left with a froz
 | EC-4.09 | Monitor unplugged or resolution changed mid-run | Bar moves back on screen; `displayChanged` logged | v0.9 | P1 | AC-M03.N1 | Manual |
 | EC-4.10 | macOS full-screen app, Spaces or Stage Manager | Full and window capture work | v0.9 | P1 | AC-M05.2 | Manual |
 | EC-4.11 | Remote Desktop, Citrix or VMware Horizon session | Fallback capture method; a black image is detected and reported; in a full-screen remote session the hotkey goes to the remote machine, so the bar button is used | v0.9 | P1 | AC-M05.N1 | Manual |
-| EC-4.12 | Windows UAC prompt or elevated app | Not capturable unless DocGen runs elevated; the tester is told why | v0.9 | P2 | AC-M05.N1 | Manual |
+| EC-4.12 | Windows UAC prompt or elevated app | Not capturable unless Testmate runs elevated; the tester is told why | v0.9 | P2 | AC-M05.N1 | Manual |
 | EC-4.13 | HDR display | Image is tone-mapped, not washed out (tier 2) | v1.1 | P2 | AC-M05.2 | Manual |
 | EC-4.14 | Protected content (DRM video, some banking apps) | Image may be black; detected and the tester warned | v0.9 | P2 | AC-M05.N1 | Manual |
 | EC-4.15 | Screen locked or app minimised during capture | Capture refused with a message; nothing saved | v0.9 | P1 | AC-M05.1 | Integration |
@@ -999,7 +999,7 @@ Every branch below ends in a defined state: the tester is never left with a froz
 | EC-9.04 | Issue not found, deleted or moved (404) | Ask for another key; search issues by text | v0.9 | P1 | AC-M09.N1 | Contract |
 | EC-9.05 | Attachments off, or file over the site limit (413) | Read from site settings before upload; offer PDF only, then compressed images | v0.9 | P1 | AC-M09.N1 | Contract |
 | EC-9.06 | Rate limited (429) or server error (5xx) | Wait for Retry-After plus jitter, then queue | v0.9 | P1 | AC-M09.N1 | Contract |
-| EC-9.07 | Network drops mid-upload | Retry the file; the `docgen-run:<uuid>` marker prevents a second comment | v0.9 | P0 | AC-M09.1 | Contract |
+| EC-9.07 | Network drops mid-upload | Retry the file; the `testmate-run:<uuid>` marker prevents a second comment | v0.9 | P0 | AC-M09.1 | Contract |
 | EC-9.08 | Upload the same run again | New report version and a comment naming the version it replaces; nothing deleted | v0.9 | P1 | AC-M09.1 | Contract |
 | EC-9.09 | Image left out at the privacy check | New report version with a “Removed before upload” placeholder; manifest marks it `excludedFromUpload` | v0.9 | P0 | AC-M10.2 | E2E |
 | EC-9.10 | Retry from the queue, Done or Home | The privacy check runs first; Home Retry updates the row that was clicked | v0.9 | P0 | AC-M10.3 | E2E |
@@ -1008,7 +1008,7 @@ Every branch below ends in a defined state: the tester is never left with a froz
 | EC-9.13 | Corporate proxy or TLS inspection | System proxy, PAC and the OS certificate store on both OSes | v0.9 | P1 | AC-M09.1 | Manual |
 | EC-9.14 | Log bug: required custom fields on the Bug type | Read from create metadata; asked for before submit | v1.0 | P1 | AC-S02.2 | Contract |
 | EC-9.15 | Log bug: link type name differs on this site | Picked from the site’s link types; default Relates | v1.0 | P2 | AC-S02.1 | Contract |
-| EC-9.16 | Log bug retried after a timeout | Searches for the `docgen-<uuid>` label first; exactly one bug | v1.0 | P0 | AC-S02.N1 | Contract |
+| EC-9.16 | Log bug retried after a timeout | Searches for the `testmate-<uuid>` label first; exactly one bug | v1.0 | P0 | AC-S02.N1 | Contract |
 | EC-9.17 | Log bug with no network | The bug draft is queued; the queue survives a restart | v1.0 | P1 | AC-S02.N2 | Integration |
 | EC-9.18 | Jira turned off | Log bug is unavailable; runs are saved locally | v1.0 | P1 | AC-S02.N2 | E2E |
 | EC-9.19 | Token expired while items are queued | Items stay queued with Reconnect | v0.9 | P2 | AC-M09.N1 | Integration |
@@ -1018,8 +1018,8 @@ Every branch below ends in a defined state: the tester is never left with a froz
 
 | ID | Case | Behaviour | Release | Priority | Parent AC | Test level |
 | --- | --- | --- | --- | --- | --- | --- |
-| EC-10.01 | docgen.yml has a syntax error | App starts with defaults; the message shows the line number | v0.9 | P1 | AC-M11.N1 | Unit |
-| EC-10.02 | Unknown setting in docgen.yml | Ignored with a warning (allows newer files on older versions) | v0.9 | P2 | AC-M11.N1 | Unit |
+| EC-10.01 | testmate.yml has a syntax error | App starts with defaults; the message shows the line number | v0.9 | P1 | AC-M11.N1 | Unit |
+| EC-10.02 | Unknown setting in testmate.yml | Ignored with a warning (allows newer files on older versions) | v0.9 | P2 | AC-M11.N1 | Unit |
 | EC-10.03 | Same key set in several config files | Merged key by key; Settings shows the source and “Overridden by \<path>” | v0.9 | P1 | AC-M11.2 | Unit |
 | EC-10.04 | Project file sets `jira` or `network` | Ignored with a warning; first use asks the tester to trust the file | v0.9 | P0 | AC-M11.2 | Unit |
 | EC-10.05 | Team config pushed by IT conflicts with user settings | Team values shown as locked | v1.1 | P2 | AC-M11.2 | Unit |
@@ -1034,7 +1034,7 @@ Every branch below ends in a defined state: the tester is never left with a froz
 | EC-11.02 | Session files from an earlier version | Migrated on open; originals kept as a backup | v0.9 | P1 | AC-M07.2 | Unit |
 | EC-11.03 | Built-in extension point fails (panic) | Runs under catch\_unwind, so only that action fails, with a message | v0.9 | P1 | AC-M07.1 | Unit |
 | EC-11.04 | Uninstall on Windows | As in Install, update, remove and support; reports stay | v0.9 | P1 | AC-M12.N1 | Manual |
-| EC-11.05 | Remove on macOS | Remove DocGen data in Settings, then drag to Trash; reports stay | v0.9 | P1 | AC-M12.N1 | Manual |
+| EC-11.05 | Remove on macOS | Remove Testmate data in Settings, then drag to Trash; reports stay | v0.9 | P1 | AC-M12.N1 | Manual |
 | EC-11.06 | Delete one run | Confirm; live data and output folder removed; the Jira upload is not touched | v0.9 | P2 | AC-M08.1 | E2E |
 
 ## E. Architecture detail
@@ -1054,18 +1054,18 @@ The core never knows a file format or a tracker by name. It calls 4 internal ext
 Key technical choices, all confirmed or changed in the deep dive:
 
 - **Report:** one report model feeds two writers. DOCX from a DOCX library (or by filling placeholders in a `.docx` template). PDF from Typst compiled to WebAssembly (typst.ts), the only candidate that runs in both the desktop and the browser; SP-04 and SP-11 test the same engine. Fonts are subset per report; WASM plus base fonts stay under 15 MB. Both outputs have the same content and order; they are not expected to be pixel-identical.
-- **Capture on macOS:** ScreenCaptureKit, with DocGen’s own windows excluded through the content filter. macOS 13 captures through SCStream, because SCScreenshotManager needs macOS 14 (SP-01). Only the Screen Recording permission is needed; macOS 15 and later may ask the user again from time to time (verify the interval).
-- **Capture on Windows:** Windows.Graphics.Capture, with fallbacks to DXGI Desktop Duplication and GDI for RDP, Citrix and machines without a GPU. DocGen’s windows are excluded from capture by display affinity (verify). The UAC secure desktop and elevated windows are documented as not supported unless DocGen runs elevated.
+- **Capture on macOS:** ScreenCaptureKit, with Testmate’s own windows excluded through the content filter. macOS 13 captures through SCStream, because SCScreenshotManager needs macOS 14 (SP-01). Only the Screen Recording permission is needed; macOS 15 and later may ask the user again from time to time (verify the interval).
+- **Capture on Windows:** Windows.Graphics.Capture, with fallbacks to DXGI Desktop Duplication and GDI for RDP, Citrix and machines without a GPU. Testmate’s windows are excluded from capture by display affinity (verify). The UAC secure desktop and elevated windows are documented as not supported unless Testmate runs elevated.
 - **Capture pipeline:** the PNG is written to a temp file, hashed (SHA-256), flushed and renamed before anything else reads it; report renditions (resize, JPEG, stamp) are made from the original and never replace it.
 - **Bar window:** on macOS the non-activating bar needs an NSPanel plugin for Tauri; on Windows it uses WS\_EX\_NOACTIVATE, and WebView2 focus behaviour must be checked (verify). SP-03 passes when focus is held in 50 clicks.
 - **Displays:** one region overlay per monitor in physical pixels and Per-Monitor-V2 DPI awareness on Windows. Each region stores display ID, physical rectangle and scale for the reuse rule.
-- **Native messaging (S7):** a separate small host binary, `docgen-nm-host`, relays messages between the browser and the running app (Appendix F).
+- **Native messaging (S7):** a separate small host binary, `testmate-nm-host`, relays messages between the browser and the running app (Appendix F).
 - **Fault isolation:** built-in extension points run under catch\_unwind; a panic fails that action only.
 - **Testability:** capture sits behind an interface with a fake implementation for CI; DOCX checked by XML diff and PDF by text and page count; Jira tested against recorded responses; WebDriver end-to-end tests on Windows; a manual capture matrix on real Macs and PCs before each release.
 
 ### UI security
 
-The UI shows text from files, web pages and Jira that DocGen did not write, so every window treats it as untrusted.
+The UI shows text from files, web pages and Jira that Testmate did not write, so every window treats it as untrusted.
 
 - **Escaping:** all imported text (case titles, steps, expected results, test data, API bodies, console text, Jira responses) is escaped before it is shown. No untrusted text goes into raw HTML. Report writers escape it too (DOCX XML, Typst content).
 - **Content Security Policy:** `default-src 'self'`; scripts, styles and fonts from the app bundle only; no `unsafe-eval`; no remote content.
@@ -1076,7 +1076,7 @@ The UI shows text from files, web pages and Jira that DocGen did not write, so e
 
 ### IPC contract (extension, host and core)
 
-The companion extension, `docgen-nm-host` and the core exchange versioned JSON messages. Extension ↔ host uses Chrome native messaging (a 4-byte length prefix and UTF-8 JSON); host ↔ core uses the per-user named pipe or Unix socket with the same frames. Every message carries `v` (protocol version), `type`, `id` and `runId` where relevant, plus an HMAC made with the session secret after pairing. Hardening rules are in Appendix F.
+The companion extension, `testmate-nm-host` and the core exchange versioned JSON messages. Extension ↔ host uses Chrome native messaging (a 4-byte length prefix and UTF-8 JSON); host ↔ core uses the per-user named pipe or Unix socket with the same frames. Every message carries `v` (protocol version), `type`, `id` and `runId` where relevant, plus an HMAC made with the session secret after pairing. Hardening rules are in Appendix F.
 
 | Type | Direction | Payload | Notes |
 | --- | --- | --- | --- |
@@ -1110,7 +1110,7 @@ A live run is kept in the app’s local data folder, never in a synced folder, a
 Output layout for one run (names follow Configuration: Output folder and file names):
 
 ```markdown
-Testmate DocGen Results/
+Testmate QA Evidence Results/
   2026-12-18/
     TC-014/
       session.jsonl
@@ -1147,7 +1147,7 @@ An API call that already happened can only be attached without a reload if it wa
 
 How it works:
 
-1. The tester installs the DocGen companion extension for Chrome or Edge once and pairs it through the Connect browser dialog. It talks to the desktop app through native messaging, which works on both macOS and Windows.
+1. The tester installs the Testmate companion extension for Chrome or Edge once and pairs it through the Connect browser dialog. It talks to the desktop app through native messaging, which works on both macOS and Windows.
 2. When a run starts, Run setup’s “Tab under test” dropdown picks the tab (default: the active tab). Recording covers that tab, every tab and popup opened from it (cross-domain redirects, 3-DS popups, the return to the merchant), its service workers and its cross-origin iframes. Tab switches are logged.
 3. The extension keeps no buffer. Each call’s body is fetched as soon as loading finishes (`Network.getResponseBody`), masked, and streamed to the desktop core’s ring buffer: 500 calls or 50 MB, memory only, cleared at run end. Images, fonts, CSS and scripts are skipped by default; fetch and XHR calls, page loads and WebSocket handshakes are kept.
 4. On Fail, the Fail panel’s API calls tab lists failed calls from the last 60 s, then the 5 most recent (spec in Screens and UX).
@@ -1158,14 +1158,14 @@ How it works:
 
 ### Native messaging setup and hardening
 
-- The `docgen-nm-host` binary is registered for Chrome on macOS in `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/` and for Edge on macOS in `~/Library/Application Support/Microsoft Edge/NativeMessagingHosts/`.
+- The `testmate-nm-host` binary is registered for Chrome on macOS in `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/` and for Edge on macOS in `~/Library/Application Support/Microsoft Edge/NativeMessagingHosts/`.
 - On Windows it is registered under `HKCU\Software\Google\Chrome\NativeMessagingHosts\<name>` and `HKCU\Software\Microsoft\Edge\NativeMessagingHosts\<name>`.
 - `allowed_origins` lists both store IDs (Chrome Web Store and Edge Add-ons).
 - The portable zip registers the host from Settings → API evidence → Connect browser.
 - Where policy sets `NativeMessagingUserLevelHosts=false`, an HKLM install is used.
 - **Transport:** a per-user named pipe on Windows (ACL for the current user only) or a Unix socket with mode 0600 on macOS.
 - **Session secret:** created by the core at pairing and stored in the OS keychain; every message carries an HMAC made with it, and messages without a valid HMAC are dropped.
-- **Peer check:** the core accepts a pipe or socket client only if it runs as the same OS user and is the signed `docgen-nm-host` binary.
+- **Peer check:** the core accepts a pipe or socket client only if it runs as the same OS user and is the signed `testmate-nm-host` binary.
 - **Schema validation:** every message is validated against the IPC contract (Appendix E) before use; unknown types and fields are rejected.
 - **Size caps:** 1 MB per message, larger payloads chunked; 50 calls per batch; bodies cut at 1 MB.
 
@@ -1225,7 +1225,7 @@ SP-01 to SP-08 and SP-10 to SP-12 run before any MVP code and decide the Stack c
 | SP-03 Hotkeys and non-activating bar | Default hotkeys on all 9 tier-1 keyboard layouts and conflict detection on both OSes; NSPanel on macOS, WS\_EX\_NOACTIVATE and WebView2 on Windows; behaviour in full-screen remote sessions. Mac laptops send media keys from the function row unless Fn is held or “Use F1, F2, etc. keys as standard function keys” is on; many Windows laptops do the same with an Fn lock | No default types a character on any tier-1 layout; focus held in 50 clicks; the defaults, or the alternative set offered at First launch, work with the function row in media mode on a MacBook and on 3 Windows laptop brands |
 | SP-04 Report pipeline | 50 images with CJK and right-to-left text to DOCX and to PDF through Typst; files open in Word, LibreOffice and Acrobat; fonts subset and embedded; PDF/A-2b + PDF/UA, and tagged PDF/A-2a if proven. Same engine as SP-11 | Under 10 s and under 50 MB; veraPDF passes |
 | SP-05 Session store | Forced kills and power cuts, OneDrive and iCloud folders, antivirus locks | 0 lost captures in 1,000 kills |
-| SP-06 Jira | Cloud with classic and scoped tokens (site URL and gateway URL) and Data Center 9 and 10: attach, comments in both formats, permissions, create metadata, link types, size limits, the `docgen-run:<uuid>` comment search and the `docgen-<uuid>` label search, through a PAC proxy with authentication and a TLS-inspecting proxy | Every call passes; retries never duplicate a comment, attachment or bug |
+| SP-06 Jira | Cloud with classic and scoped tokens (site URL and gateway URL) and Data Center 9 and 10: attach, comments in both formats, permissions, create metadata, link types, size limits, the `testmate-run:<uuid>` comment search and the `testmate-<uuid>` label search, through a PAC proxy with authentication and a TLS-inspecting proxy | Every call passes; retries never duplicate a comment, attachment or bug |
 | SP-07 Packaging | Signed and notarised universal DMG; signed per-user MSI and portable zip; Homebrew and winget manifests; installer size and idle memory measured, then fixed as targets | CI build matrix green |
 | SP-08 Stack comparison | SP-01 to SP-04 built in Tauri and in Electron (Java only if its DOCX output is clearly better) | Scored comparison sheet |
 | SP-09 Plugins (before v1.1) | A sandboxed WebAssembly importer with limited permissions; binary size; API versioning | Go or no-go |
@@ -1235,7 +1235,7 @@ SP-01 to SP-08 and SP-10 to SP-12 run before any MVP code and decide the Stack c
 | SP-13 Jira auth for the browser edition | Desktop pairing proxy, scoped token typed by the tester, OAuth 3LO with a PKCE public client | A secret-free path exists, or 3LO is dropped |
 | SP-14 Browser durability | Side panel and extension killed during a run | 0 lost events in 1,000 kills; an exported zip opens on desktop |
 
-## H. Test strategy for DocGen itself
+## H. Test strategy for Testmate itself
 
 A tool that produces test evidence must not lose or alter evidence, so testing weighs most on capture, saving, checksums and upload, on real Macs and PCs.
 
@@ -1301,8 +1301,8 @@ Every EC table has the columns ID, Release, Priority, Parent AC and Test level.
 
 ## Sources
 
-- Local files reviewed: Testmate DocGen Spec sheet.xlsx, EvidenceXpert.pptx, updated screenutility.zip (folder Documents/Tools/Screenshots)
-- [Testmate DocGen clickable prototype](https://claude.ai/artifact/NtjuKRW2xeH6AAH563eyKX) with the flow video `testmate-docgen-flow.mp4`
+- Local files reviewed: Testmate QA Evidence Spec sheet.xlsx, EvidenceXpert.pptx, updated screenutility.zip (folder Documents/Tools/Screenshots)
+- [Testmate QA Evidence clickable prototype](https://claude.ai/artifact/NtjuKRW2xeH6AAH563eyKX) with the flow video `testmate-qa-evidence-flow.mp4`
 - [Capture for Jira – Atlassian Marketplace](https://marketplace.atlassian.com/apps/306183/capture-for-jira)
 - [Xray Exploratory App – Xray blog](https://getxray.app/blog/upgrade-your-test-strategy-with-the-xray-exploratory-app)
 - [Pasting screenshots as Xray step evidence – Atlassian Community](https://community.atlassian.com/t5/Jira-questions/xray-screen-shot-extension-issue/qaq-p/1074080)

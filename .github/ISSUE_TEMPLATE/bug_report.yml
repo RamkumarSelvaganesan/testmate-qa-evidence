@@ -18,7 +18,7 @@ body:
   - type: input
     id: env
     attributes:
-      label: DocGen version, OS and version, browser (if API evidence)
+      label: Testmate QA Evidence version, OS and version, browser (if API evidence)
     validations:
       required: true
   - type: markdown

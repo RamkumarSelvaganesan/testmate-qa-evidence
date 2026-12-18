@@ -28,7 +28,7 @@ install() { # $1 = description, rest = command
 MISSING=0
 [[ "$(uname -s)" == "Darwin" ]] || fail "This script is for macOS. On Windows run scripts\\setup-dev.ps1."
 
-echo "Testmate DocGen developer pre-check (macOS)"
+echo "Testmate QA Evidence developer pre-check (macOS)"
 
 # 1. Xcode Command Line Tools (compiler and SDK)
 if xcode-select -p >/dev/null 2>&1; then ok "Xcode Command Line Tools"; else

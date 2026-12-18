@@ -1,4 +1,4 @@
-# Contributing to Testmate DocGen
+# Contributing to Testmate QA Evidence
 
 Thanks for helping. Testers, designers and developers are all welcome.
 
@@ -19,7 +19,7 @@ Add `--check` (macOS) or `-Check` (Windows) to only report.
 cargo test --workspace
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
-cargo build -p docgen-core --target wasm32-unknown-unknown
+cargo build -p testmate-core --target wasm32-unknown-unknown
 ```
 
 CI runs the same commands on macOS, Windows and Linux, plus a WebAssembly build and a dependency audit.
@@ -27,7 +27,7 @@ CI runs the same commands on macOS, Windows and Linux, plus a WebAssembly build 
 ## Code rules
 
 - **The PRD is the source of truth.** `docs/PRD.md` holds every feature, rule and acceptance criterion. Cite the ID (for example `AC-M06.2`) in tests and PRs.
-- **`docgen-core` makes no OS calls.** Time, storage, capture, secrets and notifications go through the traits in `crates/docgen-core/src/host.rs`, so the same core runs in the desktop app and the browser edition.
+- **`testmate-core` makes no OS calls.** Time, storage, capture, secrets and notifications go through the traits in `crates/testmate-core/src/host.rs`, so the same core runs in the desktop app and the browser edition.
 - **No `unsafe`** in the core (`unsafe_code = "forbid"`).
 - **No `unwrap()` outside tests.** Return a typed error (`thiserror`) instead.
 - **Every behaviour has a test** next to the code (`#[cfg(test)]`). Bug fixes start with a failing test.

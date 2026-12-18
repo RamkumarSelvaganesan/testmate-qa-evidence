@@ -30,7 +30,7 @@ function Winget-Install($id) {
   winget install --id $id --exact --silent --accept-package-agreements --accept-source-agreements --source winget
 }
 
-Write-Host "Testmate DocGen developer pre-check (Windows)"
+Write-Host "Testmate QA Evidence developer pre-check (Windows)"
 
 if (-not (Has 'winget')) { throw "winget (App Installer) is required. Install 'App Installer' from the Microsoft Store, then run again." }
 

@@ -1,5 +1,5 @@
 name: Feature request
-description: Suggest an idea for DocGen
+description: Suggest an idea for Testmate QA Evidence
 labels: [enhancement]
 body:
   - type: textarea

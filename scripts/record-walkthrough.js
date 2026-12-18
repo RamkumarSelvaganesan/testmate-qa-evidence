@@ -26,7 +26,7 @@ for (const f of fs.readdirSync(out)) if (/\.(png|webm|json)$/.test(f)) fs.unlink
   const top = () => page.evaluate(() => scrollTo(0, 0));
   const toWin = () => page.evaluate(() => document.getElementById('win').scrollIntoView({ block: 'start' }));
 
-  await cap('Testmate DocGen — clickable prototype', 'Manual test evidence, one key per step. Sample Demo Store test data.'); await w(2400);
+  await cap('Testmate QA Evidence — clickable prototype', 'Manual test evidence, one key per step. Sample Demo Store test data.'); await w(2400);
   // First launch
   await click('.flow [data-go="first"]', 500);
   await cap('First launch', 'Welcome → Screen Recording permission → quit and reopen → a 3-step sample run'); await w(1200);
@@ -91,7 +91,7 @@ for (const f of fs.readdirSync(out)) if (/\.(png|webm|json)$/.test(f)) fs.unlink
   await cap('Last phase: browser edition', 'The same flow in a Chrome or Edge side panel'); await top(); await page.evaluate(() => document.getElementById('os-mac').click()); await w(300); await click('.flow [data-go="browser"]', 1100);
   for (const r of ['Pass', 'Pass', 'Pass']) await click(`[data-sp="${r}"]`, 700);
   await shot('12-browser'); await w(600);
-  await cap('Testmate DocGen', 'Every branch ends with a saved report'); await w(2200);
+  await cap('Testmate QA Evidence', 'Every branch ends with a saved report'); await w(2200);
   await ctx.close(); await browser.close();
   fs.writeFileSync(path.join(out, 'errors.json'), JSON.stringify(errors));
   console.log('page errors:', errors.length, errors.slice(0, 3));
