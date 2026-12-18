@@ -1,0 +1,85 @@
+name: Release
+
+# Builds the installers and publishes them to the PUBLIC releases-only repo
+# (RamkumarSelvaganesan/testmate-qa-evidence-releases). The code repo stays private.
+#
+# Start it by pushing a tag such as v0.1.0-beta.1, or from the Actions tab.
+# Needs the secret RELEASES_TOKEN: a fine-grained token with "Contents: read and write"
+# on the releases repo only.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, e.g. v0.1.0-beta.1"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RELEASES_OWNER: RamkumarSelvaganesan
+  RELEASES_REPO: testmate-qa-evidence-releases
+
+jobs:
+  build:
+    name: build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS universal
+            os: macos-latest
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+            args: --target universal-apple-darwin --bundles dmg
+          - name: Windows x64
+            os: windows-latest
+            rust_targets: x86_64-pc-windows-msvc
+            args: --bundles nsis,msi
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_targets }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Self-test before packaging
+        run: cargo run --release --locked -p testmate-desktop -- --selftest
+      - name: Build installers and attach them to a draft release in the public repo
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        with:
+          projectPath: crates/testmate-desktop
+          owner: ${{ env.RELEASES_OWNER }}
+          repo: ${{ env.RELEASES_REPO }}
+          tagName: ${{ github.event.inputs.tag || github.ref_name }}
+          releaseName: Testmate QA Evidence ${{ github.event.inputs.tag || github.ref_name }}
+          releaseBody: |
+            Download the file for your computer, then follow the install steps in the README:
+            https://github.com/${{ env.RELEASES_OWNER }}/${{ env.RELEASES_REPO }}#readme
+
+            Beta builds are not yet signed by Apple or Microsoft, so your computer will ask you to confirm the first time you open the app.
+          releaseDraft: true
+          prerelease: ${{ contains(github.event.inputs.tag || github.ref_name, '-') }}
+          args: ${{ matrix.args }}
+
+  checksums:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Add SHA256SUMS.txt to the draft release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          R="$RELEASES_OWNER/$RELEASES_REPO"
+          mkdir dl && cd dl
+          gh release download "$TAG" -R "$R" --pattern '*.dmg' --pattern '*.exe' --pattern '*.msi'
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release upload "$TAG" -R "$R" SHA256SUMS.txt --clobber
