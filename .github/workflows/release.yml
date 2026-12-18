@@ -56,6 +56,7 @@ jobs:
     if: >-
       github.event_name != 'workflow_run' ||
       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    timeout-minutes: 5
     runs-on: ubuntu-latest
     outputs:
       dev: ${{ steps.p.outputs.dev }}
@@ -100,6 +101,7 @@ jobs:
   build:
     name: build (${{ matrix.name }})
     needs: plan
+    timeout-minutes: 60
     strategy:
       fail-fast: true
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -132,6 +134,7 @@ jobs:
   publish:
     # One job creates the release and uploads every file, so parallel builds never race.
     needs: [plan, build]
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -148,9 +151,15 @@ jobs:
         run: |
           set -euo pipefail
           R="$RELEASES_OWNER/$RELEASES_REPO"
-          cd dl
-          # Spaces in names become dots, as GitHub would do anyway.
-          for f in *; do mv -- "$f" "${f// /.}" 2>/dev/null || true; done
+          # Artifacts keep their bundle sub-folders: collect the installers into one flat
+          # folder, turning spaces into dots as GitHub would do anyway.
+          mkdir out
+          while IFS= read -r -d '' f; do
+            b="$(basename "$f")"; mv -- "$f" "out/${b// /.}"
+          done < <(find dl -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.msi' \) -print0)
+          cd out
+          ls -l
+          [ -n "$(ls)" ] || { echo "::error::No installers were built"; exit 1; }
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
           GUIDE="Install guide: https://github.com/$R#readme"
