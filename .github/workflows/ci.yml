@@ -84,8 +84,13 @@ jobs:
 
   audit:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write # the action reports its result as a check run
     steps:
       - uses: actions/checkout@v4
       - uses: rustsec/audit-check@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+          # zip 8 via docx-rs, write-only use; reasons in .cargo/audit.toml
+          ignore: RUSTSEC-2026-0367,RUSTSEC-2026-0368,RUSTSEC-2026-0369,RUSTSEC-2026-0429,RUSTSEC-2026-0545,RUSTSEC-2026-0546,RUSTSEC-2026-0547,RUSTSEC-2026-0548

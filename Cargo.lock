@@ -4809,7 +4809,7 @@ dependencies = [
  "thiserror 2.0.21",
  "uuid",
  "xcap",
- "zip 8.6.0",
+ "zip 9.10.0",
 ]
 
 [[package]]

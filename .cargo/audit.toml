@@ -1,0 +1,18 @@
+# cargo audit settings (read by `cargo audit` and by CI).
+#
+# zip 8.6.0 comes in only through docx-rs 0.4.22 (the latest release), which we use to WRITE
+# .docx reports. Every advisory below is about READING or EXTRACTING archives (extract(),
+# ZipStreamReader, legacy decoders, AES entries), which this app never does with zip 8; the
+# importer reads .xlsx through calamine, which uses the patched zip 9.10.
+# Remove these lines when docx-rs moves to zip >= 9.0.5. Reviewed 2026-12-18.
+[advisories]
+ignore = [
+  "RUSTSEC-2026-0367",
+  "RUSTSEC-2026-0368",
+  "RUSTSEC-2026-0369",
+  "RUSTSEC-2026-0429",
+  "RUSTSEC-2026-0545",
+  "RUSTSEC-2026-0546",
+  "RUSTSEC-2026-0547",
+  "RUSTSEC-2026-0548",
+]

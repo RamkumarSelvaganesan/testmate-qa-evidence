@@ -47,13 +47,10 @@ pub struct Verified {
 pub fn read_docx(path: &Path) -> Result<(String, usize), String> {
     let f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut z = zip::ZipArchive::new(f).map_err(|e| format!("{}: {e}", path.display()))?;
-    let media = (0..z.len())
-        .filter_map(|i| {
-            z.by_index(i)
-                .ok()
-                .map(|f| f.name().starts_with("word/media/") && !f.name().ends_with('/'))
-        })
-        .filter(|m| *m)
+    let media = z
+        .file_names()
+        .filter_map(Result::ok)
+        .filter(|n| n.starts_with("word/media/") && !n.ends_with('/'))
         .count();
     let mut xml = String::new();
     z.by_name("word/document.xml")

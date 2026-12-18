@@ -37,9 +37,13 @@ fn selftest_main() -> i32 {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .build(ctx);
     let precheck = match built {
-        Ok(mut app) => {
+        Ok(app) => {
             #[cfg(target_os = "macos")]
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            let app = {
+                let mut app = app;
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                app
+            };
             let report = commands::precheck_report(app.handle());
             serde_json::to_value(&report).ok()
         }

@@ -69,6 +69,7 @@ fn hex(bytes: &[u8]) -> String {
 /// Make a folder that only this user can read (mode 0700 on Unix, PRD
 /// Output folder and file names: live runs). Fails if it exists.
 pub fn create_private_dir(path: &Path) -> io::Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut))] // `mode` is set on Unix only
     let mut b = fs::DirBuilder::new();
     #[cfg(unix)]
     {
