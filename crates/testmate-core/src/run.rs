@@ -29,6 +29,8 @@ pub enum RunError {
     NoSuchEvidence,
     #[error("there is no step {0}")]
     NoSuchIndex(usize),
+    #[error("the run is still active")]
+    StillActive,
     #[error("a step needs a name")]
     EmptyStepText,
 }
@@ -68,6 +70,8 @@ pub struct Run {
     pub report_version: u32,
     /// A step name, status or image changed after the last export.
     pub changed_since_export: bool,
+    /// Times the run was reopened after it ended, oldest first.
+    pub reopened_at: Vec<Stamp>,
     pub last_seq: u64,
 }
 
@@ -112,6 +116,7 @@ impl Run {
             first_export_result: None,
             report_version: 0,
             changed_since_export: false,
+            reopened_at: Vec::new(),
             last_seq: first.seq,
         };
         for ev in it {
@@ -211,6 +216,14 @@ impl Run {
             StepStatus::Skipped if !non_empty(&input.reason) => Err(RunError::ReasonRequired),
             _ => Ok(()),
         }
+    }
+
+    /// Continue testing an ended run (Stopped or Finished). Statuses are kept.
+    pub fn reopen(&self) -> Result<EventKind, RunError> {
+        if self.state == RunState::Active {
+            return Err(RunError::StillActive);
+        }
+        Ok(EventKind::RunReopened)
     }
 
     /// Set a step's text: the Quick-run bar field or a correction in Review.
@@ -519,6 +532,12 @@ impl Run {
             EventKind::RunFinished => {
                 self.state = RunState::Finished;
                 self.ended_at = Some(ev.at);
+            }
+            EventKind::RunReopened => {
+                self.state = RunState::Active;
+                self.ended_at = None;
+                self.reopened_at.push(ev.at);
+                self.changed_since_export = self.report_version > 0;
             }
             EventKind::ExportDone {
                 result,
@@ -880,6 +899,57 @@ mod tests {
         assert_eq!(run.steps[0].status(), StepStatus::Pass);
         assert!(!run.steps[0].name_edited && run.steps[0].changes.is_empty());
         assert!(!run.changed_since_export);
+    }
+
+    #[test]
+    fn reopen_keeps_statuses_and_allows_new_steps() {
+        let mut d = Driver::new(header(false, &["a", "b"]));
+        assert_eq!(d.run.reopen(), Err(RunError::StillActive));
+        let (a, b) = (d.id(0), d.id(1));
+        let e = d.run.set_status(a, StepStatus::Pass, ResultInput::default()).unwrap();
+        d.exec(e);
+        let e = d.run.set_status(b, StepStatus::Pass, ResultInput::default()).unwrap();
+        d.exec(e);
+        let e = d.run.finish().unwrap();
+        d.exec(e);
+        assert!(d.run.add_step(Some(b), "c".into()).is_err(), "ended");
+        d.exec(EventKind::ExportDone {
+            result: OverallResult::Passed,
+            version: 1,
+            folder: Some("f".into()),
+            stem: Some("s".into()),
+        });
+        let e = d.run.reopen().unwrap();
+        d.exec(e);
+        assert!(d.run.is_active() && d.run.ended_at.is_none());
+        assert_eq!(d.run.reopened_at, vec![at(5)]);
+        assert!(d.run.changed_since_export);
+        assert_eq!(d.run.steps[0].status(), StepStatus::Pass);
+        let e = d.run.add_step(Some(a), "a2".into()).unwrap();
+        d.exec(e);
+        assert_eq!((d.run.steps[1].text.as_str(), d.run.cursor), ("a2", 1));
+        let e = d.run.stop(None).unwrap();
+        d.exec(e);
+        let e = d.run.reopen().unwrap();
+        d.exec(e);
+        assert_eq!(d.run.reopened_at.len(), 2);
+        assert_eq!(Run::replay(&d.log).unwrap(), d.run);
+    }
+
+    #[test]
+    fn old_log_without_reopen_replays_and_the_event_is_a_plain_tag() {
+        let ev = Event {
+            seq: 3,
+            at: at(3),
+            kind: EventKind::RunReopened,
+        };
+        let line = serde_json::to_string(&ev).unwrap();
+        assert!(line.contains("runReopened"), "{line}");
+        let mut d = Driver::new(header(false, &["a"]));
+        let e = d.run.stop(None).unwrap();
+        d.exec(e);
+        let old = Run::replay(&d.log).unwrap();
+        assert!(old.reopened_at.is_empty() && !old.is_active());
     }
 
     #[test]

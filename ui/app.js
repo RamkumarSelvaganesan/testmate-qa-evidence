@@ -308,12 +308,15 @@ function renderBar() {
   $('bar-prog').style.width = `${total ? Math.round((done / total) * 100) : 0}%`;
 
   // Step text: read-only in a planned run, an inline field in a Quick run.
+  // A planned step with no text (added after reopening) also gets the field.
   const input = $('step-text-input');
-  $('bar-step').hidden = run.quick;
-  input.hidden = !run.quick;
-  if (run.quick) {
+  const editable = run.quick || (!!s && !s.text);
+  $('bar-step').hidden = editable;
+  input.hidden = !editable;
+  if (editable) {
     input.disabled = !s;
-    input.placeholder = s ? 'What are you checking? (optional)' : `Press Capture or ＋ Step to add step ${n}`;
+    input.placeholder = !s ? `Press Capture or ＋ Step to add step ${n}`
+      : run.quick ? 'What are you checking? (optional)' : 'Name this step';
     if (document.activeElement !== input || input.dataset.stepId !== (s?.id ?? '')) {
       input.value = s ? s.text : '';
       input.dataset.stepId = s?.id ?? '';
@@ -354,7 +357,7 @@ async function saveStepText() {
   const input = $('step-text-input');
   const stepId = input.dataset.stepId;
   const text = input.value.trim();
-  if (!run || !run.quick || !stepId || text === input.dataset.saved) return;
+  if (!run || input.hidden || !stepId || text === input.dataset.saved) return;
   input.dataset.saved = text;
   try {
     run = await invoke('step_edit', { stepId, text });
@@ -604,6 +607,7 @@ const thumbCache = new Map(); // evidenceId → data URL, so a re-render does no
 
 function showReview() {
   editing = null;
+  addingAfter = null;
   renderReview();
   show('review');
 }
@@ -628,7 +632,13 @@ function renderReview(focusSel) {
     ? `You changed this run after exporting. Export again to make version ${run.exportedVersion + 1}.`
     : '';
   $('export').textContent = exported ? 'Export again' : 'Export report';
-  $('review-back').hidden = run.state !== 'active';
+  // "Continue testing" covers both an active run and reopening an ended one,
+  // so the old "Back to run" button stays hidden.
+  $('review-back').hidden = true;
+  $('review-continue').title = run.state === 'active' ? 'Back to the capture bar' : 'Reopen this run and keep capturing';
+  const reopened = run.reopenedAt ?? [];
+  $('review-reopened').hidden = !reopened.length;
+  $('review-reopened').textContent = reopened.map((t) => `Reopened at ${t}.`).join(' ');
   $('export-confirm').hidden = true;
 
   if (thumbObserver) thumbObserver.disconnect();
@@ -643,7 +653,7 @@ function renderReview(focusSel) {
     list.replaceChildren(el('li', 'card pad hint', 'No steps captured.'));
     return;
   }
-  list.replaceChildren(...run.steps.map(stepCard));
+  list.replaceChildren(...run.steps.flatMap((st) => [stepCard(st), addSlot(st)]));
   if (focusSel) list.querySelector(focusSel)?.focus();
 }
 
@@ -932,6 +942,80 @@ $('review-back').addEventListener('click', act(async () => {
   await mode('bar');
   showBar();
 }));
+
+// ---------- Continue testing / Add a step here (spec section E) ----------
+
+// Make sure the run is active: an ended run is reopened (run_reopen also
+// switches the window to the bar and may add an empty step in a Quick run).
+async function ensureActive() {
+  if (run.state === 'active') return false;
+  run = await invoke('run_reopen');
+  return true;
+}
+
+async function toBar() {
+  await mode('bar');
+  showBar();
+  const s = currentStep();
+  if (!$('step-text-input').hidden && (!s || !s.text || /^Step \d+$/.test(s.text))) $('step-text-input').focus();
+}
+
+$('review-continue').addEventListener('click', act(async () => {
+  await ensureActive();
+  await toBar();
+}));
+
+let addingAfter = null; // stepId whose "Add a step here" form is open
+
+function addSlot(s) {
+  const li = el('li', 'add-slot');
+  li.dataset.after = s.id;
+  if (addingAfter !== s.id) {
+    const b = button('＋ Add a step here', 'add-after', () => {
+      addingAfter = s.id;
+      renderReview(`[data-after="${CSS.escape(s.id)}"] input`);
+    }, `Add a step after step ${s.number}`);
+    li.append(b);
+    return li;
+  }
+  const f = el('form', 'add-form');
+  const input = el('input');
+  input.dir = 'auto';
+  input.placeholder = run.quick ? 'What are you checking? (optional)' : 'What does the new step do?';
+  input.setAttribute('aria-label', `New step after step ${s.number}`);
+  const ok = el('button', 'btn small primary', 'Add and capture');
+  ok.type = 'submit';
+  const cancel = button('Cancel', 'btn small', () => closeAdd(s));
+  const err = el('p', 'card-error');
+  err.setAttribute('role', 'alert');
+  input.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); closeAdd(s); } });
+  input.addEventListener('input', () => { err.textContent = ''; });
+  f.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const text = input.value.trim();
+    if (!text && !run.quick) { err.textContent = 'Type what the step does.'; input.focus(); return; }
+    ok.disabled = true;
+    try {
+      // run_add_step reopens an ended run itself, so no extra empty step appears.
+      run = await invoke('run_add_step', { text, afterStepId: s.id });
+      addingAfter = null;
+      await toBar();
+    } catch (e) {
+      err.textContent = String(e);
+      ok.disabled = false;
+    }
+  });
+  const row = el('div', 'actions');
+  row.append(input, cancel, ok);
+  f.append(row, err);
+  li.append(f);
+  return li;
+}
+
+function closeAdd(s) {
+  addingAfter = null;
+  renderReview(`[data-after="${CSS.escape(s.id)}"] .add-after`);
+}
 
 // ---------- export and done ----------
 

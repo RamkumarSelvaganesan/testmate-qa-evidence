@@ -7,16 +7,12 @@ pub mod manifest;
 pub mod pdf;
 
 use std::collections::HashMap;
-use std::io::{self, Cursor};
+use std::io;
 use std::path::{Path, PathBuf};
 
-use image::imageops::FilterType;
 use image::ImageFormat;
 use testmate_core::naming;
 use uuid::Uuid;
-
-/// Report images are downscaled to this width (PRD Report layout).
-pub const REPORT_IMAGE_MAX_WIDTH: u32 = 1600;
 
 /// An export failure. The message names the path and reason (Export: Error state).
 #[derive(Debug, thiserror::Error)]
@@ -51,8 +47,9 @@ pub fn io_at(path: &Path) -> impl FnOnce(io::Error) -> ExportError + '_ {
     }
 }
 
-/// A report rendition of one image: PNG, at most 1,600 px wide. The
-/// original is never changed (AC-M13.R8).
+/// A report rendition of one image: the original PNG at the screen's own
+/// pixel size, so text stays as sharp as on screen. The page only scales it
+/// to fit; it is never resampled. The original is never changed (AC-M13.R8).
 #[derive(Debug, Clone)]
 pub struct Rendition {
     pub png: Vec<u8>,
@@ -67,21 +64,10 @@ pub fn rendition(file: &str, original: &[u8]) -> Result<Rendition, ExportError> 
         reason: e.to_string(),
     };
     let img = image::load_from_memory_with_format(original, ImageFormat::Png).map_err(bad)?;
-    if img.width() <= REPORT_IMAGE_MAX_WIDTH {
-        return Ok(Rendition {
-            png: original.to_vec(),
-            width: img.width(),
-            height: img.height(),
-        });
-    }
-    let h = (u64::from(img.height()) * u64::from(REPORT_IMAGE_MAX_WIDTH) / u64::from(img.width())).max(1) as u32;
-    let small = img.resize_exact(REPORT_IMAGE_MAX_WIDTH, h, FilterType::Triangle);
-    let mut out = Cursor::new(Vec::new());
-    small.write_to(&mut out, ImageFormat::Png).map_err(bad)?;
     Ok(Rendition {
-        png: out.into_inner(),
-        width: small.width(),
-        height: small.height(),
+        png: original.to_vec(),
+        width: img.width(),
+        height: img.height(),
     })
 }
 
@@ -112,10 +98,11 @@ mod tests {
     use crate::capture::{encode_png, fake_image};
 
     #[test]
-    fn wide_images_are_downscaled_and_small_ones_kept() {
+    fn images_keep_their_screen_size_and_bytes() {
         let big = encode_png(&fake_image(3200, 2000, 1)).unwrap();
         let r = rendition("a.png", &big).unwrap();
-        assert_eq!((r.width, r.height), (1600, 1000));
+        assert_eq!((r.width, r.height), (3200, 2000));
+        assert_eq!(r.png, big);
         let small = encode_png(&fake_image(800, 500, 1)).unwrap();
         let r = rendition("b.png", &small).unwrap();
         assert_eq!(r.png, small);

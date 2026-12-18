@@ -266,6 +266,19 @@ button.icon:focus-visible, .status-menu:focus-visible { outline: 3px solid var(-
 .btn.quiet { background: transparent; color: var(--muted); }
 .row.two-fix { grid-template-columns: 120px minmax(0, 1fr) auto auto auto; }
 
+.cards { gap: 0; }
+.add-slot { display: flex; align-items: center; justify-content: center; min-height: 14px; position: relative; }
+.add-slot::before { content: ""; position: absolute; left: 16px; right: 16px; top: 50%; border-top: 1px dashed var(--line); opacity: 0; transition: opacity .12s; pointer-events: none; }
+.add-after { position: relative; font: inherit; font-size: 12px; font-weight: 600; color: var(--accent); background: var(--bg); border: 1px dashed transparent; border-radius: 999px; padding: 2px 12px; min-height: 24px; cursor: pointer; opacity: 0; transition: opacity .12s; }
+.add-slot:hover::before, .add-slot:focus-within::before { opacity: 1; }
+.add-slot:hover .add-after, .add-after:focus-visible, .add-after:focus { opacity: 1; border-color: var(--accent); }
+.add-after:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+@media (hover: none) { .add-after { opacity: 1; } }
+.add-form { width: 100%; background: var(--surface); border: 1px dashed var(--accent); border-radius: 10px; padding: 10px 12px; margin: 6px 0; }
+.add-form .actions { flex-wrap: nowrap; }
+.add-form input { flex: 1; min-width: 0; }
+#review-reopened { margin-top: 4px; }
+
 /* panel: window about 480x360 */
 main#panel { max-width: none; padding: 14px 16px; gap: 8px; }
 #panel h1 { font-size: 17px; }

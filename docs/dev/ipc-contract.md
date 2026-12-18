@@ -134,3 +134,14 @@ The cursor never moves on `run_set_status`; the UI calls `run_go` after Pass and
 - `run_capture` (and the hotkey) refuses with "Screen Recording is off for Testmate QA Evidence. Open the pre-check to turn it on." when macOS reports no permission, before the window hides and before the capture API runs.
 - Pre-check rows have `secondaryFix: null | { label: string; kind: "appAction"; action: string }`. Today only Screen Recording uses it, after Fix was pressed once and the check still fails: `{ label: "Reset permission", kind: "appAction", action: "resetScreenPermission" }`.
 - `precheck_fix { id, secondary?: boolean }`: `secondary: true` runs the row's `secondaryFix`.
+
+## Continue testing from Review
+
+Spec: `docs/dev/spec-bar-and-review-edit.md` section E.
+
+| Command | Args | Returns | Notes |
+|---|---|---|---|
+| `run_reopen` | `{}` | `RunView` | Only for an ended run (Stopped or Finished); an active run is refused. Logs `runReopened`, keeps all statuses, switches to bar mode. The cursor goes to the first Not run step; when there is none, an empty step is added after the last one and the cursor is on it. |
+| `run_add_step` | `{ text, afterStepId? }` | `RunView` | Adds after `afterStepId`, or after the current step when it is left out, and moves to the new step. If the run has ended it is reopened first and the window goes to the bar. Empty text: Quick run only. |
+
+New field on `RunView`: `reopenedAt: string[]`, display times such as "14:32 +05:30", oldest first. Reopening an exported run sets `changedSinceExport`; the next export is the next version. The report's run summary prints "Run reopened at 14:32 +05:30." once per reopen.

@@ -67,6 +67,9 @@ pub enum EventKind {
         from_fail_at: Option<Uuid>,
     },
     RunFinished,
+    /// An ended run was made active again from Review ("Continue testing").
+    /// The event time is the reopen time; statuses are kept.
+    RunReopened,
     /// A report was exported. `folder` and `stem` are fixed at the first
     /// export so later report versions land next to it (AC-M13.R5).
     ExportDone {

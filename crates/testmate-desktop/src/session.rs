@@ -195,6 +195,8 @@ pub struct RunView {
     pub exported_version: Option<u32>,
     /// A name, status or image changed after the last export.
     pub changed_since_export: bool,
+    /// Display times (`14:32 +05:30`) the run was reopened, oldest first.
+    pub reopened_at: Vec<String>,
     #[serde(skip)]
     pub finished: bool,
 }
@@ -279,6 +281,7 @@ pub fn view(run: &Run) -> RunView {
         notice: None,
         exported_version: (run.report_version > 0).then_some(run.report_version),
         changed_since_export: run.changed_since_export,
+        reopened_at: run.reopened_at.iter().map(timefmt::hm_with_offset).collect(),
         finished: run.state == RunState::Finished,
     }
 }
@@ -825,14 +828,29 @@ impl Engine {
         Ok(view(self.run()?))
     }
 
-    /// Add step after the current one (EC-5.07).
-    pub fn add_step(&mut self, text: &str) -> AppResult<RunView> {
+    /// `run_add_step` with an optional `afterStepId` (Review "＋ Add a step
+    /// here"). An ended run is reopened first.
+    pub fn add_step_after(&mut self, text: &str, after_step_id: Option<&str>) -> AppResult<RunView> {
         let text = text.trim();
         let run = self.run()?;
         if text.is_empty() && !run.header.quick {
             return Err(AppError::Other("Type what the step does.".into()));
         }
-        let after = run.current_step().map(|s| s.step_id);
+        let after = match after_step_id {
+            Some(s) => Some(Self::step_uuid(s)?),
+            None => None,
+        };
+        if let Some(a) = after {
+            if !run.steps.iter().any(|s| s.step_id == a) {
+                return Err(RunError::NoSuchStep.into());
+            }
+        }
+        if !run.is_active() {
+            let kind = run.reopen()?;
+            self.commit(kind)?;
+        }
+        let run = self.run()?;
+        let after = after.or_else(|| run.current_step().map(|s| s.step_id));
         let kind = run.add_step(after, text.to_string())?;
         self.commit(kind)?;
         Ok(view(self.run()?))
@@ -864,6 +882,21 @@ impl Engine {
     }
 
     /// Finish run (before the last step it works as Stop run).
+    /// `run_reopen`: continue testing an ended run. The cursor goes to the
+    /// first Not run step; when there is none, an empty step is added after
+    /// the last one.
+    pub fn reopen(&mut self) -> AppResult<RunView> {
+        let kind = self.run()?.reopen()?;
+        self.commit(kind)?;
+        let run = self.run()?;
+        let kind = match run.steps.iter().position(|s| s.status() == StepStatus::NotRun) {
+            Some(i) => run.navigate(i)?,
+            None => run.add_step(run.steps.last().map(|s| s.step_id), String::new())?,
+        };
+        self.commit(kind)?;
+        Ok(view(self.run()?))
+    }
+
     pub fn finish(&mut self) -> AppResult<RunView> {
         let kind = self.run()?.finish()?;
         self.commit(kind)?;

@@ -275,6 +275,9 @@ pub fn render(report: &Report, images: &Renditions) -> Result<Vec<u8>, ExportErr
         overall_color(r.overall),
     );
     w.para(None, &r.counts_line(), 11.0, false, MUTED);
+    for line in &r.reopened {
+        w.para(None, line, 10.0, false, MUTED);
+    }
     w.gap(8.0);
     if r.version > 1 {
         w.para(Some("Report version"), &r.version.to_string(), 11.0, false, INK);

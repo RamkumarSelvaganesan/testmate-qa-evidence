@@ -98,6 +98,9 @@ pub fn render(report: &Report, images: &Renditions) -> Result<Vec<u8>, ExportErr
                 ),
         )
         .add_paragraph(text(&r.counts_line()));
+    for line in &r.reopened {
+        doc = doc.add_paragraph(text(line));
+    }
     if r.version > 1 {
         doc = doc.add_paragraph(label_value("Report version", &r.version.to_string()));
     }

@@ -121,6 +121,7 @@ fn main() {
             commands::go_home,
             commands::step_edit,
             commands::review_set_status,
+            commands::run_reopen,
         ])
         .run(context());
     if let Err(e) = result {

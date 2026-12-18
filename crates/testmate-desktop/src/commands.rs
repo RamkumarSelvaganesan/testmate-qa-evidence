@@ -554,10 +554,34 @@ pub fn run_retry(state: tauri::State<'_, AppState>) -> AppResult<RunView> {
     lock(&state).retry_step()
 }
 
-/// `run_add_step`: add a step after the current one.
+/// `run_add_step`: add a step after `afterStepId` (or the current step).
+/// An ended run is reopened first and the window goes back to the bar.
 #[tauri::command]
-pub fn run_add_step(state: tauri::State<'_, AppState>, text: String) -> AppResult<RunView> {
-    lock(&state).add_step(&text)
+pub fn run_add_step(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    text: String,
+    after_step_id: Option<String>,
+) -> AppResult<RunView> {
+    let (was_active, v) = {
+        let mut eng = lock(&state);
+        let was_active = eng.current().is_some_and(|r| r.state == "active");
+        (was_active, eng.add_step_after(&text, after_step_id.as_deref())?)
+    };
+    if was_active {
+        Ok(v)
+    } else {
+        let warn = enter_run_mode(&app);
+        Ok(with_notice(v, warn))
+    }
+}
+
+/// `run_reopen`: continue testing an ended run (Review). Bar mode.
+#[tauri::command]
+pub fn run_reopen(app: AppHandle, state: tauri::State<'_, AppState>) -> AppResult<RunView> {
+    let v = lock(&state).reopen()?;
+    let warn = enter_run_mode(&app);
+    Ok(with_notice(v, warn))
 }
 
 /// `run_stop`: from the bar (`null`) or the Fail panel (the step number).

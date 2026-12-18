@@ -197,6 +197,7 @@ function installMockBackend(scenario) {
       notice: null,
       exportedVersion: exportVersion || null,
       changedSinceExport: !!exportVersion && !!run.changedSinceExport,
+      reopenedAt: (run.reopenedAt || []).slice(),
     };
   }
 
@@ -212,6 +213,11 @@ function installMockBackend(scenario) {
     if (!st) throw 'No such step.';
     return st;
   };
+  function reopen() {
+    if (run.state === 'active') return;
+    run.state = 'active';
+    run.reopenedAt.push(`14:3${run.reopenedAt.length + 2} +05:30`);
+  }
   const nonEmpty = (v) => typeof v === 'string' && v.trim() !== '';
   function checkStatus(status, actual, reason, category) {
     if (status === 'notRun') throw 'Not run cannot be set by hand.';
@@ -230,6 +236,7 @@ function installMockBackend(scenario) {
     exportVersion = 0;
     firstExportOverall = null;
     run.changedSinceExport = false;
+    run.reopenedAt = [];
     recent.unshift({ runId: run.runId, caseId: run.caseId, title: run.title, startedAt: '18 Dec 2026 14:05 +05:30', state: 'active', overall: null });
     return view();
   }
@@ -329,10 +336,18 @@ function installMockBackend(scenario) {
       Object.assign(st, { attempts: st.attempts + 1, status: 'notRun', actual: '', reason: '', blockedCategory: null });
       return view();
     },
-    run_add_step: ({ text }) => {
-      needActive();
-      if (!nonEmpty(text) && !run.quick) throw 'Type what the step does.';
-      const at = run.steps.length ? run.cursor + 1 : 0;
+    run_add_step: ({ text, afterStepId }) => {
+      need();
+      let at;
+      if (afterStepId !== undefined && afterStepId !== null) {
+        at = run.steps.indexOf(stepById(afterStepId)) + 1;
+        reopen();
+      } else {
+        needActive();
+        if (!nonEmpty(text) && !run.quick) throw 'Type what the step does.';
+        at = run.steps.length ? run.cursor + 1 : 0;
+      }
+      if (exportVersion) run.changedSinceExport = true;
       run.steps.splice(at, 0, makeStep(nonEmpty(text) ? text.trim() : `Step ${at + 1}`));
       run.cursor = at;
       return view();
@@ -348,6 +363,21 @@ function installMockBackend(scenario) {
         });
       }
       run.state = 'ended';
+      return view();
+    },
+    // Spec E: reopen an ended run; cursor on the first Not run step, else a new empty step.
+    run_reopen: () => {
+      need();
+      if (run.state === 'active') return view();
+      reopen();
+      const i = run.quick ? -1 : run.steps.findIndex((s) => s.status === 'notRun');
+      if (i >= 0) run.cursor = i;
+      else {
+        run.steps.push(makeStep('')); // the real backend adds the step with empty text
+        run.cursor = run.steps.length - 1;
+      }
+      if (exportVersion) run.changedSinceExport = true;
+      window.__MOCK_WINDOW_MODE__ = 'bar';
       return view();
     },
     run_finish: () => {

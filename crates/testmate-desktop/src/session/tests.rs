@@ -476,8 +476,8 @@ fn bad_input_is_refused() {
         .is_err());
     assert!(eng.navigate(9).is_err());
     assert_eq!(eng.navigate(2).unwrap().cursor, 2);
-    assert!(eng.add_step("  ").is_err());
-    let v2 = eng.add_step("Check the order email").unwrap();
+    assert!(eng.add_step_after("  ", None).is_err());
+    let v2 = eng.add_step_after("Check the order email", None).unwrap();
     assert_eq!(v2.steps.len(), v.steps.len() + 1);
     assert_eq!(v2.steps[3].text, "Check the order email");
     assert!(eng.remove_image(&Uuid::new_v4().to_string()).is_err());
@@ -579,10 +579,11 @@ fn views_serialize_as_the_ipc_contract() {
         "notice",
         "exportedVersion",
         "changedSinceExport",
+        "reopenedAt",
     ] {
         assert!(run.get(key).is_some(), "RunView lacks {key}");
     }
-    assert_eq!(run.as_object().unwrap().len(), 17, "no extra RunView fields");
+    assert_eq!(run.as_object().unwrap().len(), 18, "no extra RunView fields");
     assert_eq!(run["env"]["baseUrl"], "https://demo-store.example");
     assert_eq!(run["overall"], "incomplete");
     let step = &run["steps"][0];
@@ -676,7 +677,7 @@ fn quick_run_adds_an_empty_step_and_names_it_later() {
         ..Default::default()
     })
     .unwrap();
-    let v = eng.add_step("").unwrap();
+    let v = eng.add_step_after("", None).unwrap();
     assert_eq!((v.steps.len(), v.steps[0].text.as_str(), v.cursor), (1, "", 0));
     let id = v.steps[0].id.clone();
     let v = eng.edit_step(&id, "").unwrap();
@@ -687,4 +688,31 @@ fn quick_run_adds_an_empty_step_and_names_it_later() {
         !v.steps[0].name_edited,
         "naming the current step in the bar is not a review edit"
     );
+}
+
+#[test]
+fn reopen_goes_to_the_first_not_run_step_and_add_after_reopens() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut eng = engine(dir.path());
+    let v = started(&mut eng);
+    let ids: Vec<String> = v.steps.iter().map(|s| s.id.clone()).collect();
+    eng.set_status(&ids[0], StepStatus::Pass, ResultInput::default())
+        .unwrap();
+    eng.stop(None).unwrap();
+    let v = eng.reopen().unwrap();
+    assert_eq!(
+        (v.state, v.cursor, v.steps.len()),
+        ("active", 1, 5),
+        "first Not run step, no new step"
+    );
+    assert_eq!(v.steps[0].status, "pass", "statuses are kept");
+    assert_eq!(v.reopened_at.len(), 1);
+    assert!(eng.reopen().is_err(), "already active");
+    eng.stop(None).unwrap();
+    assert!(eng.add_step_after("", Some(&ids[0])).is_err(), "planned run needs text");
+    assert!(eng.add_step_after("x", Some("not-a-step")).is_err());
+    let v = eng.add_step_after("Check the cart badge", Some(&ids[0])).unwrap();
+    assert_eq!(v.state, "active", "an ended run is reopened first");
+    assert_eq!((v.cursor, v.steps[1].text.as_str()), (1, "Check the cart badge"));
+    assert_eq!(v.reopened_at.len(), 2);
 }

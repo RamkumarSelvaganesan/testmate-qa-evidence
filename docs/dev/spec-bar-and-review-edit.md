@@ -103,3 +103,22 @@ Problem: the Screen Recording switch was on in System Settings, yet a capture ma
 - The Review form buttons read "Save as Fail", "Save as Blocked" and "Save as Skipped", which is clearer than "Save".
 - The Review form is filled with the step's current values only when the chosen status is the same as the current one. A new status starts with empty fields.
 - Done has a **Review and edit** button (`#done-review`), so a run can be corrected after export and exported again as the next version.
+
+## E. Continue testing from Review (owner feedback, 18 Dec 2026)
+
+Testers finish a run, look at Review, and realise a step is missing or needs another capture. Today an ended run cannot be resumed.
+
+- Review always shows **Continue testing** (`#review-continue`), next to Export:
+  - While the run is active ("Review so far"), it is the same as Back to run.
+  - After Finish or Stop, it reopens the run.
+- Reopening (`run_reopen`):
+  - The run becomes active again. Event `RunReopened { at }`, so the log stays an honest audit trail.
+  - The window goes back to the bar, on the first Not run step. In a Quick run, or when no step is Not run, a new empty step is added after the last one and the step-text field is focused.
+- Review cards also get **＋ Add a step here** (`.add-after`) between cards. It reopens the run if needed, adds the step after that card and goes to the bar on it.
+- **If the run was already exported:**
+  - The note "You changed this run after exporting…" shows.
+  - The next export is the next version.
+- **Report audit:** "Run reopened at 14:32 +05:30." in the run summary, once for each reopen.
+- `retest_start` is unchanged: a retest is still a new linked run.
+
+Contract: `run_reopen {}` → `RunView` (bar mode). `run_add_step` gains an optional `afterStepId`. `RunView.reopenedAt: string[]`.

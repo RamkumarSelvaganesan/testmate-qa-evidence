@@ -315,6 +315,39 @@ pub fn synthetic(base: &Path) -> Result<Synthetic, String> {
     }
     ok("reexport", format!("{} written; version 1 kept", second.docx));
 
+    // Continue testing from Review: reopen, add a step, capture, finish, export v3.
+    let re = eng.reopen().map_err(e2s)?;
+    let new_step = re.steps.len() - 1;
+    if re.state != "active" || re.cursor != new_step || !re.steps[new_step].text.is_empty() {
+        return Err(format!(
+            "reopen: state {} cursor {} of {}",
+            re.state,
+            re.cursor,
+            re.steps.len()
+        ));
+    }
+    let sid = re.steps[new_step].id.clone();
+    eng.edit_step(&sid, "Check the order email").map_err(e2s)?;
+    eng.capture(&mut cap).map_err(e2s)?;
+    eng.set_status(&sid, StepStatus::Pass, pass()).map_err(e2s)?;
+    let fin2 = eng.finish().map_err(e2s)?;
+    if !fin2.finished || fin2.reopened_at.len() != 1 || fin2.steps[new_step].images.len() != 1 {
+        return Err("reopened run did not finish with the new capture".into());
+    }
+    let third = done(eng.export(false).map_err(e2s)?)?;
+    let (xml3, media3) = read_docx(&Path::new(&third.folder).join(&third.docx))?;
+    let reopen_line = format!("Run reopened at {}.", fin2.reopened_at[0]);
+    if third.version != 3 || !xml3.contains(&reopen_line) || !xml3.contains("Check the order email") {
+        return Err(format!("v3 DOCX lacks {reopen_line:?} or the new step"));
+    }
+    ok(
+        "reopen",
+        format!(
+            "{reopen_line} New step 6 captured and passed; {} written with {media3} images",
+            third.docx
+        ),
+    );
+
     let retest = eng.retest().map_err(e2s)?;
     if retest.retest_of != Some(first.run.run_id) || retest.steps.iter().any(|s| s.status != "notRun") {
         return Err("the retest run is not linked or not reset".into());
@@ -391,10 +424,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = synthetic(dir.path()).unwrap();
         assert_eq!(s.overall, "blocked");
-        assert_eq!(s.checks.len(), 7);
+        assert_eq!(s.checks.len(), 8);
         assert!(s.files.iter().any(|f| f.ends_with("_v2.pdf")));
         assert!(s.files.contains(&"manifest.json".to_string()));
-        assert_eq!(s.captures, 6);
+        assert_eq!(s.captures, 7);
         assert_eq!(s.first.docx_images, 5);
         assert_eq!(s.reexport.docx_images, 4, "the removed image is left out of v2");
     }

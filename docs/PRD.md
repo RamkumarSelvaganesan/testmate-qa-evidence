@@ -455,7 +455,7 @@ Every setting has a default, so a tester can capture on first launch without ope
 | Jira | Use Jira: off · Jira type: Cloud (Data Center in v1.1) · Site URL · Email · API token (kept in the OS keychain) · Token expiry date (for the 14-day warning) · Project for bugs (`jira.bugProject`) · Bug link type: Relates · Attach: report · Test connection · Remove Jira credentials |
 | API evidence (S7) | Paired browsers and Connect browser · Keep in memory: last 500 calls or 50 MB · Correlation headers |
 | Privacy and masking | Masked names (`network.mask`, list in the default file) · Warn when output is in a cloud folder: on · Opt-in usage counts: off |
-| Output and reports | Save reports to · Folder for each run: `{date}/{case}` · `{case}/{date}` · one folder for all · File name pattern with live preview · Formats: Word on, “PDF/A-2b (archive)” on, Keep original images (always on, locked) · Report image format: PNG · JPEG (report images only) · Report image width: 1,600 px · API and console appendix: on · Report language: English · Report template: default |
+| Output and reports | Save reports to · Folder for each run: `{date}/{case}` · `{case}/{date}` · one folder for all · File name pattern with live preview · Formats: Word on, “PDF/A-2b (archive)” on, Keep original images (always on, locked) · Report image format: PNG · JPEG (report images only) · Report image width: screen size (full resolution) · API and console appendix: on · Report language: English · Report template: default |
 | About and updates | Version and licences · Check for updates: off (opt-in) · User guide · Export diagnostics · Privacy policy |
 
 Each value shows its source file, and “Overridden by \<path>” when a higher level sets it. The capture bar’s Capture menu changes the area for one capture only.
@@ -535,7 +535,7 @@ capture:
   nextAfterResult: true
 report:
   template: default
-  embedImageWidth: 1600
+  embedImageWidth: native   # screen pixels, never resampled
   language: en
   pdf: pdfa-2b
   apiAppendix: true
@@ -606,7 +606,7 @@ The report follows one standard layout for every team. Parts that belong to a Sh
 - **Summary table:** one row per step (number, action, status, evidence such as “3 images · 2 API · console”), each linked to its section; it doubles as the table of contents.
 - **Step section:** heading with step number and status badge; the absolute UTC time with offset; Action, Expected and Actual for every step (Pass pre-fills “As expected”); “Step data” key-values such as an order ID; the server `Date` header beside local time when S7 recorded one; every attempt with its status, actual result and times. Each image is full width with the caption “Fig 3.2 · captured 14:41:08 +05:30”, marked “Imported” with source and file time when added from a file or the clipboard, and “not full page” when full-page capture was not available. Attached files are listed with their checksum (S4); an API evidence table (method, URL, status, duration, correlation ID, file, masked-field count) and a console excerpt follow (S7). A step starts on a new page rather than split an image.
 - **End pages:** bugs logged or linked during the run (S2); the API and console appendix with the first 2,000 characters of each body, marked masked or cut (S7; an export option, on by default); the audit appendix with checksums (S3), images removed or changed after capture, and any result override with its reason; optional sign-off block.
-- **Images in the report:** downscaled to 1,600 px wide, as PNG or as JPEG quality 85 (the report image format setting), with the stamp when it is on. Originals stay in `images/` unchanged.
+- **Images in the report:** embedded at the screen's own pixel size (Retina 2x included) so text is as sharp as on screen; the page only scales them to fit. PNG, or JPEG quality 85 (the report image format setting), with the stamp when it is on. Originals stay in `images/` unchanged.
 - **PDF:** PDF/A-2b with PDF/UA tags and image alt text in v1.0; tagged PDF/A-2a is tier 2.
 - **Type:** Noto font family (covers CJK, Arabic, emoji), 11 pt body. Fonts are subset per report and embedded; CJK, Arabic and emoji fonts are fetched on demand from the project’s signed font pack. The report is always light, whatever the app theme.
 
@@ -795,7 +795,7 @@ The prototype is the baseline; 16 areas need to be raised to what testers expect
 | Evidence metadata | Creator name and date at the end | Tester, time with offset, environment, build, test data, device | Report cover fields, per-step UTC times, pre-filled environment |
 | Capture modes | Full primary screen only | Full, region, window, every monitor, delayed | M5 full screen, region and all screens; S1 window and delay |
 | Capture tool in image | Dialog can appear in the shot | Tool never in the evidence | Own windows excluded at capture level |
-| Image quality | Shrunk to 400 × 250 pt | Readable text; original kept | 1,600 px in the report; original PNG kept unchanged |
+| Image quality | Shrunk to 400 × 250 pt | Readable text; original kept | Full screen resolution in the report; original PNG kept unchanged |
 | Logs and API calls | None | Network and console evidence on failure | S7 companion extension, last 5 calls + search, no reload |
 | Masking | None | Hide personal data, mask secrets | M10 privacy check with Leave out; S7 masking of secrets and personal data; blur is a Could |
 | Data safety | Document written only at the end | No loss on crash | M7 flushed event log and Resume |

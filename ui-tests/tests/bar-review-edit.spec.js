@@ -2,7 +2,7 @@
 const { test, expect } = require('@playwright/test');
 const { boot, calls, expectOnly, startRun, startQuick, finish, failStep } = require('./helpers');
 
-const card = (page, n) => page.locator('#review-steps > li').nth(n - 1);
+const card = (page, n) => page.locator('#review-steps > li:not(.add-slot)').nth(n - 1);
 const banner = (page) => page.locator('#review-banner');
 const menuItem = (scope, name) =>
   scope.locator('[role=menuitem],[role=menuitemradio],[role=option]').filter({ hasText: name });
@@ -115,18 +115,20 @@ test.describe('A. capture bar', () => {
     await expect(page.locator('#review-back')).toBeHidden();
   });
 
-  test('Review so far keeps the run active and shows Back to run', async ({ page }) => {
+  test('Review so far keeps the run active and offers a way back to the bar', async ({ page }) => {
     await boot(page);
     await startRun(page);
     await page.click('#btn-capture');
     await page.click('#btn-more');
     await page.click('#m-review');
     await expectOnly(page, 'review');
-    await expect(page.locator('#review-back')).toBeVisible();
-    await expect(page.locator('#review-back')).toHaveText(/Back to run/);
+    // Spec E replaced "Back to run" with "Continue testing", which does the same while the run is active.
+    const back = page.locator('#review-back:visible, #review-continue:visible');
+    await expect(back).toHaveCount(1);
+    await expect(back).toHaveText(/Back to run|Continue testing/);
     expect(await calls(page, 'run_stop')).toEqual([]);
     expect(await calls(page, 'run_finish')).toEqual([]);
-    await page.click('#review-back');
+    await back.click();
     await expectOnly(page, 'bar');
     await expect(page.locator('#bar')).toContainText(/Step 1\s*\/\s*5/);
   });

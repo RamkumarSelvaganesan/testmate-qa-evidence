@@ -33,6 +33,8 @@ pub struct Report {
     pub steps: Vec<ReportStep>,
     /// Images removed after capture (audit, EC-7.01).
     pub removed_images: Vec<RemovedImage>,
+    /// "Run reopened at 14:32 +05:30." once per reopen, for the run summary.
+    pub reopened: Vec<String>,
     pub generated: String,
     pub version: u32,
 }
@@ -233,6 +235,11 @@ impl Report {
             counts: StepStatus::ALL.iter().map(|s| (*s, run.count(*s))).collect(),
             steps,
             removed_images,
+            reopened: run
+                .reopened_at
+                .iter()
+                .map(|t| format!("Run reopened at {}.", timefmt::hm_with_offset(t)))
+                .collect(),
             generated: timefmt::full(&generated),
             version,
         }
