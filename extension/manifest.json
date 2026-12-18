@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "Testmate QA Evidence",
+  "short_name": "Testmate",
+  "description": "Records the API calls and console errors of the tab under test while a Testmate QA Evidence run is active.",
+  "version": "0.1.0",
+  "minimum_chrome_version": "125",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA071jk1ZMxEglo0V/UfqZeCfPMNJ/OkzI5s/w8GYw4bZgsmC4qe4UVNIlFSUuX6XsWxMxqM/Qpu/pVUiiv+a2B+ndgw5BNUH88/mrbbWPfhXIVokW0Upn4wGTVHIfbo5h7lOkIy2jZEBqe6/PFBr+gIjYn2EfDSU/Lk5DisbH/NrsXj9ex0DPHJ4OsKwrzdNoXF76fYOOIsC6LBMWWzME6xmipInlEa9oNGH6IymEfSU1w69Fgm7k4oLM7F/mPROQFi5/E0bQ4sq+njlJ0qOSQX99OtmpjZ+PGPEV0M8SKuf8Sv05p7orL2sDV0xq9PdQdbgvSOA7mAoqxKlePEQuUwIDAQAB",
+  "permissions": ["debugger", "tabs", "nativeMessaging"],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Testmate QA Evidence",
+    "default_popup": "popup.html",
+    "default_icon": { "16": "icons/16.png", "32": "icons/32.png" }
+  },
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" }
+}

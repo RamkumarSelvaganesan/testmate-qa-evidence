@@ -1,10 +1,12 @@
 // Testmate QA Evidence desktop UI. Contract: docs/dev/ipc-contract.md.
 // Vanilla ES modules; every backend string is set with textContent.
 
-import { invoke, $, el, button, STATUS, OVERALL, CATEGORY, chip, plural } from './dom.js';
+import { invoke, $, el, button, STATUS, OVERALL, CATEGORY, chip, plural, trashIcon } from './dom.js';
 import { runPrecheck } from './precheck.js';
+import { initSettings, openSettings, loadTheme, openHowTo } from './settings.js';
+import { initApiCalls, resetApiTab } from './apicalls.js';
 
-const SCREENS = ['precheck', 'home', 'setup', 'bar', 'panel', 'review', 'done'];
+const SCREENS = ['precheck', 'home', 'setup', 'bar', 'panel', 'review', 'done', 'settings'];
 
 let app = null;        // AppState
 let imported = null;   // ImportView | null (null = Quick run)
@@ -17,6 +19,7 @@ let current = null;
 // ---------- screens and errors ----------
 
 function show(id) {
+  if (id !== current) hideToast();
   for (const s of SCREENS) $(s).hidden = s !== id;
   current = id;
   document.body.dataset.screen = id;
@@ -88,12 +91,41 @@ window.addEventListener('unhandledrejection', (ev) => {
 });
 
 let toastTimer = 0;
-function toast(text, ms = 2000) {
+// A toast never outlives its step (spec G1): it hides after 2.5 s, on a new
+// toast, on a step change and on a screen change. `action` adds one button.
+// One toast component (spec G1, G3, H3): text, an optional thumbnail and up
+// to two buttons. `actions` is one { label, fn, aria } or a list of them.
+function toast(text, ms = 2500, actions = null, thumbId = null) {
   const t = $('toast');
-  t.textContent = text;
+  const list = actions ? (Array.isArray(actions) ? actions : [actions]) : [];
+  t.replaceChildren();
+  if (thumbId) {
+    const img = el('img', 'toast-thumb');
+    img.alt = '';
+    img.width = 40;
+    img.height = 26;
+    if (thumbCache.has(thumbId)) img.src = thumbCache.get(thumbId);
+    else invoke('evidence_thumb', { evidenceId: thumbId }).then((src) => {
+      if (typeof src === 'string' && src.startsWith('data:image/')) { thumbCache.set(thumbId, src); img.src = src; }
+    }).catch(() => img.remove());
+    t.append(img);
+  }
+  t.append(el('span', 'toast-text', text));
+  for (const a of list) {
+    t.append(button(a.label, 'toast-btn', async () => { hideToast(); await a.fn(); }, a.aria));
+  }
+  t.classList.toggle('has-action', list.length > 0 || !!thumbId);
+  t.classList.toggle('warn', list.some((a) => a.warn));
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; t.textContent = ''; }, ms);
+  toastTimer = setTimeout(hideToast, ms);
+}
+
+function hideToast() {
+  clearTimeout(toastTimer);
+  const t = $('toast');
+  t.hidden = true;
+  t.replaceChildren();
 }
 
 // Notices (restored run, hotkey in use) are shown once per run, for longer.
@@ -109,6 +141,7 @@ const mode = (m) => invoke('window_mode', { mode: m });
 // ---------- startup ----------
 
 async function start() {
+  await loadTheme();
   try {
     app = await invoke('app_state');
   } catch (e) {
@@ -179,9 +212,76 @@ function renderHome() {
     } else {
       li.append(button('Review', 'btn small', act(() => resume(r.runId, true)), `Review ${name}`));
     }
+    const del = el('button', 'icon del-run');
+    del.type = 'button';
+    del.append(trashIcon());
+    del.setAttribute('aria-label', `Delete run ${name}`);
+    const isOpen = !!run && run.runId === r.runId;
+    del.disabled = isOpen;
+    del.title = isOpen ? 'Finish or close this run first' : 'Delete run';
+    del.addEventListener('click', () => openDeleteRun(r, del));
+    li.append(del);
     return li;
   }));
 }
+
+// ----- delete a run (spec F3): in-app confirm, never a native dialog -----
+
+let delRun = null; // { r, btn }
+
+function openDeleteRun(r, btn) {
+  delRun = { r, btn };
+  const name = r.title || r.caseId || 'Quick run';
+  const counts = [];
+  const steps = r.steps ?? r.stepCount;
+  const imgs = r.images ?? r.imageCount ?? r.screenshots;
+  const reps = r.reports ?? r.reportCount;
+  if (steps != null) counts.push(plural(steps, 'step'));
+  if (imgs != null) counts.push(plural(imgs, 'screenshot'));
+  if (reps != null) counts.push(plural(reps, 'report'));
+  const head = [name, r.startedAt, counts.join(', ')].filter(Boolean).join(' · ');
+  $('del-run-body').textContent = `${head}. It moves to the Trash (Recycle Bin on Windows), where you can restore it.`;
+  $('del-run-error').textContent = '';
+  $('del-run-ok').disabled = false;
+  $('del-run-modal').hidden = false;
+  $('del-run-cancel').focus();
+}
+
+function closeDeleteRun() {
+  const btn = delRun?.btn;
+  delRun = null;
+  $('del-run-modal').hidden = true;
+  if (btn && btn.isConnected) btn.focus();
+  else $('home-title').focus();
+}
+
+$('del-run-cancel').addEventListener('click', closeDeleteRun);
+$('del-run-modal').addEventListener('pointerdown', (ev) => { if (ev.target === $('del-run-modal')) closeDeleteRun(); });
+$('del-run-modal').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') { ev.preventDefault(); closeDeleteRun(); return; }
+  if (ev.key === 'Tab') { // keep focus inside the card
+    const a = $('del-run-cancel'); const b = $('del-run-ok');
+    if (ev.shiftKey && document.activeElement === a) { ev.preventDefault(); b.focus(); }
+    else if (!ev.shiftKey && document.activeElement === b) { ev.preventDefault(); a.focus(); }
+  }
+});
+$('del-run-ok').addEventListener('click', async () => {
+  if (!delRun) return;
+  const { r } = delRun;
+  $('del-run-ok').disabled = true;
+  try {
+    const list = await invoke('run_delete', { runId: r.runId });
+    if (app) app.recentRuns = Array.isArray(list) ? list : (app.recentRuns ?? []).filter((x) => x.runId !== r.runId);
+    delRun = null;
+    $('del-run-modal').hidden = true;
+    renderHome();
+    $('home-title').focus();
+    toast('Run moved to Trash', 3000);
+  } catch (e) {
+    $('del-run-error').textContent = String(e);
+    $('del-run-ok').disabled = false;
+  }
+});
 
 async function resume(runId, toReview) {
   run = await invoke('run_resume', { runId });
@@ -202,6 +302,27 @@ $('quick-run').addEventListener('click', () => {
 });
 
 $('run-precheck').addEventListener('click', openPrecheck);
+$('open-settings').addEventListener('click', () => openSettings());
+
+initApiCalls({
+  currentStep: () => currentStep(),
+  setRun: (v) => { run = v; },
+  toast: (t) => toast(t),
+  showError: (e) => showError(e),
+  openHowTo: () => openHowTo(),
+});
+
+// Settings returns to the bar when a run is active, else to Home.
+initSettings({
+  show,
+  showError,
+  toast,
+  openPrecheck,
+  back: async () => {
+    if (run && run.state === 'active') await backToRun().catch(showError);
+    else { renderHome(); show('home'); }
+  },
+});
 
 $('samples').addEventListener('click', act(async () => {
   const r = await invoke('samples_open');
@@ -298,9 +419,13 @@ function setBarRow(which) {
 
 const barRow = () => ['main', 'menu', 'stop', 'add'].find((r) => !$(`bar-${r}`).hidden) ?? 'main';
 
+let barStepId = null;
 function renderBar() {
   if (!run) return;
   const s = currentStep();
+  const sid = s ? s.id : `new-${run.cursor}`;
+  if (barStepId !== null && sid !== barStepId) hideToast();
+  barStepId = sid;
   const total = run.steps.length;
   const n = run.cursor + 1;
   $('bar-title').textContent = run.quick ? `Step ${n}` : `Step ${n}/${total}`;
@@ -380,11 +505,20 @@ $('btn-add-step').addEventListener('click', act(async () => {
   $('step-text-input').focus();
 }));
 
-$('btn-capture').addEventListener('click', act(async () => {
+$('btn-capture').addEventListener('click', act(() => barCapture()));
+
+// "Capture region once" (spec H2): the backend shows the region overlay
+// (region.html) for this capture only; the default stays in Settings.
+$('m-region').addEventListener('click', act(async () => {
+  setBarRow('main');
+  await barCapture({ mode: 'region' });
+}));
+
+async function barCapture(args) {
   $('bar-perm').hidden = true;
   let r;
   try {
-    r = await invoke('run_capture');
+    r = await invoke('run_capture', args);
   } catch (e) {
     // Screen Recording turned off or stale: offer the pre-check right here.
     if (/screen recording/i.test(String(e))) {
@@ -395,12 +529,47 @@ $('btn-capture').addEventListener('click', act(async () => {
     }
     throw e;
   }
+  if (!r) return; // region cancelled with Esc
   run = r.run;
   renderBar();
-  if (r.toast) toast(r.toast);
+  captureToast(r);
   if (r.warning) showError(r.warning);
   showNotice();
-}));
+}
+
+// The capture toast (spec G3, H3): "Saved Fig 2.1" with a thumbnail and Undo
+// for 5 s; a duplicate or an almost-black image gets a warning instead.
+function findImage(id) {
+  for (const st of run?.steps ?? []) {
+    const im = st.images.find((x) => x.evidenceId === id);
+    if (im) return im;
+  }
+  return null;
+}
+
+async function removeImage(img, verb = 'Removed') {
+  try {
+    run = await invoke('evidence_remove', { evidenceId: img.evidenceId });
+    if (current === 'bar') renderBar();
+    if (current === 'panel') renderPanelNudge();
+    toast(`${verb} ${img.fig}`);
+  } catch (e) { showError(e); }
+}
+
+function captureToast(r) {
+  const step = currentStep();
+  const img = (r.evidenceId && findImage(r.evidenceId)) || step?.images[step.images.length - 1] || null;
+  if (!img) { if (r.toast) toast(r.toast); return; }
+  const remove = { label: 'Remove', warn: true, aria: `Remove ${img.fig}`, fn: () => removeImage(img) };
+  if (r.mostlyBlack) {
+    toast('This screenshot is almost all black. Protected video (Netflix, Prime Video) and some apps block screenshots.', 10000,
+      [remove, { label: 'Keep', aria: `Keep ${img.fig}`, fn: () => {} }], img.evidenceId);
+  } else if (r.duplicateOf) {
+    toast('Same as the previous screenshot', 6000, { ...remove, aria: `Remove ${img.fig}, the duplicate screenshot` }, img.evidenceId);
+  } else {
+    toast(r.toast || `Saved ${img.fig}`, 5000, { label: 'Undo', aria: `Undo: remove ${img.fig}`, fn: () => removeImage(img, 'Undone:') }, img.evidenceId);
+  }
+}
 
 $('btn-pass').addEventListener('click', act(async () => {
   const s = currentStep();
@@ -566,8 +735,25 @@ async function openPanel(kind) {
   if (kind === 'blocked' && s.blockedCategory) $('panel-cat').value = s.blockedCategory;
   $('panel-cat').value = '';
   $('panel-save').textContent = kind === 'fail' ? 'Save as Fail' : kind === 'blocked' ? 'Save as Blocked' : 'Save as Skipped';
+  renderPanelNudge();
   show('panel');
+  resetApiTab(kind).catch(showError);
 }
+
+// Fail and Blocked with no image yet: a nudge, not a block (spec G2).
+function renderPanelNudge() {
+  const s = currentStep();
+  $('panel-noimg').hidden = !(s && panelKind !== 'skipped' && s.images.length === 0);
+}
+
+$('panel-capture').addEventListener('click', act(async () => {
+  // The backend hides the window while it captures; the panel stays open.
+  const r = await invoke('run_capture');
+  run = r.run;
+  renderPanelNudge();
+  captureToast(r);
+  if (r.warning) showError(r.warning);
+}));
 
 function panelArgs() {
   const s = currentStep();
@@ -607,6 +793,7 @@ const thumbCache = new Map(); // evidenceId → data URL, so a re-render does no
 
 function showReview() {
   editing = null;
+  deleting = null;
   addingAfter = null;
   renderReview();
   show('review');
@@ -640,6 +827,7 @@ function renderReview(focusSel) {
   $('review-reopened').hidden = !reopened.length;
   $('review-reopened').textContent = reopened.map((t) => `Reopened at ${t}.`).join(' ');
   $('export-confirm').hidden = true;
+  $('export-evidence').hidden = true;
 
   if (thumbObserver) thumbObserver.disconnect();
   thumbObserver = 'IntersectionObserver' in window
@@ -655,6 +843,10 @@ function renderReview(focusSel) {
   }
   list.replaceChildren(...run.steps.flatMap((st) => [stepCard(st), addSlot(st)]));
   if (focusSel) list.querySelector(focusSel)?.focus();
+}
+
+function shortUrl(url) {
+  try { const u = new URL(url); return u.pathname + (u.search ? '?…' : ''); } catch { return url; }
 }
 
 const cardSel = (s, cls) => `[data-step="${CSS.escape(s.id)}"] ${cls}`;
@@ -673,10 +865,19 @@ function stepCard(s) {
     const pen = button('✎', 'icon edit-text', () => { editing = { stepId: s.id, kind: 'name' }; renderReview(cardSel(s, '.name-input')); },
       `Edit step ${s.number} name`);
     pen.title = 'Edit name';
-    head.append(h, pen);
+    const del = el('button', 'icon del-step');
+    del.type = 'button';
+    del.append(trashIcon());
+    del.setAttribute('aria-label', `Delete step ${s.number}`);
+    const only = run.steps.length <= 1;
+    del.disabled = only;
+    del.title = only ? 'A run needs at least one step' : 'Delete step';
+    del.addEventListener('click', () => { deleting = s.id; editing = null; renderReview(cardSel(s, '.del-confirm .btn:not(.danger-fill)')); });
+    head.append(h, pen, del);
   }
   head.append(statusMenu(s));
   li.append(head);
+  if (deleting === s.id) li.append(deleteConfirm(s));
 
   if (s.editedInReview) li.append(el('span', 'tag', 'Edited in review'));
 
@@ -690,6 +891,18 @@ function stepCard(s) {
     if (s.reason) li.append(el('p', 'line', `Reason: ${s.reason}`));
   }
   if (s.attempts > 1) li.append(el('p', 'hint', `Attempts: ${s.attempts}`));
+  const api = s.apiCalls ?? [];
+  if (api.length || s.consoleFile) {
+    const ul = el('ul', 'fchips');
+    ul.setAttribute('aria-label', `Attached to step ${s.number}`);
+    for (const c of api) {
+      const f = el('li', `fchip${c.status === 0 || c.status >= 400 ? ' bad' : ''}`, `⇅ ${c.method} ${shortUrl(c.url)} · ${c.status || 'network error'}`);
+      f.title = [c.url, c.file].filter(Boolean).join('\n');
+      ul.append(f);
+    }
+    if (s.consoleFile) ul.append(el('li', 'fchip', '›_ Console errors'));
+    li.append(ul);
+  }
   if (s.nameEdited) li.append(el('p', 'hint', 'Name edited in review.'));
   for (const c of s.changes ?? []) {
     li.append(el('p', 'hint', `Changed in review: ${STATUS[c.from]?.label ?? c.from} → ${STATUS[c.to]?.label ?? c.to}, ${c.at}.`));
@@ -717,6 +930,43 @@ function stepCard(s) {
   }
   li.append(thumbs);
   return li;
+}
+
+// ----- delete a step (spec F2): inline confirm, focus on Cancel -----
+
+let deleting = null; // stepId with the confirm open
+
+function deleteConfirm(s) {
+  const box = el('div', 'del-confirm');
+  box.setAttribute('role', 'group');
+  const n = s.images.length;
+  const q = el('p', 'q', `Delete step ${s.number}${n ? ` and its ${plural(n, 'screenshot')}` : ''} from this run?`);
+  q.id = `delq-${s.id}`;
+  box.setAttribute('aria-labelledby', q.id);
+  const err = el('p', 'card-error');
+  err.setAttribute('role', 'alert');
+  const yes = el('button', 'btn small danger-fill', 'Delete');
+  yes.type = 'button';
+  const no = button('Cancel', 'btn small', () => { deleting = null; renderReview(cardSel(s, '.del-step')); });
+  yes.addEventListener('click', async () => {
+    yes.disabled = true;
+    try {
+      const idx = run.steps.findIndex((x) => x.id === s.id);
+      run = await invoke('step_delete', { stepId: s.id });
+      deleting = null;
+      const next = run.steps[Math.min(idx, run.steps.length - 1)];
+      renderReview(next ? cardSel(next, '.del-step') : null);
+      toast(`Step ${s.number} deleted`);
+    } catch (e) {
+      err.textContent = String(e);
+      yes.disabled = false;
+    }
+  });
+  box.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); no.click(); } });
+  const row = el('div', 'actions');
+  row.append(yes, no);
+  box.append(q, row, err);
+  return box;
 }
 
 // ----- name edit -----
@@ -1041,7 +1291,21 @@ async function doExport(confirmNotRun) {
   }
 }
 
-$('export').addEventListener('click', act(() => doExport(false)));
+// Results without a screenshot get a warning before anything is written (spec G2).
+$('export').addEventListener('click', act(async () => {
+  const missing = run?.stepsWithoutEvidence ?? [];
+  if (missing.length) {
+    $('export-confirm').hidden = true;
+    const list = missing.map((m) => `Step ${m.number} (${STATUS[m.status]?.label ?? m.status})`).join(', ');
+    $('evidence-text').textContent = `${missing.length === 1 ? '1 step has' : `${missing.length} steps have`} a result but no screenshot: ${list}.`;
+    $('export-evidence').hidden = false;
+    $('evidence-back').focus();
+    return;
+  }
+  await doExport(false);
+}));
+$('evidence-ok').addEventListener('click', act(() => { $('export-evidence').hidden = true; return doExport(false); }));
+$('evidence-back').addEventListener('click', () => { $('export-evidence').hidden = true; $('export').focus(); });
 $('confirm-ok').addEventListener('click', act(() => { $('export-confirm').hidden = true; return doExport(true); }));
 $('confirm-cancel').addEventListener('click', () => { $('export-confirm').hidden = true; $('export').focus(); });
 

@@ -76,13 +76,11 @@ impl<'a> Context<'a> {
             CheckId::DiskSpace => self.disk_space(),
             CheckId::HotkeysFree => self.hotkeys_free(),
             CheckId::SupportedBrowser => supported_browser(),
-            // API evidence (S7) is not built yet, so its browser connection is not
-            // checked; no Jira site is set until the tester adds one; update
-            // checks are off by default.
-            CheckId::NativeHostRegistered
-            | CheckId::CompanionExtension
-            | CheckId::JiraReachable
-            | CheckId::AppUpToDate => Status::Skipped,
+            CheckId::NativeHostRegistered => self.native_host(),
+            CheckId::CompanionExtension => self.companion_extension(),
+            // No Jira site is set until the tester adds one; update checks are
+            // off by default.
+            CheckId::JiraReachable | CheckId::AppUpToDate => Status::Skipped,
         }
     }
 
@@ -175,7 +173,55 @@ impl<'a> Context<'a> {
                 other => Err(format!("The hotkeys could not be checked: {other:?}")),
             },
             "resetScreenPermission" => self.reset_screen_permission(),
+            "registerNativeHost" => {
+                let (home, data, exe) = self.host_paths().ok_or("no home folder found")?;
+                crate::ext::register_host(&home, &data, &exe)
+            }
+            "installExtension" => {
+                let target = crate::commands::extension_dir(self.app).map_err(|e| e.to_string())?;
+                let r = crate::ext::install(&crate::commands::bundled_extension(self.app), &target, false)?;
+                let _ = self.app.opener().open_path(r.path.clone(), None::<&str>);
+                Ok(format!(
+                    "The extension {} is in {}. In Chrome or Edge open the extensions page, turn on Developer mode, click Load unpacked and choose that folder.",
+                    r.version, r.path
+                ))
+            }
             other => Err(format!("Unknown fix {other}.")),
+        }
+    }
+
+    fn host_paths(&self) -> Option<(PathBuf, PathBuf, PathBuf)> {
+        let home = self.app.path().home_dir().ok()?;
+        let data = testmate_nm_host::app_data_dir().or_else(|| self.app.path().app_local_data_dir().ok())?;
+        Some((home, data, std::env::current_exe().ok()?))
+    }
+
+    /// The app is registered as the browsers' native-messaging host.
+    fn native_host(&self) -> Status {
+        match self.host_paths() {
+            Some((home, data, exe)) if crate::ext::host_registered(&home, &data, &exe) => ok("Registered"),
+            Some(_) => action("Not registered for this copy of the app. Fix registers it for Chrome and Edge."),
+            None => missing("No home folder found."),
+        }
+    }
+
+    /// A browser with the extension is connected, else whether it is installed.
+    fn companion_extension(&self) -> Status {
+        if let Some(hub) = self.app.try_state::<std::sync::Arc<crate::nm::Hub>>() {
+            let on = hub.connected_browsers();
+            if !on.is_empty() {
+                return ok(format!("Connected: {}", on.join(", ")));
+            }
+        }
+        let Ok(dir) = crate::commands::extension_dir(self.app) else {
+            return missing("No home folder found.");
+        };
+        match crate::ext::version_of(&dir) {
+            Some(v) => action(format!(
+                "Version {v} is in {}, but no browser is connected. Load it with Developer mode → Load unpacked, then keep the browser open.",
+                dir.display()
+            )),
+            None => missing("Not installed. Fix copies it to your home folder and shows how to load it."),
         }
     }
 
@@ -388,6 +434,23 @@ pub fn cursor_point(app: &AppHandle) -> Option<(i32, i32)> {
         .map(|p| (p.x.floor() as i32, p.y.floor() as i32))
 }
 
+/// Centre of `w` in the capture library's coordinates (global points on
+/// macOS, physical pixels elsewhere): which screen the bar is on.
+pub fn window_centre(w: &tauri::WebviewWindow) -> Option<(i32, i32)> {
+    let pos = w.outer_position().ok()?;
+    let size = w.outer_size().ok()?;
+    let (cx, cy) = (
+        f64::from(pos.x) + f64::from(size.width) / 2.0,
+        f64::from(pos.y) + f64::from(size.height) / 2.0,
+    );
+    let k = if cfg!(target_os = "macos") {
+        w.scale_factor().ok().filter(|s| *s > 0.0)?
+    } else {
+        1.0
+    };
+    Some(((cx / k).round() as i32, (cy / k).round() as i32))
+}
+
 /// True when the app may capture the screen (always true off macOS).
 #[cfg(target_os = "macos")]
 pub fn screen_recording_granted() -> bool {
@@ -421,6 +484,193 @@ fn screen_recording() -> Status {
 
 #[cfg(not(target_os = "macos"))]
 fn request_screen_recording() {}
+
+// ---------- Time format and zone (F1) ----------
+
+use testmate_core::timefmt::is_zone_abbreviation;
+
+/// The computer's time style now: 12/24-hour, short zone name, offset.
+pub fn system_time_style() -> testmate_core::timefmt::TimeStyle {
+    let offset_min = i16::try_from(chrono::Local::now().offset().local_minus_utc() / 60).unwrap_or(0);
+    testmate_core::timefmt::TimeStyle {
+        hour12: clockfmt::hour12(),
+        zone_label: clockfmt::zone_label().filter(|l| is_zone_abbreviation(l)),
+        offset_min,
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod clockfmt {
+    use std::ffi::{c_char, c_void, CStr, CString};
+
+    type Ref = *const c_void;
+    const UTF8: u32 = 0x0800_0100;
+    const SHORT_STANDARD: isize = 1;
+    const SHORT_DAYLIGHT: isize = 3;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        static kCFPreferencesAnyApplication: Ref;
+        static kCFBooleanTrue: Ref;
+        fn CFPreferencesCopyAppValue(key: Ref, app: Ref) -> Ref;
+        fn CFLocaleCopyCurrent() -> Ref;
+        fn CFLocaleCreate(alloc: Ref, id: Ref) -> Ref;
+        fn CFDateFormatterCreateDateFormatFromTemplate(alloc: Ref, tmpl: Ref, options: usize, locale: Ref) -> Ref;
+        fn CFStringCreateWithCString(alloc: Ref, s: *const c_char, encoding: u32) -> Ref;
+        fn CFStringGetCString(s: Ref, buf: *mut c_char, size: isize, encoding: u32) -> bool;
+        fn CFTimeZoneResetSystem();
+        fn CFTimeZoneCopySystem() -> Ref;
+        fn CFAbsoluteTimeGetCurrent() -> f64;
+        fn CFTimeZoneIsDaylightSavingTime(tz: Ref, at: f64) -> bool;
+        fn CFTimeZoneCopyLocalizedName(tz: Ref, style: isize, locale: Ref) -> Ref;
+        fn CFTimeZoneCopyAbbreviation(tz: Ref, at: f64) -> Ref;
+        fn CFRelease(cf: Ref);
+    }
+
+    /// An owned CF object, released once.
+    struct Owned(Ref);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: every `Owned` holds a +1 reference from a Create/Copy call.
+                unsafe { CFRelease(self.0) }
+            }
+        }
+    }
+
+    fn cf_string(s: &str) -> Option<Owned> {
+        let c = CString::new(s).ok()?;
+        // SAFETY: a valid NUL-terminated UTF-8 string; the result is owned (Create rule).
+        let r = unsafe { CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), UTF8) };
+        (!r.is_null()).then_some(Owned(r))
+    }
+
+    fn to_string(s: &Owned) -> Option<String> {
+        let mut buf = [0 as c_char; 128];
+        // SAFETY: `s` is a CFString; the buffer length is passed and NUL-terminated on success.
+        let ok = unsafe { CFStringGetCString(s.0, buf.as_mut_ptr(), buf.len() as isize, UTF8) };
+        // SAFETY: on success the buffer holds a NUL-terminated string.
+        ok.then(|| unsafe { CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().into_owned())
+    }
+
+    fn global_pref_true(key: &str) -> bool {
+        let Some(k) = cf_string(key) else { return false };
+        // SAFETY: reads the global preferences domain; the result (if any) is owned (Copy rule).
+        let v = Owned(unsafe { CFPreferencesCopyAppValue(k.0, kCFPreferencesAnyApplication) });
+        // SAFETY: kCFBooleanTrue is a constant singleton; pointer comparison is how CFBoolean is compared.
+        !v.0.is_null() && v.0 == unsafe { kCFBooleanTrue }
+    }
+
+    /// The System Settings "24-hour time" switch (stored as
+    /// AppleICUForce24HourTime / AppleICUForce12HourTime), else the locale's
+    /// hour pattern from the "j" template ("h a" = 12-hour, "HH" = 24-hour).
+    pub fn hour12() -> bool {
+        if global_pref_true("AppleICUForce24HourTime") {
+            return false;
+        }
+        if global_pref_true("AppleICUForce12HourTime") {
+            return true;
+        }
+        let Some(tmpl) = cf_string("j") else { return false };
+        // SAFETY: Copy/Create functions; both results are owned and released by `Owned`.
+        let locale = Owned(unsafe { CFLocaleCopyCurrent() });
+        let fmt = Owned(unsafe { CFDateFormatterCreateDateFormatFromTemplate(std::ptr::null(), tmpl.0, 0, locale.0) });
+        if fmt.0.is_null() {
+            return false;
+        }
+        to_string(&fmt).is_some_and(|p| p.contains('h') || p.contains('K'))
+    }
+
+    /// English locales whose CLDR data has short names for their own zones
+    /// (IST, BST, CET, AEST, SGT…). Tried after the current locale, because
+    /// e.g. en_US only names US zones and shows India as GMT+5:30.
+    const NAME_LOCALES: [&str; 8] = ["en_IN", "en_GB", "en_IE", "en_AU", "en_NZ", "en_SG", "en_CA", "en_ZA"];
+
+    /// The zone's short name: current locale, then the locales above, then
+    /// the zone's abbreviation (e.g. IST).
+    pub fn zone_label() -> Option<String> {
+        // SAFETY: CoreFoundation calls; Copy results are owned and released by `Owned`.
+        unsafe {
+            CFTimeZoneResetSystem();
+            let tz = Owned(CFTimeZoneCopySystem());
+            if tz.0.is_null() {
+                return None;
+            }
+            let now = CFAbsoluteTimeGetCurrent();
+            let style = if CFTimeZoneIsDaylightSavingTime(tz.0, now) {
+                SHORT_DAYLIGHT
+            } else {
+                SHORT_STANDARD
+            };
+            let locale = Owned(CFLocaleCopyCurrent());
+            let short = Owned(CFTimeZoneCopyLocalizedName(tz.0, style, locale.0));
+            let named = if short.0.is_null() { None } else { to_string(&short) };
+            if let Some(n) = named.filter(|n| testmate_core::timefmt::is_zone_abbreviation(n)) {
+                return Some(n);
+            }
+            for id in NAME_LOCALES {
+                let Some(cf_id) = cf_string(id) else { continue };
+                let loc = Owned(CFLocaleCreate(std::ptr::null(), cf_id.0));
+                if loc.0.is_null() {
+                    continue;
+                }
+                let n = Owned(CFTimeZoneCopyLocalizedName(tz.0, style, loc.0));
+                if let Some(n) = (!n.0.is_null()).then(|| to_string(&n)).flatten() {
+                    if testmate_core::timefmt::is_zone_abbreviation(&n) {
+                        return Some(n);
+                    }
+                }
+            }
+            let abbr = Owned(CFTimeZoneCopyAbbreviation(tz.0, now));
+            if abbr.0.is_null() {
+                None
+            } else {
+                to_string(&abbr)
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+mod clockfmt {
+    const LOCALE_STIMEFORMAT: u32 = 0x1003;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLocaleInfoEx(locale: *const u16, lc_type: u32, data: *mut u16, len: i32) -> i32;
+    }
+
+    /// The user's short time format, e.g. `h:mm:ss tt` (12-hour) or `HH:mm:ss`.
+    fn time_format() -> Option<String> {
+        let mut buf = [0u16; 80];
+        // SAFETY: NULL = LOCALE_NAME_USER_DEFAULT; the buffer length is passed in UTF-16 units.
+        let n = unsafe { GetLocaleInfoEx(std::ptr::null(), LOCALE_STIMEFORMAT, buf.as_mut_ptr(), buf.len() as i32) };
+        (n > 1).then(|| String::from_utf16_lossy(&buf[..(n as usize - 1)]))
+    }
+
+    /// 12-hour when the pattern uses `h` (24-hour uses `H`).
+    pub fn hour12() -> bool {
+        time_format().is_some_and(|f| testmate_core::timefmt::windows_pattern_is_12h(&f))
+    }
+
+    /// Windows has no short zone names ("India Standard Time"), so the
+    /// formatter shows `UTC+05:30`.
+    pub fn zone_label() -> Option<String> {
+        None
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+mod clockfmt {
+    pub fn hour12() -> bool {
+        false
+    }
+    pub fn zone_label() -> Option<String> {
+        None
+    }
+}
 
 // ---------- Windows: WebView2 ----------
 
@@ -478,4 +728,18 @@ fn install_latest(name: &str, url: &str, silent_args: &str, signer: &str) -> Res
 #[cfg(not(target_os = "windows"))]
 fn install_latest(name: &str, _url: &str, _silent_args: &str, _signer: &str) -> Result<String, String> {
     Err(format!("{name} is only installed on Windows."))
+}
+
+#[cfg(test)]
+mod time_style_tests {
+    use super::*;
+
+    #[test]
+    fn this_computer_style_is_readable() {
+        let s = system_time_style();
+        println!("system time style: {s:?}");
+        if let Some(l) = &s.zone_label {
+            assert!(is_zone_abbreviation(l));
+        }
+    }
 }

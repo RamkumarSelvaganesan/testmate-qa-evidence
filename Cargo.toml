@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/testmate-core", "crates/testmate-desktop"]
+members = ["crates/testmate-core", "crates/testmate-desktop", "crates/testmate-nm-host"]
 # Linux CI has no WebKitGTK, so plain `cargo test` covers the core only;
 # desktop builds run on macOS and Windows (see .github/workflows/ci.yml).
-default-members = ["crates/testmate-core"]
+default-members = ["crates/testmate-core", "crates/testmate-nm-host"]
 
 [workspace.package]
 version = "0.1.0"
@@ -30,3 +30,11 @@ all = { level = "deny", priority = -1 }
 dbg_macro = "deny"
 todo = "deny"
 unwrap_used = "warn"
+
+# Smaller, faster release builds: whole-program optimisation, one codegen unit,
+# and no symbol tables in the shipped binary. Panics still unwind so a failure in
+# one command cannot take the app down.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

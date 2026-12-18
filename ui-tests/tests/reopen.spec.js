@@ -1,6 +1,6 @@
 // docs/dev/spec-bar-and-review-edit.md D (decisions after QA) and E (Continue testing from Review).
 const { test, expect } = require('@playwright/test');
-const { boot, calls, expectOnly, startRun, startQuick } = require('./helpers');
+const { boot, calls, expectOnly, startRun, startQuick, exportAll } = require('./helpers');
 
 const card = (page, n) => page.locator('#review-steps > li:not(.add-slot)').nth(n - 1);
 const banner = (page) => page.locator('#review-banner');
@@ -36,9 +36,7 @@ async function failedRun(page) {
 }
 
 async function exportToDone(page) {
-  await page.click('#export');
-  if (await page.locator('#export-confirm').isVisible()) await page.click('#confirm-ok');
-  await expectOnly(page, 'done');
+  await exportAll(page);
 }
 
 // ---------- E. Continue testing ----------

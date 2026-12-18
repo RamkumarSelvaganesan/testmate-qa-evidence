@@ -1,0 +1,27 @@
+[package]
+name = "testmate-nm-host"
+description = "Native-messaging host for the Testmate QA Evidence browser extension: relays Chrome's stdio messages to the desktop app."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "testmate-nm-host"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.23"
+hmac = "0.13"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+thiserror.workspace = true
+tokio = { version = "1.53.4", features = ["rt", "net", "io-util", "io-std", "sync", "time", "macros"] }
+
+[lints]
+workspace = true

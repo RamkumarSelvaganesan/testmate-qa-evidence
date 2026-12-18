@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Testmate QA Evidence</title>
+    <link rel="stylesheet" href="popup.css" />
+    <script type="module" src="popup.js"></script>
+  </head>
+  <body>
+    <main>
+      <h1>Testmate QA Evidence</h1>
+
+      <section aria-labelledby="connection-heading">
+        <h2 id="connection-heading" class="visually-hidden">Connection</h2>
+        <p id="connection" class="connection" role="status" data-state="connecting">
+          <span class="dot" aria-hidden="true"></span><span id="connection-text">Connecting to Testmate QA Evidence…</span>
+        </p>
+        <div id="fix" hidden>
+          <p>How to fix:</p>
+          <ol>
+            <li>Open Testmate QA Evidence on this computer.</li>
+            <li>If it is already open, go to Settings → API evidence and click <strong>Install browser extension</strong>.</li>
+            <li>Then click <strong>Try again</strong>.</li>
+          </ol>
+          <p><a href="INSTALL.md" id="install-guide" target="_blank" rel="noopener">Open the install guide</a></p>
+          <button type="button" id="reconnect">Try again</button>
+        </div>
+      </section>
+
+      <section aria-labelledby="recording-heading">
+        <h2 id="recording-heading">Recording</h2>
+        <p id="idle">Not recording. Start a run in Testmate QA Evidence to record this browser's API calls.</p>
+        <div id="recording" hidden>
+          <dl>
+            <dt>Tab under test</dt>
+            <dd><span id="tab-title"></span><span id="tab-url" class="muted"></span><span id="tab-more" class="muted"></span></dd>
+            <dt>Recording since</dt>
+            <dd id="since"></dd>
+            <dt>Calls recorded</dt>
+            <dd id="calls">0</dd>
+            <dt>Console errors and warnings</dt>
+            <dd id="console">0</dd>
+          </dl>
+          <button type="button" id="stop" class="danger">Stop recording</button>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

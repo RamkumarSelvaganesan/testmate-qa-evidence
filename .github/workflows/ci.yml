@@ -60,8 +60,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy -p testmate-desktop --all-targets --locked -- -D warnings
-      - run: cargo test -p testmate-desktop --locked
+      - run: cargo clippy -p testmate-desktop -p testmate-nm-host --all-targets --locked -- -D warnings
+      - run: cargo test -p testmate-desktop -p testmate-nm-host --locked
       - name: Self-test (pre-check + synthetic run with the fake capturer, no window)
         run: cargo run -p testmate-desktop --locked -- --selftest
       - uses: actions/setup-node@v4
@@ -72,6 +72,9 @@ jobs:
           npm ci --prefix ui-tests
           npx --prefix ui-tests playwright install chromium
           npm test --prefix ui-tests
+      - name: Browser extension unit tests
+        working-directory: extension
+        run: node --test
 
   wasm:
     name: build (WebAssembly)

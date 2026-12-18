@@ -1,6 +1,6 @@
 // docs/dev/spec-bar-and-review-edit.md: A (capture bar layout) and B (edit in Review).
 const { test, expect } = require('@playwright/test');
-const { boot, calls, expectOnly, startRun, startQuick, finish, failStep } = require('./helpers');
+const { boot, calls, expectOnly, startRun, startQuick, finish, failStep, exportAll } = require('./helpers');
 
 const card = (page, n) => page.locator('#review-steps > li:not(.add-slot)').nth(n - 1);
 const banner = (page) => page.locator('#review-banner');
@@ -48,7 +48,7 @@ test.describe('A. capture bar', () => {
     await expectOnly(page, 'review');
   });
 
-  test('⋯ menu order is Retry, Add step after this, Review so far, separator, Stop run; no Finish or ✕', async ({ page }) => {
+  test('⋯ menu order is Retry, Add step, Region, Review, separator, Stop; no Finish or ✕', async ({ page }) => {
     await boot(page);
     await startRun(page);
     await page.click('#btn-more');
@@ -58,7 +58,9 @@ test.describe('A. capture bar', () => {
     const items = await menu.locator(':scope > *').evaluateAll((els) =>
       els.filter((e) => e.offsetParent !== null || e.getAttribute('role') === 'separator').map((e) => e.id || e.getAttribute('role') || e.className),
     );
-    expect(items).toEqual(['m-retry', 'm-add', 'm-review', 'separator', 'm-stop']);
+    expect(items).toEqual(['m-retry', 'm-add', 'm-region', 'm-review', 'separator', 'm-stop']);
+    const names = await menu.getByRole('menuitem').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
+    expect(names).toEqual(['Retry step: start a new attempt', 'Add step after this', 'Capture region once', 'Review so far, without ending the run', 'Stop run']);
     await expect(menu).not.toContainText(/Finish/);
     await expect(menu.locator('#m-close')).toHaveCount(0);
   });
@@ -341,8 +343,7 @@ test.describe('B. edit in Review', () => {
     await menuItem(c, 'Pass').click();
     await expect(page.locator('#review')).toContainText('You changed this run after exporting. Export again to make version 2.');
     await expect(page.locator('#export')).toHaveText(/Export again/);
-    await page.click('#export');
-    await expectOnly(page, 'done');
+    await exportAll(page);
     await expect(page.locator('#done')).toContainText('_v2');
   });
 });

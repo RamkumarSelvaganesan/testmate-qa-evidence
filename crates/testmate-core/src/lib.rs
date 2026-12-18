@@ -5,6 +5,7 @@
 //! from the first sprint"). The crate makes no direct OS calls: time, storage,
 //! capture and secrets come in through the traits in [`host`].
 
+pub mod api;
 pub mod eventlog;
 pub mod host;
 pub mod import;

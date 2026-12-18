@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Select a region · Testmate QA Evidence</title>
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="stylesheet" href="region.css">
+  <script type="module" src="region.js"></script>
+</head>
+<body>
+  <!-- Region overlay (spec H2): one full-screen window per display. -->
+  <main id="region" aria-labelledby="region-help">
+    <div class="shade" id="shade"></div>
+    <div class="box" id="box" hidden><span class="size" id="size"></span></div>
+    <p class="help" id="region-help" role="status" aria-live="polite">Drag to select the area to capture. <kbd>Esc</kbd> cancels.</p>
+  </main>
+</body>
+</html>

@@ -1,6 +1,6 @@
 // Review (SCR-04), Export (AC-M08.N1), Done (SCR-06, Retest).
 const { test, expect } = require('@playwright/test');
-const { boot, calls, expectOnly, startRun, finish, failStep } = require('./helpers');
+const { boot, calls, expectOnly, startRun, finish, failStep, exportAll } = require('./helpers');
 
 /** Pass every step of TC-014 with one capture each, then go to Review. */
 async function passAll(page, n = 5) {
@@ -92,8 +92,7 @@ test('Done after a Failed run: Retest shown and starts a linked run in the bar',
   await startRun(page);
   await failStep(page, 'Search shows no results.', true);
   await expectOnly(page, 'review');
-  await page.click('#export');
-  await expectOnly(page, 'done');
+  await exportAll(page);
   await expect(page.locator('#done')).toContainText(/Failed/i);
   await expect(page.locator('#retest')).toBeVisible();
   await page.click('#retest');
@@ -105,8 +104,7 @@ test('Back to Home from Done calls go_home and shows Home', async ({ page }) => 
   await boot(page);
   await startRun(page);
   await failStep(page, 'x', true);
-  await page.click('#export');
-  await expectOnly(page, 'done');
+  await exportAll(page);
   await page.click('#home-btn');
   await expectOnly(page, 'home');
   expect((await calls(page, 'go_home')).length).toBe(1);

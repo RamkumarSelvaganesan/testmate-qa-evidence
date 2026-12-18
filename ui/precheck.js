@@ -1,6 +1,7 @@
 // Pre-check screen (PRD M14). All text from the core or the machine is set
 // with textContent, never as HTML.
 
+import { openExtensionGuide } from './extension.js';
 import { invoke, $, el } from './dom.js';
 
 const NEED = {
@@ -200,6 +201,11 @@ export async function runPrecheck() {
 let noteTimer = 0;
 
 async function fix(id, button, secondary = false) {
+  // Same flow as Settings → API evidence (spec I6).
+  if ((id === 'companionExtension' || id === 'CompanionExtension') && !secondary) {
+    await openExtensionGuide(button);
+    return;
+  }
   button.disabled = true;
   const old = button.textContent;
   button.textContent = 'Working…';

@@ -1,0 +1,9 @@
+{
+  "name": "testmate-qa-evidence-extension",
+  "private": true,
+  "description": "Unit tests for the companion extension's pure modules. The extension itself has no build step.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  }
+}

@@ -61,12 +61,17 @@ fn head_cell(s: &str) -> TableCell {
 }
 
 /// Render the report as `.docx` bytes.
-pub fn render(report: &Report, images: &Renditions) -> Result<Vec<u8>, ExportError> {
+///
+/// With `jpeg`, images go in as JPEG quality 90 (Settings: report images).
+pub fn render(
+    report: &Report,
+    images: &Renditions,
+    consoles: &super::Consoles,
+    jpeg: bool,
+) -> Result<Vec<u8>, ExportError> {
     let r = report;
     let mut doc = Docx::new()
-        .header(Header::new().add_paragraph(
-            Paragraph::new().add_run(Run::new().add_text(format!("{} · {}", r.case_id, r.title)).size(18)),
-        ))
+        .header(Header::new().add_paragraph(Paragraph::new().add_run(Run::new().add_text(r.heading()).size(18))))
         .footer(
             Footer::new().add_paragraph(
                 Paragraph::new()
@@ -85,7 +90,7 @@ pub fn render(report: &Report, images: &Renditions) -> Result<Vec<u8>, ExportErr
 
     // ---- Cover ----
     doc = doc
-        .add_paragraph(heading(&format!("{} {}", r.case_id, r.title), 40))
+        .add_paragraph(heading(&r.heading(), 40))
         .add_paragraph(
             Paragraph::new()
                 .add_run(Run::new().add_text("Overall result: ").bold().size(28))
@@ -98,7 +103,8 @@ pub fn render(report: &Report, images: &Renditions) -> Result<Vec<u8>, ExportErr
                 ),
         )
         .add_paragraph(text(&r.counts_line()));
-    for line in &r.reopened {
+    doc = doc.add_paragraph(text(&r.zone_line));
+    for line in r.reopened.iter().chain(&r.deleted_steps) {
         doc = doc.add_paragraph(text(line));
     }
     if r.version > 1 {
@@ -123,14 +129,17 @@ pub fn render(report: &Report, images: &Renditions) -> Result<Vec<u8>, ExportErr
         .map(|(k, v)| TableRow::new(vec![head_cell(k), cell(v)]))
         .collect();
     doc = doc.add_table(Table::new(env_rows).width(5000, WidthType::Pct));
+    if let Some(line) = r.not_recorded_line() {
+        doc = doc.add_paragraph(text(&line));
+    }
 
     // ---- Summary table ----
     doc = doc.add_paragraph(heading("Summary", 28));
     let mut rows = vec![TableRow::new(vec![
         head_cell("#"),
         head_cell("Step"),
-        head_cell("Status"),
-        head_cell("Evidence"),
+        head_cell("Result"),
+        head_cell("Images"),
     ])];
     for s in &r.steps {
         let n = s.images.len();
@@ -145,7 +154,7 @@ pub fn render(report: &Report, images: &Renditions) -> Result<Vec<u8>, ExportErr
                         .color(status_color(s.status)),
                 ),
             ),
-            cell(&format!("{n} image{}", if n == 1 { "" } else { "s" })),
+            cell(&n.to_string()),
         ]));
     }
     doc = doc.add_table(Table::new(rows).width(5000, WidthType::Pct));
@@ -210,7 +219,8 @@ pub fn render(report: &Report, images: &Renditions) -> Result<Vec<u8>, ExportErr
                 w = w * MAX_H_EMU / h;
                 h = MAX_H_EMU;
             }
-            let pic = Pic::new_with_dimensions(rd.png.clone(), rd.width, rd.height).size(
+            let bytes = if jpeg { super::jpeg90(&rd.png)? } else { rd.png.clone() };
+            let pic = Pic::new_with_dimensions(bytes, rd.width, rd.height).size(
                 u32::try_from(w).unwrap_or(u32::MAX),
                 u32::try_from(h).unwrap_or(u32::MAX),
             );
@@ -220,6 +230,45 @@ pub fn render(report: &Report, images: &Renditions) -> Result<Vec<u8>, ExportErr
         }
         if s.images.is_empty() {
             doc = doc.add_paragraph(text("No images for this step."));
+        }
+        if !s.api_calls.is_empty() {
+            doc = doc.add_paragraph(heading("API calls", 22));
+            let mut rows = vec![TableRow::new(vec![
+                head_cell("Method"),
+                head_cell("URL"),
+                head_cell("Status"),
+                head_cell("When"),
+            ])];
+            for c in &s.api_calls {
+                rows.push(TableRow::new(vec![
+                    cell(&c.method),
+                    cell(&c.url),
+                    cell(&c.status),
+                    cell(&c.when),
+                ]));
+            }
+            doc = doc.add_table(Table::new(rows).width(5000, WidthType::Pct));
+            doc = doc.add_paragraph(
+                Paragraph::new().add_run(
+                    Run::new()
+                        .add_text("Full requests and responses (masked) are in the files folder.")
+                        .size(18),
+                ),
+            );
+        }
+        if let Some(c) = &s.console {
+            doc = doc.add_paragraph(heading(&format!("Console ({} entries)", c.entries), 22));
+            let body = consoles.get(&c.evidence_id).map(String::as_str).unwrap_or("");
+            for line in super::console_excerpt(body, &c.file) {
+                doc = doc.add_paragraph(
+                    Paragraph::new().add_run(
+                        Run::new()
+                            .add_text(line)
+                            .size(16)
+                            .fonts(docx_rs::RunFonts::new().ascii("Consolas")),
+                    ),
+                );
+            }
         }
     }
 
@@ -244,5 +293,63 @@ pub fn render(report: &Report, images: &Renditions) -> Result<Vec<u8>, ExportErr
     doc.build()
         .pack(&mut out)
         .map_err(|e| ExportError::Docx(e.to_string()))?;
-    Ok(out.into_inner())
+    let bytes = out.into_inner();
+    if jpeg {
+        name_jpeg_media(&bytes)
+    } else {
+        Ok(bytes)
+    }
+}
+
+/// docx-rs names every image `media/*.png`. Rename JPEG images to `.jpeg`,
+/// point the relationships at the new names and declare the content type,
+/// so Word and LibreOffice read them as JPEG.
+fn name_jpeg_media(docx: &[u8]) -> Result<Vec<u8>, ExportError> {
+    use std::io::{Read, Write};
+    let err = |e: &dyn std::fmt::Display| ExportError::Docx(e.to_string());
+    let mut zin = zip::ZipArchive::new(Cursor::new(docx)).map_err(|e| err(&e))?;
+    let mut files: Vec<(String, Vec<u8>)> = Vec::with_capacity(zin.len());
+    for i in 0..zin.len() {
+        let mut f = zin.by_index(i).map_err(|e| err(&e))?;
+        let mut buf = Vec::with_capacity(f.size() as usize);
+        f.read_to_end(&mut buf).map_err(|e| err(&e))?;
+        let name = f.name().map_err(|e| err(&e))?.to_string();
+        files.push((name, buf));
+    }
+    let renamed: Vec<(String, String)> = files
+        .iter()
+        .filter(|(n, b)| n.starts_with("word/media/") && n.ends_with(".png") && b.starts_with(&[0xFF, 0xD8, 0xFF]))
+        .map(|(n, _)| {
+            let old = n.trim_start_matches("word/").to_string();
+            (old.clone(), format!("{}.jpeg", old.trim_end_matches(".png")))
+        })
+        .collect();
+    let mut zout = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for (name, mut data) in files {
+        let mut name = name;
+        if let Some((_, new)) = renamed.iter().find(|(old, _)| name == format!("word/{old}")) {
+            name = format!("word/{new}");
+        } else if name == "word/_rels/document.xml.rels" || name.ends_with("header1.xml.rels") {
+            let mut text = String::from_utf8_lossy(&data).into_owned();
+            for (old, new) in &renamed {
+                text = text.replace(&format!("\"{old}\""), &format!("\"{new}\""));
+            }
+            data = text.into_bytes();
+        } else if name == "[Content_Types].xml" && !renamed.is_empty() {
+            let text = String::from_utf8_lossy(&data).into_owned();
+            if !text.contains("Extension=\"jpeg\"") {
+                data = text
+                    .replacen(
+                        "<Default ",
+                        "<Default Extension=\"jpeg\" ContentType=\"image/jpeg\"/><Default ",
+                        1,
+                    )
+                    .into_bytes();
+            }
+        }
+        zout.start_file(name, opts).map_err(|e| err(&e))?;
+        zout.write_all(&data).map_err(|e| err(&e))?;
+    }
+    Ok(zout.finish().map_err(|e| err(&e))?.into_inner())
 }

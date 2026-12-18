@@ -52,6 +52,18 @@ Layers:
 | Spec B: edit name | ✎ edit, empty refused, Esc cancels, "Edited in review" tag, report line "Name edited in review." | x | x | x (report text) | x | |
 | Spec B: edit status | Dropdown is keyboard operable; Not run shown but disabled; Pass saves at once; Fail, Blocked and Skipped forms with the core's rules; overall result recalculates; attempts unchanged; "Changed in review: A → B, time" in report | x (`StatusCorrected` replay, old logs replay) | x | x | x | |
 | Spec B: after export | Note "You changed this run after exporting. Export again to make version N+1." and "Export again" → `_v2` | | x | | x | |
+| Spec E: Continue testing | Reopen lands on the first Not run step (else a new focused step); ＋ Add a step here; export note after reopen; overall recalculates | x | x | | x | |
+| Spec F1: time format | UI shows backend time strings as given, 12 h and 24 h; report states the zone once | x (`timefmt`) | | x (report text) | x | x (switch macOS 24-hour, Windows short time) |
+| Spec F2: delete step | Inline confirm (focus Cancel), renumbering, last step disabled, export note, images kept as `removed` in the manifest | x | x | x | x | |
+| Spec F3: delete run | In-app confirm with counts, Cancel/Esc, Move to Trash + toast, error keeps the row, open run disabled | | x | | x | x (Trash / Recycle Bin restore) |
+| Spec G1: toast lifetime | Toast hides by itself and at once on step change, Fail panel, Review, new capture (regression) | | | | x | |
+| Spec G2: missing evidence | Fail/Blocked panel "Capture now" with 0 images; export warning with Export anyway / Back to review | | x (`stepsWithoutEvidence`) | | x | |
+| Spec G3/G4: duplicates, empty steps | Duplicate capture toast with Remove; Quick-run Finish drops empty steps with a notice | x | x | | x | x (real identical captures) |
+| Spec H1: Settings | Opens from Home; tabs; saves as you go; live file-name preview; unknown token and both formats off refused; theme; reset with confirm; folder picker | x (config merge, tokens) | x (preview byte-equal to path, AC-M13.R2) | | x | x (`testmate.yml` syntax error, AC-M11.N1) |
+| Spec H2: region capture | ⋯ Capture region once; Esc cancels; mode recorded | x (AC-M05.4 reuse rule) | x | | x | x (overlay on each display, overlay absent from image) |
+| Spec H3: capture safety | Toast thumbnail + Undo; black-image warning with Remove/Keep | x (luminance rule) | | | x | x (protected video) |
+| Spec I4: API calls tab | Failed-first list, search (4xx/status/URL/body), grouping ×N, masked preview, Attach with console, empty and no-extension states | x (masking corpus, ring buffer) | x | x (signed messages → export) | x (mock) | x (real Chrome/Edge) |
+| Spec I2/I6: browsers | Settings → API evidence: browsers_list states, Test, Disconnect, Install browser extension guide (no pairing code); HMAC reject | x | x | | x (mock) + extension e2e | x (load unpacked in Chrome and Edge) |
 
 ## Manual checks on a real machine
 

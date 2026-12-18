@@ -145,3 +145,69 @@ Spec: `docs/dev/spec-bar-and-review-edit.md` section E.
 | `run_add_step` | `{ text, afterStepId? }` | `RunView` | Adds after `afterStepId`, or after the current step when it is left out, and moves to the new step. If the run has ended it is reopened first and the window goes to the bar. Empty text: Quick run only. |
 
 New field on `RunView`: `reopenedAt: string[]`, display times such as "14:32 +05:30", oldest first. Reopening an exported run sets `changedSinceExport`; the next export is the next version. The report's run summary prints "Run reopened at 14:32 +05:30." once per reopen.
+
+## Times, delete step, delete run (spec F)
+
+- **Times:** every human-readable time comes from the backend in the computer's own format: 12- or 24-hour, plus the zone's short name (`2:32 PM IST`, `14:32 IST`), or `UTC+05:30` when the system has no short name (always on Windows) or the time was taken at another offset. This applies to `Image.caption` (with seconds), `StepView.changes[].at`, `RunView.reopenedAt`, `RecentRun.startedAt` (`18 Dec 2026, 2:32 PM IST`) and the reports, which also print `Time zone: IST (UTC+05:30)`. `session.jsonl`, `manifest.json` and file names stay ISO 8601.
+
+| Command | Args | Returns | Notes |
+|---|---|---|---|
+| `step_delete` | `{ stepId }` | `RunView` | Active or ended. The only step left is refused ("A run needs at least one step."). Images leave the run; the files stay and `manifest.json` lists them under `removed`. The report prints `Step "…" deleted at 2:40 PM IST.` If the current step is deleted, the cursor moves to the next step, else the previous one. |
+| `run_delete` | `{ runId }` | `RecentRun[]` (max 10) | Moves the run's export folder and its live folder to the OS Trash / Recycle Bin. The open run is refused ("Finish or close this run first."). On failure the error names the folder and nothing leaves the list. |
+
+`RecentRun` gains `steps: number`, `screenshots: number`, `reports: number` (report versions exported; each is a Word and a PDF file).
+
+## Real-use improvements (spec G)
+
+- `RunView.stepsWithoutEvidence: { number: number; text: string; status: StepStatus }[]`: steps with Pass, Fail or Blocked and no screenshot.
+- `CaptureOutcome.duplicateOf: string | null`: the evidenceId of the step's previous image when the new one is byte-identical (SHA-256). The image is kept; `toast` is then "Same as the previous screenshot".
+- Quick run Finish (`run_finish`) deletes Not run steps without images first (`stepDeleted` events) and returns `notice: "Removed 1 empty step"` / `"Removed N empty steps"`.
+- Quick run default title: `Quick run 2:32 PM` (system time format). File names use a slug of the title without repeated dates or times (`QUICK_checkout-flow_Passed_2026-12-19_0005`). Report title: `Quick run · <title>`.
+
+## Settings, region capture, capture safety (spec H) — backend, 19 Dec 2026
+
+**Settings** (`testmate.yml` in the app config folder; a broken or invalid file starts with defaults and `configError` names the line, AC-M11.N1).
+- `settings_get` → `SettingsView`; `settings_set {patch}` → `SettingsView`; `settings_reset` → `SettingsView`.
+- `SettingsView` (flat): `tester` (empty = OS user), `theme` `system|light|dark`, `captureMode` `full|region|ask`, `captureScreen` `appScreen|all|main`, `advanceOnPass`, `stamp`, `stampPosition` `below|topLeft|topRight|bottomLeft|bottomRight`, `stampClock` `system|24h|12h` (backend extra, default `system`), `outputDir` (the folder in use, the default when none was chosen), `folderLayout` `dateCase|caseDate|flat`, `fileNamePattern`, `formatDocx`, `formatPdf`, `reportImageFormat` `png|jpeg90`; view-only: `fileNamePreview`, `defaultOutputDir`, `defaultTester`, `version`, `configError`.
+- A patch may hold any keys; view-only keys are ignored, unknown keys are refused. Errors are the string `"<field>: <message>"` (field `fileNamePattern`, `formats`, `outputDir`, `tester`, or the key sent).
+- `fileNamePreview` is built by the same code as the export, so it equals the real path (AC-M13.R2): the open run's next version if it was exported, else the open run, else a sample run.
+- `flat` layout: each run's folder, named like its report, sits directly in the output folder.
+- Stamp and JPEG 90 change report images only; originals stay PNG and unchanged. With PDF off, `ExportView.reportName` is the Word file and `open_output {what:"report"}` opens it.
+- `pick_folder` → path or `null`. `open_output {what:"results"}` opens the output folder (created if needed).
+
+**Capture**
+- `run_capture {mode?}`: `"full"`, `"region"`, or omitted = Settings (`ask` without a mode = full screen). Returns `CaptureOutcome`, or `null` when a region selection was cancelled (Esc, or 2 minutes without a box).
+- `captureScreen: all` → one evidence per screen (mode `allScreens`); the toast reads `Saved Fig 2.1–2.2 (2 screens)`; `evidenceId` is the first one.
+- Region: all screens are frozen first (bar hidden), then one transparent overlay window `region-<n>` per screen loads `region.html`. Overlay commands (only from an overlay window): `region_info` → `{lastRect: {x,y,width,height} | null, lastMatches}` (CSS px; reuse only when display, scale and fit match, AC-M05.4); `region_select {rect}` (CSS px of that overlay); `region_cancel`. Evidence records `mode: region`, the display and the rect in image pixels.
+- `CaptureOutcome` adds `evidenceId`, `duplicateOf` (uuid or null), `mostlyBlack` (AC-M05.N1; the toast then carries the black-image message).
+
+**Log compatibility (all builds from now)**
+- Unknown event types (with or without `payload`) and unknown evidence kinds are kept in the log and skipped on replay; `run_resume` adds a notice "N saved actions from a newer version of the app were skipped…". Unknown and API/console evidence are not figures.
+
+## Browser plugin: API and console evidence (spec I) — backend, 19 Dec 2026
+
+Wire protocol: `extension/PROTOCOL.md` v1, followed as written (envelope `{v,type,seq,ts,payload,mac}`, HMAC over `v\ntype\nseq\nts\npayload`, unsigned only `hello`/`welcome`/`unavailable`, 1 MiB cap, `seq` per connection and direction). The app's signed messages start at `seq` 2 because the host's `welcome` is 1.
+
+**Host.** The registered native-messaging host is the app executable itself: started with `chrome-extension://…/` it runs the relay from `crates/testmate-nm-host` (no window) and exits. Manifest `io.github.testmate.qaevidence`, `allowed_origins` = `chrome-extension://cbjepbfkmfpmphabpaohheklpgohmlfa/`. It is registered at every app start: macOS in the Chrome/Edge/Chromium `NativeMessagingHosts` folders, Windows as a manifest in `%LOCALAPPDATA%\io.github.testmate.qaevidence` plus HKCU keys for Chrome and Edge.
+**Secret.** `<app data>/nm-secret` (base64 of 32 random bytes, mode 0600), new at each app start. Socket `<app data>/nm.sock` (0600, same-uid peers only); Windows pipe `\\.\pipe\io.github.testmate.qaevidence-<user>` (remote clients refused). Rejected messages are counted in the connection log.
+**Run.** While a run is active the app sends `runStarted {runId}` (the run's UUID) to the browser that sent the last message; when the run ends or closes, `runEnded`, and the buffers are cleared. Buffers: 500 calls / 50 MB, 2000 console entries / 8 MB, oldest dropped first.
+
+Commands:
+- `api_status` → `{connected, browser, recording, runId, since (computer time format), tabs:[{id,title,url}], calls, console, dropped, reason, error}`.
+- `api_calls {query?}` → `[{id, method, url, path, status, error, failed, time, durationMs, group}]`, newest first. Empty query: failures from the last 60 s, then the 5 latest. Query words all match: `500`, `4xx`, method, URL or body text. `group` = calls with the same method and path (show "×N").
+- `api_call {id}` → the masked call JSON as sent.
+- `api_attach {stepId, callIds, console?}` → `RunView`. Writes `files/step-<id>_api-K.json` per call and, with `console: true`, `files/step-<id>_console.txt` (entries from 30 s before the first call to 5 s after the last; later attaches add `_console-2.txt`). Errors when a call has left the buffer.
+- `StepView` adds `apiCalls: [{evidenceId, method, url, status, file}]` and `consoleFile`.
+- Report: per step an "API calls" table (method, URL, status, time relative to the nearest figure) and the first 40 console lines; all files are in the manifest.
+- `browsers_list` → `[{id: chrome|edge|chromium, name, state: connected|notConnected|notInstalled, detail}]`; `browser_test {id}` → text ("Chrome answered in 12 ms."); `browser_disconnect {id}` → the list. A disconnected browser is refused until the app restarts.
+- `extension_install` → `{path, version, updated}` (copies the bundled `extension/` to `~/Testmate QA Evidence/Browser extension`; `updated` when an older copy was replaced). `extension_status` → `{updated, installed, path, version, bundledVersion}`; `updated` = refreshed at start-up.
+- Pre-check: `nativeHostRegistered` (Fix `registerNativeHost`) and `companionExtension` (Fix `installExtension`: copies the extension, opens its folder, returns the Load unpacked steps) are real checks now.
+- `open_link {what}`: `releases`, `licences` (TERMS.md in the releases repo), `extensionHelp` (the extension's INSTALL.md), `chromeExtensions`, `edgeExtensions` (opens the browser on its extensions page).
+- `open_path {path}`: only paths inside the output folder, the default results folder or the extension folder (after resolving `..` and links).
+- `export_diagnostics` → path of `<output folder>/Diagnostics/testmate-diagnostics-<time>.zip` with about.txt, precheck.json, browser-connection.log, runs.txt (IDs and counts only) and testmate.yml. No evidence or step text.
+
+### Settings: region mode (H2b)
+
+- `regionMode`: `"draw"` (default) | `"fixed"`.
+- `fixedRegion`: `{ displayId, x, y, w, h, scale }` | `null`. Written by the backend after the first capture in `fixed` mode; the UI only sends `null` ("Draw again").
+- `run_capture` with no `mode` follows Settings; `mode: "region"` always draws and leaves `fixedRegion` unchanged.

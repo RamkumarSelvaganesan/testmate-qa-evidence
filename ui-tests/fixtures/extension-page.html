@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Extension fixture</title>
+  </head>
+  <body>
+    <h1>Extension fixture</h1>
+    <button id="ok">Call /api/ok</button>
+    <button id="fail">Call /api/fail</button>
+    <button id="burst">Call /api/ok 60 times</button>
+    <button id="log">Log a console error</button>
+    <button id="popup">Open a popup</button>
+    <output id="done"></output>
+    <script>
+      const done = (label) => (document.getElementById('done').textContent = label);
+      const ok = (n) =>
+        fetch(`/api/ok?n=${n}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer fixture-bearer-secret' },
+          body: JSON.stringify({ user: { name: 'Ann', password: 'fixture-password' }, token: 'fixture-request-token' }),
+        });
+      document.getElementById('ok').onclick = () => ok(0).then(() => done('ok'));
+      document.getElementById('fail').onclick = () =>
+        fetch('/api/fail?access_token=fixture-query-token').then(() => done('fail'));
+      document.getElementById('burst').onclick = () =>
+        Promise.all(Array.from({ length: 60 }, (_, i) => ok(i + 1))).then(() => done('burst'));
+      document.getElementById('log').onclick = () => console.error('checkout failed password=fixture-console-secret');
+      document.getElementById('popup').onclick = () => window.open('/?from=popup', 'checkout', 'width=400,height=400');
+    </script>
+  </body>
+</html>

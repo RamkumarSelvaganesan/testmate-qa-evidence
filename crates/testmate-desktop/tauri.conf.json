@@ -8,6 +8,7 @@
   },
   "app": {
     "withGlobalTauri": false,
+    "macOSPrivateApi": true,
     "windows": [
       {
         "label": "main",
@@ -39,6 +40,9 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "resources": {
+      "../../extension/": "extension/"
+    },
     "category": "DeveloperTool",
     "shortDescription": "Step-by-step QA evidence for manual testing",
     "copyright": "Apache-2.0",

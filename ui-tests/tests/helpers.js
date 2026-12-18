@@ -60,4 +60,16 @@ async function failStep(page, actual, stop = false) {
   await page.click(stop ? '#panel-stop' : '#panel-save');
 }
 
-module.exports = { SCREENS, boot, calls, expectOnly, openCases, startRun, startQuick, barAction, finish, failStep };
+/** Export from Review, accepting the no-screenshot (G2) and Not run warnings. */
+async function exportAll(page) {
+  await page.click('#export');
+  for (let i = 0; i < 40; i++) {
+    if (await page.locator('#done').isVisible()) break;
+    if (await page.locator('#evidence-ok').isVisible()) await page.click('#evidence-ok');
+    else if (await page.locator('#confirm-ok').isVisible()) await page.click('#confirm-ok');
+    else await page.waitForTimeout(50);
+  }
+  await expectOnly(page, 'done');
+}
+
+module.exports = { exportAll, SCREENS, boot, calls, expectOnly, openCases, startRun, startQuick, barAction, finish, failStep };

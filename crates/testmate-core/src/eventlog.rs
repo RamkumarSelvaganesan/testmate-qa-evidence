@@ -70,6 +70,10 @@ pub enum EventKind {
     /// An ended run was made active again from Review ("Continue testing").
     /// The event time is the reopen time; statuses are kept.
     RunReopened,
+    /// A step was deleted in Review. Its images leave the run (files stay).
+    StepDeleted {
+        step_id: Uuid,
+    },
     /// A report was exported. `folder` and `stem` are fixed at the first
     /// export so later report versions land next to it (AC-M13.R5).
     ExportDone {
@@ -101,6 +105,10 @@ pub enum EventKind {
         category: Option<BlockedCategory>,
     },
     DisplayChanged,
+    /// An event type added by a later version. Replay skips it and counts
+    /// it (`Recovered::unknown_events`), so older builds still open the run.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -149,6 +157,31 @@ pub struct Recovered {
     pub events: Vec<Event>,
     /// 1-based line numbers that could not be read and were dropped.
     pub dropped_lines: Vec<usize>,
+    /// Events of a type this version does not know (from a later version);
+    /// replay skips them.
+    pub unknown_events: usize,
+}
+
+/// A line whose `type` this version does not know, with any payload: an
+/// `Unknown` event. A known type with a broken payload stays damaged.
+fn unknown_event(line: &str) -> Option<Event> {
+    #[derive(Deserialize)]
+    struct Probe {
+        seq: u64,
+        at: Stamp,
+        #[serde(rename = "type")]
+        kind: String,
+    }
+    let p: Probe = serde_json::from_str(line).ok()?;
+    let bare = serde_json::json!({ "type": p.kind });
+    match serde_json::from_value::<EventKind>(bare) {
+        Ok(EventKind::Unknown) => Some(Event {
+            seq: p.seq,
+            at: p.at,
+            kind: EventKind::Unknown,
+        }),
+        _ => None,
+    }
 }
 
 /// Parse a log. A damaged last line (a torn write) is dropped and reported;
@@ -161,8 +194,18 @@ pub fn read_log(text: &str) -> Recovered {
             continue;
         }
         match serde_json::from_str::<Event>(line) {
-            Ok(ev) => out.events.push(ev),
-            Err(_) => out.dropped_lines.push(i + 1),
+            Ok(ev) => {
+                // Kept (apply ignores it) so the sequence numbers stay in step.
+                out.unknown_events += usize::from(ev.kind == EventKind::Unknown);
+                out.events.push(ev);
+            }
+            Err(_) => match unknown_event(line) {
+                Some(ev) => {
+                    out.unknown_events += 1;
+                    out.events.push(ev);
+                }
+                None => out.dropped_lines.push(i + 1),
+            },
         }
     }
     out

@@ -15,7 +15,10 @@ use testmate_core::naming;
 use testmate_core::precheck::{space_verdict, Space, DISK_FULL_MESSAGE};
 use testmate_core::report::{self, Report};
 use testmate_core::run::{ResultInput, RunError, RunState};
-use testmate_core::{timefmt, Run};
+use testmate_core::timefmt::TimeStyle;
+
+use crate::settings::{ReportImages, Settings, StampClock};
+use testmate_core::Run;
 use uuid::Uuid;
 
 use crate::capture::CaptureError;
@@ -148,6 +151,31 @@ pub struct StepView {
     pub name_edited: bool,
     /// Status corrections, oldest first.
     pub changes: Vec<ChangeView>,
+    /// Attached API calls (spec I4).
+    pub api_calls: Vec<ApiCallView>,
+    /// The attached console excerpt, relative to the run folder.
+    pub console_file: Option<String>,
+}
+
+/// An attached API call on a step.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiCallView {
+    pub evidence_id: Uuid,
+    pub method: String,
+    pub url: String,
+    /// HTTP status, 0 when there was no response.
+    pub status: u16,
+    pub file: String,
+}
+
+/// A step that has a result but no screenshot.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoEvidenceView {
+    pub number: usize,
+    pub text: String,
+    pub status: &'static str,
 }
 
 /// One status correction made in Review.
@@ -195,8 +223,10 @@ pub struct RunView {
     pub exported_version: Option<u32>,
     /// A name, status or image changed after the last export.
     pub changed_since_export: bool,
-    /// Display times (`14:32 +05:30`) the run was reopened, oldest first.
+    /// Display times (`2:32 PM IST`) the run was reopened, oldest first.
     pub reopened_at: Vec<String>,
+    /// Steps with Pass, Fail or Blocked but no screenshot (G2).
+    pub steps_without_evidence: Vec<NoEvidenceView>,
     #[serde(skip)]
     pub finished: bool,
 }
@@ -206,7 +236,7 @@ fn s(v: &Option<String>) -> String {
 }
 
 /// Build the view of a run.
-pub fn view(run: &Run) -> RunView {
+pub fn view(run: &Run, style: &TimeStyle) -> RunView {
     let steps = run
         .steps
         .iter()
@@ -230,23 +260,38 @@ pub fn view(run: &Run) -> RunView {
                     .changes
                     .iter()
                     .map(|c| ChangeView {
-                        at: timefmt::hm_with_offset(&c.at),
+                        at: style.time(&c.at),
                         from: status_word(c.from),
                         to: status_word(c.to),
                     })
                     .collect(),
+                api_calls: run
+                    .evidence
+                    .iter()
+                    .filter(|e| e.step_id == st.step_id && !e.removed && e.kind == EvidenceKind::Api)
+                    .filter_map(|e| {
+                        let a = e.api.as_ref()?;
+                        Some(ApiCallView {
+                            evidence_id: e.id,
+                            method: a.method.clone(),
+                            url: a.url.clone(),
+                            status: a.status,
+                            file: e.file.clone(),
+                        })
+                    })
+                    .collect(),
+                console_file: run
+                    .evidence
+                    .iter()
+                    .rfind(|e| e.step_id == st.step_id && !e.removed && e.kind == EvidenceKind::Console)
+                    .map(|e| e.file.clone()),
                 images: run
                     .images_of(st.step_id)
                     .enumerate()
                     .map(|(k, e)| ImageView {
                         evidence_id: e.id,
                         fig: format!("Fig {}.{}", i + 1, k + 1),
-                        caption: format!(
-                            "Fig {}.{} · {}",
-                            i + 1,
-                            k + 1,
-                            timefmt::time_with_offset(&e.captured_at)
-                        ),
+                        caption: format!("Fig {}.{} · {}", i + 1, k + 1, style.time_s(&e.captured_at)),
                     })
                     .collect(),
             }
@@ -281,7 +326,24 @@ pub fn view(run: &Run) -> RunView {
         notice: None,
         exported_version: (run.report_version > 0).then_some(run.report_version),
         changed_since_export: run.changed_since_export,
-        reopened_at: run.reopened_at.iter().map(timefmt::hm_with_offset).collect(),
+        reopened_at: run.reopened_at.iter().map(|t| style.time(t)).collect(),
+        steps_without_evidence: run
+            .steps
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                // Only results the tester set count: auto-Blocked steps after
+                // a stopping failure have nothing to capture (G2).
+                matches!(s.status(), StepStatus::Pass | StepStatus::Fail | StepStatus::Blocked)
+                    && !s.auto_blocked()
+                    && run.images_of(s.step_id).next().is_none()
+            })
+            .map(|(i, s)| NoEvidenceView {
+                number: i + 1,
+                text: s.text.clone(),
+                status: status_word(s.status()),
+            })
+            .collect(),
         finished: run.state == RunState::Finished,
     }
 }
@@ -334,6 +396,12 @@ pub struct CaptureOutcome {
     pub toast: String,
     /// Low-disk warning, if any.
     pub warning: Option<String>,
+    /// The step's previous image when the new one is identical (G3).
+    pub duplicate_of: Option<Uuid>,
+    /// Over 99% of the image is black (AC-M05.N1).
+    pub mostly_black: bool,
+    /// The new image, for the toast thumbnail and Undo (AC-M05.5).
+    pub evidence_id: Uuid,
     /// `2.1`
     #[serde(skip)]
     pub fig: String,
@@ -388,6 +456,11 @@ pub struct RecentRun {
     pub started_at: String,
     pub state: &'static str,
     pub overall: Option<&'static str>,
+    /// For the delete confirmation: "N steps, M screenshots, K reports".
+    pub steps: usize,
+    pub screenshots: usize,
+    /// Report versions exported (each is a Word and a PDF file).
+    pub reports: u32,
     #[serde(skip)]
     pub started_ms: i64,
 }
@@ -420,6 +493,9 @@ pub fn free_space_of(path: &Path) -> Option<u64> {
 }
 
 /// The app's state behind a mutex in `tauri::State`.
+/// Moves a folder to the OS Trash.
+type Trasher = Box<dyn Fn(&Path) -> Result<(), String> + Send>;
+
 pub struct Engine {
     runs_dir: PathBuf,
     results_dir: PathBuf,
@@ -428,6 +504,9 @@ pub struct Engine {
     free_space: FreeSpace,
     imported: Option<(String, ImportReport)>,
     active: Option<Loaded>,
+    time_style: Box<dyn Fn() -> TimeStyle + Send>,
+    trasher: Trasher,
+    settings: Settings,
 }
 
 impl Engine {
@@ -441,7 +520,165 @@ impl Engine {
             free_space: Box::new(free_space_of),
             imported: None,
             active: None,
+            time_style: Box::new(TimeStyle::default),
+            trasher: Box::new(|p| trash::delete(p).map_err(|e| e.to_string())),
+            settings: Settings::default(),
         }
+    }
+
+    /// The computer's time style now.
+    pub fn style(&self) -> TimeStyle {
+        (self.time_style)()
+    }
+
+    /// The app clock now.
+    pub fn now(&self) -> Stamp {
+        self.clock.now()
+    }
+
+    /// The open run's ID while it is active (the extension records it).
+    pub fn recording_run(&self) -> Option<String> {
+        self.active
+            .as_ref()
+            .filter(|l| l.run.is_active())
+            .map(|l| l.run.header.id.to_string())
+    }
+
+    /// The settings in use (Settings screen).
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// Use new settings (already validated and saved by the caller).
+    pub fn set_settings(&mut self, s: Settings) {
+        self.settings = s;
+    }
+
+    /// Where reports go: the Settings folder, else the default results folder.
+    pub fn output_root(&self) -> PathBuf {
+        let root = self.settings.output_dir.trim();
+        if root.is_empty() {
+            self.results_dir.clone()
+        } else {
+            PathBuf::from(root)
+        }
+    }
+
+    /// The path the next report of the open run would get, or of a sample
+    /// run when none is open: built by the same code as the export, so the
+    /// Settings preview equals the real path (AC-M13.R2).
+    pub fn preview_path(&self) -> AppResult<String> {
+        let ext = if self.settings.format_pdf { "pdf" } else { "docx" };
+        if let Some(l) = &self.active {
+            if let Some(info) = &l.run.last_export {
+                let p = PathBuf::from(&info.folder).join(naming::versioned(&info.stem, l.run.report_version + 1, ext));
+                return Ok(p.display().to_string());
+            }
+        }
+        let run = match &self.active {
+            Some(l) => l.run.clone(),
+            None => self.sample_run()?,
+        };
+        let (rel, stem) = self.run_names(&run, run.overall())?;
+        let folder = export::free_run_folder(&self.output_root(), &rel);
+        Ok(folder.join(naming::versioned(&stem, 1, ext)).display().to_string())
+    }
+
+    /// Run folder (relative) and file stem from Settings. With the flat
+    /// layout the folder takes the file stem.
+    fn run_names(&self, run: &Run, overall: OverallResult) -> AppResult<(String, String)> {
+        let s = &self.settings;
+        let folder = s.folder_layout.pattern().unwrap_or(&s.file_name_pattern);
+        Ok(report::names(run, overall, folder, &s.file_name_pattern).map_err(ExportError::from)?)
+    }
+
+    fn sample_run(&self) -> AppResult<Run> {
+        let header = RunHeader {
+            id: Uuid::nil(),
+            schema_version: SCHEMA_VERSION,
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            retest_of: None,
+            quick: false,
+            case: TestCase {
+                case_id: "TC-014".into(),
+                title: "Place an order as a guest".into(),
+                ..Default::default()
+            },
+            tester: if self.settings.tester.trim().is_empty() {
+                "Tester".into()
+            } else {
+                self.settings.tester.trim().to_string()
+            },
+            environment: Environment::default(),
+            source_file: None,
+        };
+        let first = testmate_core::eventlog::Event {
+            seq: 0,
+            at: self.clock.now(),
+            kind: Run::start(header),
+        };
+        Ok(Run::replay(std::slice::from_ref(&first))?)
+    }
+
+    /// Report-image options from Settings: the stamp text uses the capture
+    /// time in the chosen clock (F1 or fixed 12/24-hour).
+    fn stamp_text(&self, at: &Stamp) -> Option<(String, crate::settings::StampPosition)> {
+        let st = &self.settings;
+        if !st.stamp {
+            return None;
+        }
+        let mut style = (self.time_style)();
+        match st.stamp_clock {
+            StampClock::System => {}
+            StampClock::H24 => style.hour12 = false,
+            StampClock::H12 => style.hour12 = true,
+        }
+        Some((style.date_time_s(at), st.stamp_position))
+    }
+
+    /// Read the computer's time format each time a view is built (F1).
+    pub fn with_time_style(mut self, f: impl Fn() -> TimeStyle + Send + 'static) -> Self {
+        self.time_style = Box::new(f);
+        self
+    }
+
+    /// Replace "move to Trash" (tests use a temp folder and plain removal).
+    #[cfg(test)]
+    pub fn with_trasher(mut self, f: impl Fn(&Path) -> Result<(), String> + Send + 'static) -> Self {
+        self.trasher = Box::new(f);
+        self
+    }
+
+    /// Delete a run from Recent runs (F3): its export folder and its live
+    /// folder go to the OS Trash. The open run is refused. Returns the new list.
+    pub fn delete_run(&mut self, run_id: &str) -> AppResult<Vec<RecentRun>> {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|l| l.run.header.id.to_string() == run_id)
+        {
+            return Err(AppError::Other("Finish or close this run first.".into()));
+        }
+        let dir = self.run_dir(run_id)?;
+        if !dir.is_dir() {
+            return Err(AppError::UnknownRun);
+        }
+        let export = std::fs::read_to_string(dir.join(LOG_FILE))
+            .ok()
+            .and_then(|t| Run::replay(&read_log(&t).events).ok())
+            .and_then(|r| r.last_export)
+            .map(|e| PathBuf::from(e.folder))
+            // Only a folder this run exported to: its manifest names the run.
+            .filter(|f| {
+                std::fs::read_to_string(f.join(testmate_core::manifest::MANIFEST_FILE))
+                    .is_ok_and(|m| m.contains(run_id))
+            });
+        // Export folder first: if it fails, the run stays in the list.
+        for folder in export.iter().chain(std::iter::once(&dir)) {
+            (self.trasher)(folder)
+                .map_err(|e| AppError::Other(format!("Could not move {} to the Trash: {e}", folder.display())))?;
+        }
+        Ok(self.list_runs())
     }
 
     /// Replace the free-space probe (tests mock it).
@@ -459,7 +696,7 @@ impl Engine {
     /// A default quick-run title, `untitled_<date>_<time>` (AC-M02.1).
     pub fn quick_title(&self) -> String {
         let now = self.clock.now();
-        format!("untitled_{}_{}", timefmt::date(&now), timefmt::hhmm(&now))
+        format!("Quick run {}", (self.time_style)().clock(&now, false))
     }
 
     fn loaded(&self) -> AppResult<&Loaded> {
@@ -472,7 +709,7 @@ impl Engine {
 
     /// The open run, if any.
     pub fn current(&self) -> Option<RunView> {
-        self.active.as_ref().map(|l| view(&l.run))
+        self.active.as_ref().map(|l| view(&l.run, &(self.time_style)()))
     }
 
     /// Log an event, then apply it (check → append → apply).
@@ -602,7 +839,7 @@ impl Engine {
             .map_err(|e| AppError::Log(e.to_string()))?;
         let run = Run::replay(std::slice::from_ref(&first))?;
         self.active = Some(Loaded { run, writer });
-        Ok(view(&self.loaded()?.run))
+        Ok(view(&self.loaded()?.run, &(self.time_style)()))
     }
 
     // ---- resume, recent runs ----
@@ -618,7 +855,7 @@ impl Engine {
     pub fn open(&mut self, run_id: &str) -> AppResult<RunView> {
         if let Some(l) = &self.active {
             if l.run.header.id.to_string() == run_id {
-                return Ok(view(&l.run));
+                return Ok(view(&l.run, &(self.time_style)()));
             }
         }
         let dir = self.run_dir(run_id)?;
@@ -647,9 +884,21 @@ impl Engine {
                 rec.events.len()
             ));
         }
+        if rec.unknown_events > 0 {
+            let n = rec.unknown_events;
+            let note = format!(
+                "{n} saved action{} from a newer version of the app {} skipped. Update the app to see everything in this run.",
+                if n == 1 { "" } else { "s" },
+                if n == 1 { "was" } else { "were" },
+            );
+            recovered = Some(match recovered {
+                Some(r) => format!("{r} {note}"),
+                None => note,
+            });
+        }
         let writer = EventWriter::new(storage, run.last_seq + 1);
         self.active = Some(Loaded { run, writer });
-        let mut v = view(&self.loaded()?.run);
+        let mut v = view(&self.loaded()?.run, &(self.time_style)());
         v.notice = recovered;
         Ok(v)
     }
@@ -659,6 +908,7 @@ impl Engine {
         let Ok(rd) = std::fs::read_dir(&self.runs_dir) else {
             return Vec::new();
         };
+        let style = (self.time_style)();
         let mut out: Vec<RecentRun> = rd
             .flatten()
             .filter_map(|e| {
@@ -677,7 +927,10 @@ impl Engine {
                     run_id: run.header.id,
                     case_id: run.header.case.case_id.clone(),
                     title: run.header.case.title.clone(),
-                    started_at: timefmt::display(&run.started_at),
+                    started_at: style.date_time(&run.started_at),
+                    steps: run.steps.len(),
+                    screenshots: run.image_count(),
+                    reports: run.report_version,
                     state,
                     overall: (!run.is_active()).then(|| overall_word(run.overall())),
                     started_ms: run.started_at.utc_ms,
@@ -712,34 +965,58 @@ impl Engine {
         let info = run.last_export.as_ref().ok_or(AppError::NotExported)?;
         let folder = PathBuf::from(&info.folder);
         let pdf = folder.join(naming::versioned(&info.stem, run.report_version, "pdf"));
-        Ok((folder, pdf))
+        let docx = folder.join(naming::versioned(&info.stem, run.report_version, "docx"));
+        // With PDF turned off in Settings, the Word file is the report.
+        let report = if pdf.exists() || !docx.exists() { pdf } else { docx };
+        Ok((folder, report))
     }
 
     // ---- the capture loop ----
 
-    /// Capture one image for the current step (M5). In a quick run a
-    /// capture with no current step first adds a step (AC-M02.2).
+    /// Capture full screen as Settings say (one image, or one per screen
+    /// with "All screens") into the current step (AC-M05.1).
     pub fn capture<C: Capturer<Error = CaptureError>>(&mut self, cap: &mut C) -> AppResult<CaptureOutcome> {
+        let mode = if self.settings.capture_screen == crate::settings::ScreenChoice::All {
+            CaptureMode::AllScreens
+        } else {
+            CaptureMode::FullScreen
+        };
+        self.capture_as(cap, mode)
+    }
+
+    /// Ok when Capture may run now (an active run with a step, or a Quick run).
+    pub fn can_capture(&self) -> AppResult<()> {
+        let l = self.loaded()?;
+        if !l.run.is_active() {
+            return Err(RunError::Ended.into());
+        }
+        if !l.run.header.quick && l.run.current_step().is_none() {
+            return Err(RunError::NoSuchStep.into());
+        }
+        Ok(())
+    }
+
+    /// Capture with `mode`, recorded on each image. Every image the capturer
+    /// returns becomes evidence of the current step, in display order.
+    pub fn capture_as<C: Capturer<Error = CaptureError>>(
+        &mut self,
+        cap: &mut C,
+        mode: CaptureMode,
+    ) -> AppResult<CaptureOutcome> {
+        self.can_capture()?;
         let (dir, quick) = {
             let l = self.loaded()?;
-            if !l.run.is_active() {
-                return Err(RunError::Ended.into());
-            }
-            if !l.run.header.quick && l.run.current_step().is_none() {
-                return Err(RunError::NoSuchStep.into());
-            }
             (l.dir().to_path_buf(), l.run.header.quick)
         };
         let warning = self.check_space(&dir)?;
-        let img = cap
-            .capture(&CaptureRequest {
-                mode: CaptureMode::FullScreen,
-                delay_ms: 0,
-                region: None,
-            })?
-            .into_iter()
-            .next()
-            .ok_or(CaptureError::NoMonitor)?;
+        let images = cap.capture(&CaptureRequest {
+            mode,
+            delay_ms: 0,
+            region: None,
+        })?;
+        if images.is_empty() {
+            return Err(CaptureError::NoMonitor.into());
+        }
         if quick && self.run()?.needs_step_for_capture() {
             let run = self.run()?;
             let n = run.steps.len() + 1;
@@ -748,37 +1025,209 @@ impl Engine {
             self.commit(kind)?;
         }
         let step_id = self.run()?.current_step().ok_or(RunError::NoSuchStep)?.step_id;
-        let (attempt, k) = self.run()?.next_image(step_id)?;
-        let rel = naming::image_name(&step_id, k);
+        let mut previous = self.run()?.images_of(step_id).last().map(|e| e.sha256.clone());
+        let mut first: Option<(Uuid, Option<Uuid>)> = None;
+        let mut figs = Vec::new();
+        let mut mostly_black = false;
+        for img in images {
+            let (attempt, k) = self.run()?.next_image(step_id)?;
+            let rel = naming::image_name(&step_id, k);
+            let prev_id = self.run()?.images_of(step_id).last().map(|e| e.id);
+            let l = self.active.as_mut().ok_or(AppError::NoRun)?;
+            mostly_black |= img.mostly_black;
+            let sha256 = l.writer.storage_mut().write_new_hashed(&rel, &img.png)?;
+            let id = Uuid::new_v4();
+            let duplicate_of = prev_id.filter(|_| previous.as_deref() == Some(sha256.as_str()));
+            previous = Some(sha256.clone());
+            let kind = l.run.add_evidence(Evidence {
+                id,
+                step_id,
+                attempt,
+                file: rel,
+                kind: EvidenceKind::Screenshot,
+                captured_at: img.shutter,
+                mode: Some(mode),
+                display_id: Some(img.display_id).filter(|d| !d.is_empty()),
+                rect: Some(img.rect),
+                scale: Some(img.scale),
+                sha256,
+                imported: false,
+                import_source: None,
+                removed: false,
+                excluded_from_upload: false,
+                api: None,
+                console_entries: None,
+            })?;
+            self.commit(kind)?;
+            if first.is_none() {
+                first = Some((id, duplicate_of));
+            }
+            if let Some((n, k)) = self.run()?.figure_of(id) {
+                figs.push(format!("{n}.{k}"));
+            }
+        }
+        let (evidence_id, duplicate_of) = first.ok_or(CaptureError::NoMonitor)?;
+        let fig = figs.first().cloned().unwrap_or_default();
+        let run = self.run()?;
+        Ok(CaptureOutcome {
+            run: view(run, &(self.time_style)()),
+            toast: if mostly_black {
+                crate::capture::MOSTLY_BLACK_MESSAGE.to_string()
+            } else if duplicate_of.is_some() {
+                "Same as the previous screenshot".to_string()
+            } else if figs.len() > 1 {
+                format!(
+                    "Saved Fig {}–{} ({} screens)",
+                    fig,
+                    figs.last().cloned().unwrap_or_default(),
+                    figs.len()
+                )
+            } else {
+                format!("Saved Fig {fig}")
+            },
+            warning,
+            duplicate_of,
+            mostly_black,
+            evidence_id,
+            fig,
+        })
+    }
+
+    /// `api_attach`: save the chosen calls (`files/step-<id>_api-K.json`) and,
+    /// with `console`, the console entries from 30 s before the first call to
+    /// 5 s after the last (`files/step-<id>_console.txt`) as evidence of the
+    /// step (spec I4). Their hashes go in the manifest at export.
+    pub fn attach_api(
+        &mut self,
+        step_id: &str,
+        calls: &[testmate_core::api::CallRecord],
+        console: Option<&testmate_core::api::Ring<testmate_core::api::ConsoleRecord>>,
+    ) -> AppResult<RunView> {
+        let id = Self::step_uuid(step_id)?;
+        if calls.is_empty() && console.is_none() {
+            return Err(AppError::Other("Choose at least one call to attach.".into()));
+        }
+        let style = (self.time_style)();
+        let now = self.clock.now();
+        for c in calls {
+            let (attempt, _) = self.run()?.next_image(id)?;
+            let k = self
+                .run()?
+                .evidence
+                .iter()
+                .filter(|e| e.step_id == id && e.kind == EvidenceKind::Api)
+                .count() as u32
+                + 1;
+            let rel = naming::api_name(&id, k);
+            let pretty = serde_json::from_str::<serde_json::Value>(&c.json)
+                .and_then(|v| serde_json::to_string_pretty(&v))
+                .unwrap_or_else(|_| c.json.clone());
+            let api = testmate_core::model::ApiInfo {
+                method: c.head.method.clone(),
+                url: c.head.url.clone(),
+                status: c.head.status,
+                error: c.head.error.clone(),
+                at_ms: c.at_ms,
+            };
+            self.add_file_evidence(
+                id,
+                attempt,
+                rel,
+                pretty.as_bytes(),
+                EvidenceKind::Api,
+                Some(api),
+                None,
+                now,
+            )?;
+        }
+        if let Some(ring) = console {
+            let to = calls.iter().map(|c| c.at_ms).max().unwrap_or(now.utc_ms) + 5_000;
+            let from = calls.iter().map(|c| c.at_ms).min().unwrap_or(now.utc_ms) - 30_000;
+            let entries = testmate_core::api::console_window(ring, from, to);
+            let mut text = String::new();
+            for e in &entries {
+                let at = Stamp {
+                    utc_ms: e.at_ms,
+                    utc_offset_min: now.utc_offset_min,
+                    monotonic_ms: 0,
+                };
+                let place = match (&e.entry.url, e.entry.line) {
+                    (Some(u), Some(l)) => format!("  ({u}:{})", l + 1),
+                    (Some(u), None) => format!("  ({u})"),
+                    _ => String::new(),
+                };
+                text.push_str(&format!(
+                    "{}  {:<7} {:<10} {}{place}\n",
+                    style.time_s(&at),
+                    e.entry.level,
+                    e.entry.source,
+                    e.entry.text.replace('\n', "\n    ")
+                ));
+            }
+            if entries.is_empty() {
+                text.push_str("No console errors or warnings in this time window.\n");
+            }
+            let (attempt, _) = self.run()?.next_image(id)?;
+            let n = self
+                .run()?
+                .evidence
+                .iter()
+                .filter(|e| e.step_id == id && e.kind == EvidenceKind::Console)
+                .count();
+            let rel = if n == 0 {
+                naming::console_name(&id)
+            } else {
+                naming::console_name(&id).replace("_console.txt", &format!("_console-{}.txt", n + 1))
+            };
+            let count = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+            self.add_file_evidence(
+                id,
+                attempt,
+                rel,
+                text.as_bytes(),
+                EvidenceKind::Console,
+                None,
+                Some(count),
+                now,
+            )?;
+        }
+        Ok(view(self.run()?, &style))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_file_evidence(
+        &mut self,
+        step_id: Uuid,
+        attempt: u32,
+        rel: String,
+        bytes: &[u8],
+        kind: EvidenceKind,
+        api: Option<testmate_core::model::ApiInfo>,
+        console_entries: Option<u32>,
+        at: Stamp,
+    ) -> AppResult<()> {
         let l = self.active.as_mut().ok_or(AppError::NoRun)?;
-        let sha256 = l.writer.storage_mut().write_new_hashed(&rel, &img.png)?;
-        let id = Uuid::new_v4();
-        let kind = l.run.add_evidence(Evidence {
-            id,
+        let sha256 = l.writer.storage_mut().write_new_hashed(&rel, bytes)?;
+        let ev = l.run.add_evidence(Evidence {
+            id: Uuid::new_v4(),
             step_id,
             attempt,
             file: rel,
-            kind: EvidenceKind::Screenshot,
-            captured_at: img.shutter,
-            mode: Some(CaptureMode::FullScreen),
-            display_id: Some(img.display_id).filter(|d| !d.is_empty()),
-            rect: Some(img.rect),
-            scale: Some(img.scale),
+            kind,
+            captured_at: at,
+            mode: None,
+            display_id: None,
+            rect: None,
+            scale: None,
             sha256,
             imported: false,
             import_source: None,
             removed: false,
             excluded_from_upload: false,
+            api,
+            console_entries,
         })?;
-        self.commit(kind)?;
-        let run = self.run()?;
-        let fig = run.figure_of(id).map_or_else(String::new, |(n, k)| format!("{n}.{k}"));
-        Ok(CaptureOutcome {
-            run: view(run),
-            toast: format!("Saved Fig {fig}"),
-            warning,
-            fig,
-        })
+        self.commit(ev)
     }
 
     fn step_uuid(s: &str) -> AppResult<Uuid> {
@@ -802,7 +1251,7 @@ impl Engine {
         }
         let kind = run.set_step_text(id, text)?;
         self.commit(kind)?;
-        Ok(view(self.run()?))
+        Ok(view(self.run()?, &(self.time_style)()))
     }
 
     /// `review_set_status`: correct a status in Review (same rules as Pass/Fail/…).
@@ -810,14 +1259,14 @@ impl Engine {
         let id = Self::step_uuid(step_id)?;
         let kind = self.run()?.correct_status(id, status, input)?;
         self.commit(kind)?;
-        Ok(view(self.run()?))
+        Ok(view(self.run()?, &(self.time_style)()))
     }
 
     pub fn set_status(&mut self, step_id: &str, status: StepStatus, input: ResultInput) -> AppResult<RunView> {
         let id = Self::step_uuid(step_id)?;
         let kind = self.run()?.set_status(id, status, input)?;
         self.commit(kind)?;
-        Ok(view(self.run()?))
+        Ok(view(self.run()?, &(self.time_style)()))
     }
 
     /// Retry step (AC-M06.3).
@@ -825,7 +1274,7 @@ impl Engine {
         let id = self.run()?.current_step().ok_or(RunError::NoSuchStep)?.step_id;
         let kind = self.run()?.retry_step(id)?;
         self.commit(kind)?;
-        Ok(view(self.run()?))
+        Ok(view(self.run()?, &(self.time_style)()))
     }
 
     /// `run_add_step` with an optional `afterStepId` (Review "＋ Add a step
@@ -853,14 +1302,14 @@ impl Engine {
         let after = after.or_else(|| run.current_step().map(|s| s.step_id));
         let kind = run.add_step(after, text.to_string())?;
         self.commit(kind)?;
-        Ok(view(self.run()?))
+        Ok(view(self.run()?, &(self.time_style)()))
     }
 
     /// ‹ › navigation.
     pub fn navigate(&mut self, index: usize) -> AppResult<RunView> {
         let kind = self.run()?.navigate(index)?;
         self.commit(kind)?;
-        Ok(view(self.run()?))
+        Ok(view(self.run()?, &(self.time_style)()))
     }
 
     /// Stop run, from the bar (None) or from the Fail panel (the failed
@@ -878,7 +1327,7 @@ impl Engine {
         };
         let kind = self.run()?.stop(from)?;
         self.commit(kind)?;
-        Ok(view(self.run()?))
+        Ok(view(self.run()?, &(self.time_style)()))
     }
 
     /// Finish run (before the last step it works as Stop run).
@@ -894,13 +1343,49 @@ impl Engine {
             None => run.add_step(run.steps.last().map(|s| s.step_id), String::new())?,
         };
         self.commit(kind)?;
-        Ok(view(self.run()?))
+        Ok(view(self.run()?, &(self.time_style)()))
+    }
+
+    /// `step_delete`: delete a step in Review (F2); its images leave the run.
+    pub fn delete_step(&mut self, step_id: &str) -> AppResult<RunView> {
+        let id = Self::step_uuid(step_id)?;
+        let kind = self.run()?.delete_step(id)?;
+        self.commit(kind)?;
+        Ok(view(self.run()?, &(self.time_style)()))
     }
 
     pub fn finish(&mut self) -> AppResult<RunView> {
+        // Check first, so a refused Finish deletes nothing.
+        self.run()?.finish()?;
+        // G4: a Quick run drops empty placeholder steps (Not run, no images).
+        let run = self.run()?;
+        let empty: Vec<Uuid> = if run.header.quick {
+            run.steps
+                .iter()
+                .filter(|s| s.status() == StepStatus::NotRun && run.images_of(s.step_id).next().is_none())
+                .map(|s| s.step_id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut removed = 0;
+        for id in empty {
+            if let Ok(kind) = self.run()?.delete_step(id) {
+                self.commit(kind)?;
+                removed += 1;
+            }
+        }
         let kind = self.run()?.finish()?;
         self.commit(kind)?;
-        Ok(view(self.run()?))
+        if removed > 0 {
+            let mut v = view(self.run()?, &(self.time_style)());
+            v.notice = Some(format!(
+                "Removed {removed} empty step{}",
+                if removed == 1 { "" } else { "s" }
+            ));
+            return Ok(v);
+        }
+        Ok(view(self.run()?, &(self.time_style)()))
     }
 
     /// Remove an image in Review; the file stays (EC-7.01).
@@ -908,7 +1393,7 @@ impl Engine {
         let id = Uuid::parse_str(evidence_id).map_err(|_| AppError::NoImage)?;
         let kind = self.run()?.remove_evidence(id)?;
         self.commit(kind)?;
-        Ok(view(self.run()?))
+        Ok(view(self.run()?, &(self.time_style)()))
     }
 
     /// A small PNG data URL of an image, for Review (CSP allows `data:`).
@@ -951,11 +1436,14 @@ impl Engine {
                 needs_confirm: NotRunCount { not_run },
             });
         }
-        std::fs::create_dir_all(&self.results_dir).map_err(|e| ExportError::Io {
-            path: self.results_dir.clone(),
+        let root = self.output_root();
+        std::fs::create_dir_all(&root).map_err(|e| ExportError::Io {
+            path: root.clone(),
             source: e,
         })?;
-        let warning = self.check_space(&self.results_dir)?;
+        let warning = self.check_space(&root)?;
+        let (want_docx, want_pdf) = (self.settings.format_docx, self.settings.format_pdf);
+        let jpeg = self.settings.report_image_format == ReportImages::Jpeg90;
         let l = self.loaded()?;
         let run = l.run.clone();
         let live = l.dir().to_path_buf();
@@ -969,8 +1457,8 @@ impl Engine {
                 (f, info.stem.clone())
             }
             None => {
-                let (rel, stem) = report::default_names(&run, overall).map_err(ExportError::from)?;
-                (export::create_run_folder(&self.results_dir, &rel)?, stem)
+                let (rel, stem) = self.run_names(&run, overall)?;
+                (export::create_run_folder(&root, &rel)?, stem)
             }
         };
         // Report version; an existing file (for example open in Word) moves to the next one (EC-8.02).
@@ -984,6 +1472,7 @@ impl Engine {
         // Originals: verified against the capture checksum, copied byte for byte.
         let out = FsStorage::new(&folder);
         let mut renditions = Renditions::new();
+        let mut consoles = export::Consoles::new();
         for e in run.evidence.iter().filter(|e| !e.removed) {
             let src = FsStorage::new(&live).resolve(&e.file)?;
             let bytes = std::fs::read(&src).map_err(export::io_at(&src))?;
@@ -994,22 +1483,36 @@ impl Engine {
             if !dst.exists() {
                 write_file_atomic(&dst, &bytes, false)?;
             }
-            renditions.insert(e.id, export::rendition(&e.file, &bytes)?);
+            if e.kind == EvidenceKind::Console {
+                consoles.insert(e.id, String::from_utf8_lossy(&bytes).into_owned());
+            }
+            if e.is_image() {
+                let opts = export::RenditionOptions {
+                    stamp: self.stamp_text(&e.captured_at),
+                };
+                renditions.insert(e.id, export::rendition(&e.file, &bytes, &opts)?);
+            }
         }
 
-        let model = Report::from_run(&run, self.clock.now(), version);
-        let docx_name = naming::versioned(&stem, version, "docx");
-        let pdf_name = naming::versioned(&stem, version, "pdf");
-        write_file_atomic(
-            &folder.join(&docx_name),
-            &export::docx::render(&model, &renditions)?,
-            false,
-        )?;
-        write_file_atomic(
-            &folder.join(&pdf_name),
-            &export::pdf::render(&model, &renditions)?,
-            false,
-        )?;
+        let model = Report::from_run(&run, self.clock.now(), version, &(self.time_style)());
+        let mut docx_name = String::new();
+        let mut pdf_name = String::new();
+        if want_docx {
+            docx_name = naming::versioned(&stem, version, "docx");
+            write_file_atomic(
+                &folder.join(&docx_name),
+                &export::docx::render(&model, &renditions, &consoles, jpeg)?,
+                false,
+            )?;
+        }
+        if want_pdf {
+            pdf_name = naming::versioned(&stem, version, "pdf");
+            write_file_atomic(
+                &folder.join(&pdf_name),
+                &export::pdf::render(&model, &renditions, &consoles, jpeg)?,
+                false,
+            )?;
+        }
 
         self.commit(EventKind::ExportDone {
             result: run.first_export_result.unwrap_or(overall),
@@ -1027,14 +1530,18 @@ impl Engine {
 
         Ok(ExportResult::Done(Box::new(ExportView {
             folder: folder.to_string_lossy().into_owned(),
-            report_name: pdf_name.clone(),
+            report_name: if pdf_name.is_empty() {
+                docx_name.clone()
+            } else {
+                pdf_name.clone()
+            },
             docx: docx_name,
             pdf: pdf_name,
             version,
             files: manifest.files.len() + 1,
             overall: overall_word(run.overall()),
             warning,
-            run: view(run),
+            run: view(run, &(self.time_style)()),
         })))
     }
 }

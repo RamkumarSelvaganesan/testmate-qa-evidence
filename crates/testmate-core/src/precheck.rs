@@ -252,9 +252,10 @@ pub fn checks_for(platform: Platform) -> Vec<Check> {
         id: CheckId::CompanionExtension,
         title: "Testmate browser extension",
         need: Need::ForFeature(Feature::ApiEvidence),
-        fix: Fix::OpenStore {
-            name: "Chrome Web Store",
-            url: "https://chromewebstore.google.com/",
+        // Free and self-installed (spec I6): copy the bundled extension and
+        // show the "Load unpacked" steps.
+        fix: Fix::AppAction {
+            action: "installExtension",
         },
     });
     v.push(Check {

@@ -29,6 +29,8 @@ pub enum RunError {
     NoSuchEvidence,
     #[error("there is no step {0}")]
     NoSuchIndex(usize),
+    #[error("a run needs at least one step")]
+    LastStep,
     #[error("the run is still active")]
     StillActive,
     #[error("a step needs a name")]
@@ -42,6 +44,15 @@ pub struct ExportInfo {
     pub folder: String,
     /// File stem fixed at the first export, for example `TC-014_Place-an-order_Failed_2026-12-18_1441`.
     pub stem: String,
+}
+
+/// A step deleted in Review, kept for the report audit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeletedStep {
+    pub text: String,
+    pub at: Stamp,
+    /// Images that left the run with it.
+    pub images: usize,
 }
 
 /// Run lifecycle state.
@@ -72,6 +83,8 @@ pub struct Run {
     pub changed_since_export: bool,
     /// Times the run was reopened after it ended, oldest first.
     pub reopened_at: Vec<Stamp>,
+    /// Steps deleted in Review, oldest first.
+    pub deleted_steps: Vec<DeletedStep>,
     pub last_seq: u64,
 }
 
@@ -117,6 +130,7 @@ impl Run {
             report_version: 0,
             changed_since_export: false,
             reopened_at: Vec::new(),
+            deleted_steps: Vec::new(),
             last_seq: first.seq,
         };
         for ev in it {
@@ -162,12 +176,14 @@ impl Run {
 
     /// Evidence still attached (not removed) to a step, in capture order.
     pub fn images_of(&self, step_id: Uuid) -> impl Iterator<Item = &Evidence> {
-        self.evidence.iter().filter(move |e| e.step_id == step_id && !e.removed)
+        self.evidence
+            .iter()
+            .filter(move |e| e.step_id == step_id && !e.removed && e.is_image())
     }
 
     /// Images kept in the whole run.
     pub fn image_count(&self) -> usize {
-        self.evidence.iter().filter(|e| !e.removed).count()
+        self.evidence.iter().filter(|e| !e.removed && e.is_image()).count()
     }
 
     /// Move the cursor with ‹ › (EC-5.05).
@@ -216,6 +232,15 @@ impl Run {
             StepStatus::Skipped if !non_empty(&input.reason) => Err(RunError::ReasonRequired),
             _ => Ok(()),
         }
+    }
+
+    /// Delete a step (Review), active or ended. The only step left stays.
+    pub fn delete_step(&self, step_id: Uuid) -> Result<EventKind, RunError> {
+        self.step_index(step_id)?;
+        if self.steps.len() <= 1 {
+            return Err(RunError::LastStep);
+        }
+        Ok(EventKind::StepDeleted { step_id })
     }
 
     /// Continue testing an ended run (Stopped or Finished). Statuses are kept.
@@ -533,6 +558,28 @@ impl Run {
                 self.state = RunState::Finished;
                 self.ended_at = Some(ev.at);
             }
+            EventKind::StepDeleted { step_id } => {
+                if let Ok(i) = self.step_index(*step_id) {
+                    let step = self.steps.remove(i);
+                    let mut images = 0;
+                    for e in self.evidence.iter_mut().filter(|e| e.step_id == *step_id) {
+                        if !e.removed {
+                            images += 1;
+                        }
+                        e.removed = true;
+                    }
+                    self.deleted_steps.push(DeletedStep {
+                        text: step.text,
+                        at: ev.at,
+                        images,
+                    });
+                    // The current step deleted: the next one, else the previous one.
+                    if i < self.cursor || (i == self.cursor && i == self.steps.len()) {
+                        self.cursor = self.cursor.saturating_sub(1);
+                    }
+                    self.changed_since_export = self.report_version > 0;
+                }
+            }
             EventKind::RunReopened => {
                 self.state = RunState::Active;
                 self.ended_at = None;
@@ -555,7 +602,7 @@ impl Run {
                     });
                 }
             }
-            EventKind::ClockChanged { .. } | EventKind::DisplayChanged => {}
+            EventKind::ClockChanged { .. } | EventKind::DisplayChanged | EventKind::Unknown => {}
         }
     }
 }
@@ -950,6 +997,55 @@ mod tests {
         d.exec(e);
         let old = Run::replay(&d.log).unwrap();
         assert!(old.reopened_at.is_empty() && !old.is_active());
+    }
+
+    #[test]
+    fn delete_step_moves_the_cursor_and_keeps_one_step_ec_f2() {
+        let mut d = Driver::new(header(false, &["a", "b", "c"]));
+        let (a, b, c) = (d.id(0), d.id(1), d.id(2));
+        d.exec(EventKind::Navigated { index: 1 });
+        // Current step deleted: the next one becomes current.
+        let e = d.run.delete_step(b).unwrap();
+        d.exec(e);
+        assert_eq!((d.run.steps.len(), d.run.cursor, d.run.steps[1].step_id), (2, 1, c));
+        // The last step, current: the previous one becomes current.
+        let e = d.run.delete_step(c).unwrap();
+        d.exec(e);
+        assert_eq!((d.run.steps.len(), d.run.cursor), (1, 0));
+        assert_eq!(d.run.delete_step(a), Err(RunError::LastStep));
+        assert_eq!(d.run.deleted_steps.len(), 2);
+        assert_eq!(d.run.deleted_steps[0].text, "b");
+        assert_eq!(Run::replay(&d.log).unwrap(), d.run);
+    }
+
+    #[test]
+    fn delete_before_the_cursor_and_after_export() {
+        let mut d = Driver::new(header(false, &["a", "b", "c"]));
+        let a = d.id(0);
+        d.exec(EventKind::Navigated { index: 2 });
+        let e = d.run.finish().unwrap();
+        d.exec(e);
+        d.exec(EventKind::ExportDone {
+            result: OverallResult::Incomplete,
+            version: 1,
+            folder: Some("f".into()),
+            stem: Some("s".into()),
+        });
+        let e = d.run.delete_step(a).unwrap();
+        d.exec(e);
+        assert_eq!(d.run.cursor, 1, "still on step c");
+        assert!(d.run.changed_since_export, "allowed after the run ended");
+    }
+
+    #[test]
+    fn old_log_has_no_deleted_steps() {
+        let d = Driver::new(header(false, &["a"]));
+        let line = serde_json::to_string(&d.log[0]).unwrap();
+        let rec = crate::eventlog::read_log(&format!("{line}\n"));
+        let run = Run::replay(&rec.events).unwrap();
+        assert!(run.deleted_steps.is_empty());
+        let ev = serde_json::to_string(&EventKind::StepDeleted { step_id: d.id(0) }).unwrap();
+        assert!(ev.contains("stepDeleted"), "{ev}");
     }
 
     #[test]

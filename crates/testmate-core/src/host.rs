@@ -45,6 +45,8 @@ pub struct CapturedImage {
     pub display_id: String,
     pub rect: Rect,
     pub scale: f32,
+    /// Over 99% of pixels are black (AC-M05.N1), measured on the raw pixels.
+    pub mostly_black: bool,
 }
 
 pub trait Capturer {

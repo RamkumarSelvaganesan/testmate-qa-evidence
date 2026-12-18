@@ -4,8 +4,8 @@
 //! PDF/A-2b is not produced yet.
 
 use printpdf::{
-    Color, FontId, Mm, Op, ParsedFont, PdfDocument, PdfFontHandle, PdfPage, PdfSaveOptions, Point, Pt, RawImage, Rgb,
-    TextItem, XObjectTransform,
+    Color, FontId, ImageCompression, ImageOptimizationOptions, Mm, Op, ParsedFont, PdfDocument, PdfFontHandle, PdfPage,
+    PdfSaveOptions, Point, Pt, RawImage, Rgb, TextItem, XObjectTransform,
 };
 use testmate_core::model::{OverallResult, StepStatus};
 use testmate_core::report::Report;
@@ -191,6 +191,36 @@ impl Writer {
         }
     }
 
+    /// One table row: each cell wraps inside its column; the row is as tall
+    /// as its tallest cell. Bold for the header row; a status cell keeps its colour.
+    fn table_row(&mut self, cols: &[f32], cells: &[(&str, u32)], header: bool) {
+        let size = 10.0;
+        let lh = size * 1.4;
+        let font = if header { &self.bold } else { &self.regular };
+        let wrapped: Vec<Vec<String>> = cells
+            .iter()
+            .zip(cols)
+            .map(|((t, _), w)| wrap(font, t, size, w - 6.0))
+            .collect();
+        let lines = wrapped.iter().map(Vec::len).max().unwrap_or(1);
+        self.ensure(lh * lines as f32 + 4.0);
+        let top = self.y;
+        let mut x = MARGIN;
+        for (((_, color), w), cell) in cells.iter().zip(cols).zip(&wrapped) {
+            // Status words are bold so the colour reads as a badge.
+            let f = if header || *color != INK {
+                &self.bold
+            } else {
+                &self.regular
+            };
+            for (i, line) in cell.iter().enumerate() {
+                Self::draw(&mut self.ops, f, line, size, x, top - lh * (i as f32 + 1.0), *color);
+            }
+            x += w;
+        }
+        self.y = top - lh * lines as f32 - 4.0;
+    }
+
     fn gap(&mut self, h: f32) {
         self.y -= h;
     }
@@ -233,7 +263,7 @@ impl Writer {
         Ok(())
     }
 
-    fn finish(mut self, header: &str, footer: &str) -> Vec<u8> {
+    fn finish(mut self, header: &str, footer: &str, jpeg: bool) -> Vec<u8> {
         if !self.ops.is_empty() || self.pages.is_empty() {
             self.pages.push(std::mem::take(&mut self.ops));
         }
@@ -253,16 +283,43 @@ impl Writer {
             Self::draw(&mut ops, &self.regular, &f, 8.0, MARGIN, MARGIN - 14.0, MUTED);
             pages.push(PdfPage::new(Mm(210.0), Mm(297.0), ops));
         }
-        self.doc
-            .with_pages(pages)
-            .save(&PdfSaveOptions::default(), &mut Vec::new())
+        self.doc.with_pages(pages).save(&save_options(jpeg), &mut Vec::new())
+    }
+}
+
+/// Save options. printpdf's defaults shrink every image to about 2 MB of
+/// raw pixels, which blurs screen text; here images keep their size and are
+/// stored lossless (Flate) or, when asked, as JPEG 90.
+fn save_options(jpeg: bool) -> PdfSaveOptions {
+    PdfSaveOptions {
+        image_optimization: Some(ImageOptimizationOptions {
+            quality: jpeg.then_some(0.9),
+            max_image_size: None,
+            dither_greyscale: Some(false),
+            convert_to_greyscale: Some(false),
+            auto_optimize: Some(false),
+            format: Some(if jpeg {
+                ImageCompression::Jpeg
+            } else {
+                ImageCompression::Flate
+            }),
+        }),
+        ..PdfSaveOptions::default()
     }
 }
 
 /// Render the report as PDF bytes.
-pub fn render(report: &Report, images: &Renditions) -> Result<Vec<u8>, ExportError> {
+///
+/// Images keep their full resolution; with `jpeg` they are stored as JPEG
+/// quality 90 (Settings: report images), otherwise lossless.
+pub fn render(
+    report: &Report,
+    images: &Renditions,
+    consoles: &super::Consoles,
+    jpeg: bool,
+) -> Result<Vec<u8>, ExportError> {
     let r = report;
-    let title = format!("{} {}", r.case_id, r.title);
+    let title = r.heading();
     let mut w = Writer::new(&title)?;
 
     // ---- Cover ----
@@ -275,7 +332,8 @@ pub fn render(report: &Report, images: &Renditions) -> Result<Vec<u8>, ExportErr
         overall_color(r.overall),
     );
     w.para(None, &r.counts_line(), 11.0, false, MUTED);
-    for line in &r.reopened {
+    w.para(None, &r.zone_line, 10.0, false, MUTED);
+    for line in r.reopened.iter().chain(&r.deleted_steps) {
         w.para(None, line, 10.0, false, MUTED);
     }
     w.gap(8.0);
@@ -298,24 +356,30 @@ pub fn render(report: &Report, images: &Renditions) -> Result<Vec<u8>, ExportErr
     for (k, v) in &r.environment {
         w.para(Some(k), v, 11.0, false, INK);
     }
+    if let Some(line) = r.not_recorded_line() {
+        w.para(None, &line, 10.0, false, MUTED);
+    }
 
     // ---- Summary ----
     w.gap(10.0);
     w.para(None, "Summary", 14.0, true, INK);
+    w.gap(4.0);
+    let cols = [24.0, CONTENT_W - 24.0 - 80.0 - 50.0, 80.0, 50.0];
+    w.table_row(
+        &cols,
+        &[("#", INK), ("Step", INK), ("Result", INK), ("Images", INK)],
+        true,
+    );
     for s in &r.steps {
-        let n = s.images.len();
-        w.para(
-            None,
-            &format!(
-                "{}. {} · {} · {n} image{}",
-                s.number,
-                s.text,
-                s.status.as_str(),
-                if n == 1 { "" } else { "s" }
-            ),
-            10.5,
+        w.table_row(
+            &cols,
+            &[
+                (&s.number.to_string(), INK),
+                (&s.text, INK),
+                (s.status.as_str(), status_color(s.status)),
+                (&s.images.len().to_string(), INK),
+            ],
             false,
-            INK,
         );
     }
 
@@ -385,6 +449,40 @@ pub fn render(report: &Report, images: &Renditions) -> Result<Vec<u8>, ExportErr
         if s.images.is_empty() {
             w.para(None, "No images for this step.", 10.0, false, MUTED);
         }
+        if !s.api_calls.is_empty() {
+            w.gap(6.0);
+            w.para(None, "API calls", 11.0, true, INK);
+            let cols = [50.0, CONTENT_W - 230.0, 70.0, 110.0];
+            w.table_row(
+                &cols,
+                &[("Method", INK), ("URL", INK), ("Status", INK), ("When", INK)],
+                true,
+            );
+            for c in &s.api_calls {
+                let failed = !c.status.chars().all(|ch| ch.is_ascii_digit()) || c.status.starts_with(['4', '5']);
+                let color = if failed { 0xc8322e } else { INK };
+                w.table_row(
+                    &cols,
+                    &[(&c.method, INK), (&c.url, INK), (&c.status, color), (&c.when, INK)],
+                    false,
+                );
+            }
+            w.para(
+                None,
+                "Full requests and responses (masked) are in the files folder.",
+                9.0,
+                false,
+                MUTED,
+            );
+        }
+        if let Some(c) = &s.console {
+            w.gap(6.0);
+            w.para(None, &format!("Console ({} entries)", c.entries), 11.0, true, INK);
+            let body = consoles.get(&c.evidence_id).map(String::as_str).unwrap_or("");
+            for line in super::console_excerpt(body, &c.file) {
+                w.para(None, &line, 8.0, false, INK);
+            }
+        }
     }
 
     // ---- Audit ----
@@ -412,7 +510,7 @@ pub fn render(report: &Report, images: &Renditions) -> Result<Vec<u8>, ExportErr
     }
 
     let footer = format!("Run {} · Generated {}", r.run_id, r.generated);
-    Ok(w.finish(&title, &footer))
+    Ok(w.finish(&title, &footer, jpeg))
 }
 
 #[cfg(test)]

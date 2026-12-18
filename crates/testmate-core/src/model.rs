@@ -179,6 +179,16 @@ pub struct StatusChange {
 }
 
 impl Step {
+    /// Blocked by the app when an earlier failure stopped the run (not a
+    /// status the tester chose: those always carry an actual result).
+    pub fn auto_blocked(&self) -> bool {
+        self.attempts.last().is_some_and(|a| {
+            a.status == StepStatus::Blocked
+                && a.blocked_category == Some(BlockedCategory::BlockedByFailure)
+                && a.actual.is_none()
+        })
+    }
+
     pub fn from_spec(spec: &StepSpec) -> Self {
         Step {
             step_id: Uuid::new_v4(),
@@ -212,6 +222,9 @@ pub enum EvidenceKind {
     File,
     Api,
     Console,
+    /// A kind added by a later version: kept in the log, left out of reports.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,6 +274,35 @@ pub struct Evidence {
     pub removed: bool,
     #[serde(default)]
     pub excluded_from_upload: bool,
+    /// For API evidence: what the report table shows (spec I4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<ApiInfo>,
+    /// For console evidence: how many entries the file holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub console_entries: Option<u32>,
+}
+
+/// One attached API call, as listed in the report (spec I4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiInfo {
+    pub method: String,
+    /// Masked URL.
+    pub url: String,
+    /// HTTP status, 0 when there was no response.
+    pub status: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// When the call started, on the app's clock (ms since the Unix epoch).
+    pub at_ms: i64,
+}
+
+impl Evidence {
+    /// A picture shown as a figure (screenshot or attached image), not API
+    /// or console evidence or a kind from a later version.
+    pub fn is_image(&self) -> bool {
+        matches!(self.kind, EvidenceKind::Screenshot | EvidenceKind::File)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

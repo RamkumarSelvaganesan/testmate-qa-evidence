@@ -51,7 +51,10 @@
         <h1 id="home-title" tabindex="-1">Welcome</h1>
         <p class="sub">Open your test cases, press one key per step, and get a report. Jira is optional.</p>
       </div>
-      <button type="button" class="btn small" id="run-precheck">Run the pre-check</button>
+      <div class="actions">
+        <button type="button" class="btn small" id="run-precheck">Run the pre-check</button>
+        <button type="button" class="btn small" id="open-settings" aria-label="Settings">⚙ Settings</button>
+      </div>
     </header>
 
     <div class="two">
@@ -79,6 +82,163 @@
       <h2 id="h-recent" class="card-h">Recent runs</h2>
       <ul class="list" id="recent"></ul>
     </section>
+
+    <div class="modal-bg" id="del-run-modal" hidden>
+      <section class="modal card pad stack" role="dialog" aria-modal="true" aria-labelledby="del-run-title" aria-describedby="del-run-body">
+        <h2 id="del-run-title">Delete this run?</h2>
+        <p id="del-run-body" class="sub"></p>
+        <p class="modal-error" id="del-run-error" role="alert"></p>
+        <div class="actions end">
+          <button type="button" class="btn" id="del-run-cancel">Cancel</button>
+          <button type="button" class="btn danger-fill" id="del-run-ok">Move to Trash</button>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Settings (spec H1, I). Saves as you go; field errors show under the field. -->
+  <main id="settings" class="screen wide" hidden aria-labelledby="settings-title">
+    <header class="head">
+      <div>
+        <h1 id="settings-title" tabindex="-1">Settings</h1>
+        <p class="sub">Changes save as you go.</p>
+      </div>
+      <div class="actions">
+        <span class="saved" id="settings-saved" role="status" aria-live="polite"></span>
+        <button type="button" class="btn small" id="settings-back">Back</button>
+      </div>
+    </header>
+    <p class="note bad" id="settings-config-error" hidden></p>
+    <p class="error" role="alert"></p>
+
+    <div class="settings-layout">
+      <div class="tabs-v" role="tablist" aria-label="Settings sections" aria-orientation="vertical">
+        <button type="button" role="tab" id="tab-general" aria-controls="pane-general" aria-selected="true">General</button>
+        <button type="button" role="tab" id="tab-capture" aria-controls="pane-capture" aria-selected="false" tabindex="-1">Capture</button>
+        <button type="button" role="tab" id="tab-output" aria-controls="pane-output" aria-selected="false" tabindex="-1">Output and reports</button>
+        <button type="button" role="tab" id="tab-api" aria-controls="pane-api" aria-selected="false" tabindex="-1">API evidence</button>
+        <button type="button" role="tab" id="tab-about" aria-controls="pane-about" aria-selected="false" tabindex="-1">About</button>
+      </div>
+
+      <section class="card pad stack pane" role="tabpanel" id="pane-general" aria-labelledby="tab-general">
+        <h2>General</h2>
+        <label class="f">Tester name<input data-key="tester" dir="auto" autocomplete="off"><span class="hint">Printed on every report. Default: the computer user.</span><span class="field-error" data-for="tester"></span></label>
+        <fieldset class="f radios">
+          <legend>Theme</legend>
+          <label><input type="radio" name="theme" data-key="theme" value="system"> Follow system</label>
+          <label><input type="radio" name="theme" data-key="theme" value="light"> Light</label>
+          <label><input type="radio" name="theme" data-key="theme" value="dark"> Dark</label>
+        </fieldset>
+        <div class="stack reset-box">
+          <div class="actions"><button type="button" class="btn small" id="settings-reset">Reset to defaults</button></div>
+          <div class="del-confirm" id="reset-confirm" hidden>
+            <p class="q">Reset every setting to its default? Your runs and reports are not touched.</p>
+            <div class="actions">
+              <button type="button" class="btn small danger-fill" id="reset-yes">Reset</button>
+              <button type="button" class="btn small" id="reset-no">Cancel</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card pad stack pane" role="tabpanel" id="pane-capture" aria-labelledby="tab-capture" hidden>
+        <h2>Capture</h2>
+        <fieldset class="f radios">
+          <legend>What to capture</legend>
+          <label><input type="radio" name="captureMode" data-key="captureMode" value="full"> Full screen</label>
+          <label><input type="radio" name="captureMode" data-key="captureMode" value="region"> Selected region</label>
+          <fieldset class="f radios sub" id="region-mode">
+            <legend class="sr-only">Region</legend>
+            <label><input type="radio" name="regionMode" data-key="regionMode" value="draw"> Draw the region every time</label>
+            <label><input type="radio" name="regionMode" data-key="regionMode" value="fixed"> Same region every time <span class="hint">(draw it once)</span></label>
+            <p class="hint" id="region-saved" role="status"></p>
+            <span class="actions"><button type="button" class="btn small" id="region-redraw" hidden>Draw again</button></span>
+          </fieldset>
+          <label><input type="radio" name="captureMode" data-key="captureMode" value="ask"> Ask each time</label>
+        </fieldset>
+        <label class="f">Which screen
+          <select data-key="captureScreen">
+            <option value="appScreen">Screen with the app under test</option>
+            <option value="all">All screens</option>
+            <option value="main">Main screen</option>
+          </select>
+          <span class="hint">"Screen with the app under test" is the screen the bar is not on, else the main one.</span>
+        </label>
+        <label class="check"><input type="checkbox" data-key="advanceOnPass"> Move to the next step after Pass</label>
+        <label class="check"><input type="checkbox" data-key="stamp"> Date and time stamp on report images <span class="hint">(never on the originals)</span></label>
+        <label class="f">Stamp position
+          <select data-key="stampPosition">
+            <option value="below">Below the image</option>
+            <option value="topLeft">Top left</option>
+            <option value="topRight">Top right</option>
+            <option value="bottomLeft">Bottom left</option>
+            <option value="bottomRight">Bottom right</option>
+          </select>
+        </label>
+      </section>
+
+      <section class="card pad stack pane" role="tabpanel" id="pane-output" aria-labelledby="tab-output" hidden>
+        <h2>Output and reports</h2>
+        <div class="f">Save reports to
+          <div class="actions nowrap">
+            <output class="path grow" id="set-outdir"></output>
+            <button type="button" class="btn small" id="pick-folder">Change…</button>
+            <button type="button" class="btn small" id="open-outdir">Open folder</button>
+          </div>
+          <span class="field-error" data-for="outputDir"></span>
+        </div>
+        <label class="f">Folder for each run
+          <select data-key="folderLayout">
+            <option value="dateCase">{date}/{case}</option>
+            <option value="caseDate">{case}/{date}</option>
+            <option value="flat">One folder for all runs</option>
+          </select>
+        </label>
+        <label class="f">File name pattern
+          <input data-key="fileNamePattern" class="mono" spellcheck="false" autocomplete="off" aria-describedby="pattern-help">
+          <span class="hint" id="pattern-help">Tokens: {case} {title} {result} {date} {time} {tester}</span>
+          <span class="field-error" data-for="fileNamePattern"></span>
+        </label>
+        <div class="preview"><span class="hint">Preview</span><output class="mono" id="set-preview"></output></div>
+        <fieldset class="f">
+          <legend>Formats</legend>
+          <label class="check"><input type="checkbox" data-key="formatDocx"> Word (.docx)</label>
+          <label class="check"><input type="checkbox" data-key="formatPdf"> PDF</label>
+          <span class="hint">At least one stays on.</span>
+          <span class="field-error" data-for="formats"></span>
+        </fieldset>
+        <fieldset class="f radios">
+          <legend>Report image format</legend>
+          <label><input type="radio" name="reportImageFormat" data-key="reportImageFormat" value="png"> PNG (full resolution)</label>
+          <label><input type="radio" name="reportImageFormat" data-key="reportImageFormat" value="jpeg90"> JPEG 90 (smaller files)</label>
+          <span class="hint">Originals always stay PNG.</span>
+        </fieldset>
+      </section>
+
+      <section class="card pad stack pane" role="tabpanel" id="pane-api" aria-labelledby="tab-api" hidden>
+        <h2>API evidence</h2>
+        <p class="sub">Records API calls and console errors of the tab under test, so a failed step can include them. Tokens, cookies and passwords are masked in the browser before anything is sent.</p>
+        <h3 class="h3">Browsers</h3>
+        <ul class="list bordered" id="browser-list"></ul>
+        <p class="msg" id="browser-msg" role="status" aria-live="polite"></p>
+        <p class="notice" id="ext-updated" role="status" hidden>Extension updated — click <b>Reload</b> on chrome://extensions (or edge://extensions).</p>
+        <div class="actions"><button type="button" class="btn primary small" id="ext-install">Install browser extension</button><button type="button" class="btn small" id="ext-howto">How to install the extension</button></div>
+      </section>
+
+      <section class="card pad stack pane" role="tabpanel" id="pane-about" aria-labelledby="tab-about" hidden>
+        <h2>About</h2>
+        <p><b>Testmate QA Evidence</b> <span id="about-version" class="hint"></span></p>
+        <div class="actions">
+          <button type="button" class="btn small" id="about-precheck">Run the pre-check</button>
+          <button type="button" class="btn small" id="about-diag">Export diagnostics</button>
+          <button type="button" class="btn small" id="about-licences">Licences</button>
+          <button type="button" class="btn small" id="about-releases">Releases page</button>
+        </div>
+        <p class="hint">Diagnostics hold logs only, never screenshots or reports.</p>
+        <p class="msg" id="about-msg" role="status" aria-live="polite"></p>
+      </section>
+    </div>
+
   </main>
 
   <!-- Run setup -->
@@ -155,11 +315,12 @@
     </div>
 
     <div class="r2" id="bar-menu" role="menu" aria-label="More actions" hidden>
-      <button type="button" role="menuitem" id="m-retry" aria-label="Retry step: start a new attempt">↻ Retry step</button>
-      <button type="button" role="menuitem" id="m-add" aria-label="Add step after this">＋ Add step after this</button>
-      <button type="button" role="menuitem" id="m-review" aria-label="Review so far, without ending the run">☰ Review so far</button>
+      <button type="button" role="menuitem" id="m-retry" aria-label="Retry step: start a new attempt" title="Retry step">↻ Retry</button>
+      <button type="button" role="menuitem" id="m-add" aria-label="Add step after this" title="Add step after this">＋ Add step</button>
+      <button type="button" role="menuitem" id="m-region" aria-label="Capture region once" title="Capture a selected region, this time only">⌗ Region</button>
+      <button type="button" role="menuitem" id="m-review" aria-label="Review so far, without ending the run" title="Review so far">☰ Review</button>
       <span class="sep" role="separator"></span>
-      <button type="button" role="menuitem" id="m-stop" class="danger" aria-label="Stop run">■ Stop run</button>
+      <button type="button" role="menuitem" id="m-stop" class="danger" aria-label="Stop run" title="Stop run">■ Stop</button>
     </div>
 
     <div class="r2" id="bar-stop" role="group" aria-labelledby="stop-q" hidden>
@@ -183,8 +344,40 @@
 
   <!-- Fail / Blocked / Skip panel (window ≈ 480×360) -->
   <main id="panel" class="screen" hidden aria-labelledby="panel-title">
-    <h1 id="panel-title" tabindex="-1">Step 1 · Fail</h1>
+    <div class="panel-head">
+      <h1 id="panel-title" tabindex="-1">Step 1 · Fail</h1>
+      <div class="ptabs" role="tablist" aria-label="Fail details" id="panel-tabs" hidden>
+        <button type="button" role="tab" id="ptab-note" aria-controls="ppane-note" aria-selected="true">Note</button>
+        <button type="button" role="tab" id="ptab-api" aria-controls="ppane-api" aria-selected="false" tabindex="-1">API calls <span id="api-count"></span></button>
+      </div>
+    </div>
     <p class="pstep" id="panel-step" dir="auto"></p>
+
+    <!-- API calls tab (spec I4) -->
+    <section id="ppane-api" class="apipane" role="tabpanel" aria-labelledby="ptab-api" hidden>
+      <p class="hint" id="api-state" role="status" aria-live="polite"></p>
+      <div class="api-empty" id="api-empty" hidden>
+        <span id="api-empty-text"></span>
+        <button type="button" class="btn small" id="api-howto">How to install</button>
+      </div>
+      <input id="api-q" type="search" placeholder="Search URL, method, status (500, 4xx) or body" aria-label="Search API calls" autocomplete="off" spellcheck="false">
+      <ul class="api-list" id="api-list" aria-label="API calls"></ul>
+      <div class="api-preview" id="api-preview" hidden>
+        <div class="actions nowrap"><b class="grow" id="api-pv-title"></b><button type="button" class="btn small" id="api-pv-close">Back to list</button></div>
+        <pre id="api-pv-body" tabindex="0" aria-label="Masked preview of the call"></pre>
+      </div>
+      <div class="actions end">
+        <span class="hint grow" id="api-sel"></span>
+        <button type="button" class="btn" id="api-back">Back to note</button>
+        <button type="button" class="btn primary" id="api-attach" disabled>Attach</button>
+      </div>
+    </section>
+
+    <div id="ppane-note" role="tabpanel" aria-labelledby="ptab-note" class="stack">
+    <div class="nudge" id="panel-noimg" hidden>
+      <span>No screenshot for this step yet.</span>
+      <button type="button" class="btn small" id="panel-capture">◉ Capture now</button>
+    </div>
     <form id="panel-form" class="stack" novalidate>
       <label class="f" id="cat-wrap" hidden>Why is this step blocked?
         <select id="panel-cat">
@@ -206,6 +399,7 @@
         <button type="submit" class="btn primary" id="panel-save">Save</button>
       </div>
     </form>
+    </div>
   </main>
 
   <!-- Review -->
@@ -226,6 +420,14 @@
     <div class="banner" id="review-banner"></div>
     <p class="note" id="review-notice" hidden></p>
     <p class="note info" id="review-exported" hidden></p>
+
+    <div class="note warn confirm" id="export-evidence" hidden>
+      <span id="evidence-text"></span>
+      <div class="actions">
+        <button type="button" class="btn" id="evidence-back">Back to review</button>
+        <button type="button" class="btn primary" id="evidence-ok">Export anyway</button>
+      </div>
+    </div>
 
     <div class="note warn confirm" id="export-confirm" hidden>
       <span id="confirm-text"></span>
@@ -267,5 +469,25 @@
   </main>
 
   <div id="toast" role="status" aria-live="polite" hidden></div>
+
+  <!-- Install browser extension (spec I6): used by Settings and the pre-check fix -->
+  <div class="modal-bg" id="ext-modal" hidden>
+    <div class="modal card pad stack" role="dialog" aria-modal="true" aria-labelledby="ext-title">
+      <h2 id="ext-title">Install the browser extension</h2>
+      <p class="hint" id="ext-path-line">The extension is in <span class="mono" id="ext-path"></span></p>
+      <ol class="ext-steps">
+        <li><span>Open the extensions page.</span>
+          <span class="actions nowrap"><button type="button" class="btn small" id="ext-open-chrome">Open Chrome extensions</button><button type="button" class="btn small" id="ext-open-edge">Open Edge extensions</button></span>
+          <span class="hint">The button copies <span class="mono">chrome://extensions</span> (or <span class="mono">edge://extensions</span>): paste it into a new tab. Browsers do not let other apps open that page directly.</span></li>
+        <li><span>Turn on <b>Developer mode</b> (top right in Chrome, left side in Edge).</span></li>
+        <li><span>Click <b>Load unpacked</b> and pick this folder.</span>
+          <span class="actions nowrap"><button type="button" class="btn small" id="ext-open-folder">Open folder</button><button type="button" class="btn small" id="ext-copy-path">Copy folder path</button></span></li>
+      </ol>
+      <p class="hint"><b>For IT:</b> Developer mode can be blocked by policy (DeveloperToolsAvailability, ExtensionInstallBlocklist). IT can allow this folder or force-install the extension by policy.</p>
+      <p class="hint" role="status" aria-live="polite" id="ext-status"></p>
+      <p class="modal-error" role="alert" id="ext-error"></p>
+      <div class="actions end"><button type="button" class="btn primary" id="ext-done">Done</button></div>
+    </div>
+  </div>
 </body>
 </html>
