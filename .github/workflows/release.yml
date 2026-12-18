@@ -3,21 +3,35 @@ name: Release
 # Builds the installers and publishes them to the PUBLIC releases-only repo
 # (RamkumarSelvaganesan/testmate-qa-evidence-releases). The code repo stays private.
 #
-# Start it by pushing a tag such as v0.1.0-beta.1, or from the Actions tab.
+# Two channels:
+# - Dev build: after every commit on main that passes CI, the pre-release "dev"
+#   ("Latest build (dev)") is replaced with fresh installers. Marked Pre-release, so the
+#   releases/latest link never points to it.
+# - Stable: a tag such as v0.1.0-beta.1 (or a manual run) makes a DRAFT release that the
+#   owner reviews and publishes.
+#
 # Needs the secret RELEASES_TOKEN: a fine-grained token with "Contents: read and write"
 # on the releases repo only.
 
 on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
   push:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag, e.g. v0.1.0-beta.1"
+        description: "Stable release tag, e.g. v0.1.0-beta.1"
         required: true
 
 permissions:
   contents: read
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_run' && 'dev' || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_run' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -25,10 +39,42 @@ env:
   RELEASES_REPO: testmate-qa-evidence-releases
 
 jobs:
+  plan:
+    # Dev builds only after a green CI run on a push to main (not on PRs or failures).
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    outputs:
+      dev: ${{ steps.p.outputs.dev }}
+      tag: ${{ steps.p.outputs.tag }}
+      sha: ${{ steps.p.outputs.sha }}
+      name: ${{ steps.p.outputs.name }}
+    steps:
+      - id: p
+        env:
+          EVENT: ${{ github.event_name }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          if [ "$EVENT" = "workflow_run" ]; then
+            echo "dev=true" >> "$GITHUB_OUTPUT"
+            echo "tag=dev" >> "$GITHUB_OUTPUT"
+            echo "sha=$RUN_SHA" >> "$GITHUB_OUTPUT"
+            echo "name=Latest build (dev) · ${RUN_SHA:0:7}" >> "$GITHUB_OUTPUT"
+          else
+            TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+            echo "dev=false" >> "$GITHUB_OUTPUT"
+            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+            echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            echo "name=Testmate QA Evidence $TAG" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     name: build (${{ matrix.name }})
+    needs: plan
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         include:
           - name: macOS universal
@@ -42,44 +88,63 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.rust_targets }}
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
       - name: Self-test before packaging
         run: cargo run --release --locked -p testmate-desktop -- --selftest
-      - name: Build installers and attach them to a draft release in the public repo
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+      - name: Build installers
+        working-directory: crates/testmate-desktop
+        run: npx --yes @tauri-apps/cli@^2 build ${{ matrix.args }}
+      - uses: actions/upload-artifact@v4
         with:
-          projectPath: crates/testmate-desktop
-          owner: ${{ env.RELEASES_OWNER }}
-          repo: ${{ env.RELEASES_REPO }}
-          tagName: ${{ github.event.inputs.tag || github.ref_name }}
-          releaseName: Testmate QA Evidence ${{ github.event.inputs.tag || github.ref_name }}
-          releaseBody: |
-            Download the file for your computer, then follow the install steps in the README:
-            https://github.com/${{ env.RELEASES_OWNER }}/${{ env.RELEASES_REPO }}#readme
+          name: installers-${{ matrix.os }}
+          if-no-files-found: error
+          path: |
+            target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/msi/*.msi
 
-            Beta builds are not yet signed by Apple or Microsoft, so your computer will ask you to confirm the first time you open the app.
-          releaseDraft: true
-          prerelease: ${{ contains(github.event.inputs.tag || github.ref_name, '-') }}
-          args: ${{ matrix.args }}
-
-  checksums:
-    needs: build
+  publish:
+    # One job creates the release and uploads every file, so parallel builds never race.
+    needs: [plan, build]
     runs-on: ubuntu-latest
     steps:
-      - name: Add SHA256SUMS.txt to the draft release
+      - uses: actions/download-artifact@v4
+        with:
+          path: dl
+          merge-multiple: true
+      - name: Publish to the public releases repo
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
-          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          DEV: ${{ needs.plan.outputs.dev }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          NAME: ${{ needs.plan.outputs.name }}
+          SHA: ${{ needs.plan.outputs.sha }}
         run: |
           set -euo pipefail
           R="$RELEASES_OWNER/$RELEASES_REPO"
-          mkdir dl && cd dl
-          gh release download "$TAG" -R "$R" --pattern '*.dmg' --pattern '*.exe' --pattern '*.msi'
+          cd dl
+          # Spaces in names become dots, as GitHub would do anyway.
+          for f in *; do mv -- "$f" "${f// /.}" 2>/dev/null || true; done
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          gh release upload "$TAG" -R "$R" SHA256SUMS.txt --clobber
+          GUIDE="Install guide: https://github.com/$R#readme"
+          UNSIGNED="Builds are not yet signed by Apple or Microsoft, so your computer asks you to confirm the first time you open the app."
+          if [ "$DEV" = "true" ]; then
+            gh release delete dev -R "$R" --cleanup-tag --yes || true
+            NOTES="Automatic build of the newest code (commit ${SHA:0:7}). It passed all automated tests but has not been checked by hand. For everyday use, take the newest release that is not marked Pre-release."
+            gh release create dev -R "$R" --prerelease --title "$NAME" \
+              --notes "$NOTES"$'\n\n'"$GUIDE"$'\n\n'"$UNSIGNED" ./*
+          else
+            PRE=""; case "$TAG" in *-*) PRE="--prerelease";; esac
+            NOTES="Download the file for your computer, then follow the install steps in the README."
+            gh release create "$TAG" -R "$R" --draft $PRE --title "$NAME" \
+              --notes "$NOTES"$'\n\n'"$GUIDE"$'\n\n'"$UNSIGNED" ./*
+          fi
