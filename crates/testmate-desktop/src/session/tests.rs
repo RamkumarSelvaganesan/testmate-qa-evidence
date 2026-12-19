@@ -943,7 +943,11 @@ fn preview_without_a_run_uses_a_sample_and_the_next_free_folder() {
     let eng = engine(dir.path());
     let p = eng.preview_path().unwrap();
     assert!(p.starts_with(&dir.path().join("results").display().to_string()), "{p}");
-    assert!(p.contains("/TC-014/TC-014_") && p.ends_with(".pdf"), "{p}");
+    let sep = std::path::MAIN_SEPARATOR;
+    assert!(
+        p.contains(&format!("{sep}TC-014{sep}TC-014_")) && p.ends_with(".pdf"),
+        "{p}"
+    );
 }
 
 #[test]
