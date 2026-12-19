@@ -97,7 +97,12 @@ fn help_and_version_on_stdout() {
         let (code, out, err) = run(&[h]);
         assert_eq!((code, err.as_str()), (0, ""), "{h}");
         assert!(
-            out.contains(" verify <folder>") && out.contains(" config check <file>"),
+            // Windows lists the wrapper `testmate-verify <folder>` (F22 decision).
+            out.contains(if cfg!(windows) {
+                "\n  testmate-verify <folder>"
+            } else {
+                " verify <folder>"
+            }) && out.contains(" config check <file>"),
             "{out}"
         );
         assert!(out.contains("\nFull path: '") || cfg!(windows), "{out}");
@@ -114,7 +119,12 @@ fn verify_help_version_and_empty() {
     let (code, out, err) = run(&["verify", "--help"]);
     assert_eq!((code, err.as_str()), (0, ""));
     assert!(
-        out.starts_with("Usage: ") && out.contains(" verify <run folder>\n"),
+        if cfg!(windows) {
+            // Windows names the wrapper (F22 decision).
+            out.starts_with("Usage: testmate-verify <run folder>\n")
+        } else {
+            out.starts_with("Usage: ") && out.contains(" verify <run folder>\n")
+        },
         "{out}"
     );
     let (code, out, _) = run(&["verify", "--version"]);
