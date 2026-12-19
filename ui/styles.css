@@ -6,6 +6,10 @@
   --line: #e3e5ea;
   --accent: #2456e6;
   --accent-bg: #eaf0ff;
+  /* Text on an --accent fill (primary buttons): 4.5:1 or more in both themes. */
+  --on-accent: #fff;
+  /* The tick on an --ok fill: 3:1 or more (WCAG 1.4.11, F01 P20). */
+  --on-ok: #fff;
   --ok: #1d7a3e;
   --ok-bg: #e7f5ec;
   --warn: #8a5100;
@@ -26,6 +30,8 @@
     --line: #2d313a;
     --accent: #6b8cff;
     --accent-bg: #22293d;
+    --on-accent: #15171b;
+    --on-ok: #15171b;
     --ok: #5bd18a;
     --ok-bg: #18301f;
     --warn: #f0b45a;
@@ -44,6 +50,8 @@
   --line: #2d313a;
   --accent: #6b8cff;
   --accent-bg: #22293d;
+  --on-accent: #15171b;
+  --on-ok: #15171b;
   --ok: #5bd18a;
   --ok-bg: #18301f;
   --warn: #f0b45a;
@@ -60,6 +68,8 @@ main { max-width: 920px; margin: 0 auto; padding: 28px 32px 24px; display: flex;
 h1 { margin: 0; font-size: 22px; }
 .sub { margin: 4px 0 0; color: var(--muted); }
 .head { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
+/* F21-7/F20: the Settings header ("✓ Saved", Back) stays in view while the tabs scroll. */
+#settings > .head { position: sticky; top: 0; z-index: 5; background: var(--bg); margin: -28px -32px 0; padding: 20px 32px 10px; border-bottom: 1px solid var(--line); }
 .os { margin: 4px 0 0; color: var(--muted); font-size: 12px; white-space: nowrap; }
 
 .banner { border-radius: 8px; padding: 10px 14px; font-weight: 600; background: var(--surface); border: 1px solid var(--line); }
@@ -88,14 +98,17 @@ h1 { margin: 0; font-size: 22px; }
 .foot { margin-top: auto; display: flex; justify-content: flex-end; gap: 10px; }
 .btn { font: inherit; font-weight: 600; min-height: 36px; padding: 6px 16px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); cursor: pointer; }
 .btn.small { min-height: 30px; padding: 4px 12px; font-size: 13px; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .btn:disabled { opacity: .5; cursor: not-allowed; }
 .btn:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 
 @media (max-width: 760px) {
-  .row { grid-template-columns: minmax(0, 1fr) auto; }
-  .row .chip { grid-column: 1 / -1; }
-  .row .need { display: none; }
+  /* Narrow window (min 720 px): chip and Required/Recommended share the first line (P9). */
+  .row, .row.two-fix { grid-template-columns: minmax(0, 1fr) auto; }
+  .row .chip { grid-column: 1; grid-row: 1; }
+  .row .need { grid-column: 2; grid-row: 1; justify-self: end; }
+  .row .body { grid-column: 1 / -1; }
+  .row .btn { grid-column: 2; justify-self: end; }
 }
 
 [hidden] { display: none !important; }
@@ -162,21 +175,18 @@ h1[tabindex="-1"]:focus { outline: none; }
 .link:hover { text-decoration: underline; }
 .link:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 #fix-box h2 { color: var(--bad); }
+.fixerr { margin-top: 6px; font-size: 13px; font-weight: 600; color: var(--bad); overflow-wrap: anywhere; }
+.link.advice { color: var(--warn); align-self: center; text-align: center; font-size: 13px; }
 .fixnote { margin-top: 6px; display: inline-block; font-size: 12px; font-weight: 600; color: var(--text); background: var(--accent-bg); border-radius: 999px; padding: 3px 10px; animation: pc-fade .25s ease-out; }
 #precheck.allset .head { flex-direction: column; align-items: center; text-align: center; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 36px 32px 28px; gap: 12px; margin-top: 24px; }
 #precheck.allset .os { order: 3; }
 #precheck.allset h1 { font-size: 26px; }
 #precheck.allset .pc-text .sub { font-size: 15px; }
 #precheck.allset .pc-text .hint { margin-top: 8px; font-size: 13px; }
-.pc-check { width: 72px; height: 72px; border-radius: 50%; display: grid; place-items: center; font-size: 38px; font-weight: 700; color: #fff; background: var(--ok); box-shadow: 0 0 0 10px var(--ok-bg); animation: pc-pop .45s cubic-bezier(.2, .9, .3, 1.3) both; }
+.pc-check { width: 72px; height: 72px; border-radius: 50%; display: grid; place-items: center; font-size: 38px; font-weight: 700; color: var(--on-ok); background: var(--ok); box-shadow: 0 0 0 10px var(--ok-bg); animation: pc-pop .45s cubic-bezier(.2, .9, .3, 1.3) both; }
 #precheck.allset #pc-toggle { align-self: center; }
 #precheck.allset .foot { justify-content: center; margin-top: 8px; }
 #precheck.allset #continue { min-height: 48px; padding: 10px 36px; font-size: 16px; border-radius: 10px; }
-#precheck.allset > * { order: 4; }
-#precheck.allset > .head { order: 0; }
-#precheck.allset > .foot { order: 1; }
-#precheck.allset > #pc-toggle { order: 2; }
-#precheck.allset > #rows { order: 3; }
 @keyframes pc-pop { from { opacity: 0; transform: scale(.6); } to { opacity: 1; transform: scale(1); } }
 @keyframes pc-fade { from { opacity: 0; } to { opacity: 1; } }
 
@@ -192,9 +202,10 @@ h1[tabindex="-1"]:focus { outline: none; }
 
 #toast { position: fixed; right: 8px; top: 6px; z-index: 10; background: var(--ok); color: var(--surface); font-weight: 600; font-size: 12px; padding: 4px 10px; border-radius: 999px; box-shadow: 0 4px 14px #0004; }
 
-/* capture bar: window about 480x120 */
+/* capture bar: window 480x112 (bar_window.rs): rows 6+38+4+32 = 80 px, status line 85-109 px */
 body[data-screen=bar] { background: var(--bar); }
-main#bar { max-width: none; min-height: 100vh; padding: 6px 8px; gap: 4px; background: var(--bar); color: var(--bartext); justify-content: center; }
+/* Rows sit at the top: the free space under row 2 is the status line (toast, notice). */
+main#bar { max-width: none; min-height: 100vh; padding: 6px 8px; gap: 4px; background: var(--bar); color: var(--bartext); justify-content: flex-start; }
 #bar .r1 { display: flex; align-items: center; gap: 8px; min-height: 38px; font-size: 12px; }
 #bar .sn { display: flex; flex-direction: column; gap: 4px; flex: none; }
 #bar h1 { font-size: 12px; font-weight: 700; color: var(--barmuted); white-space: nowrap; }
@@ -217,6 +228,8 @@ main#bar { max-width: none; min-height: 100vh; padding: 6px 8px; gap: 4px; backg
 #bar .sep { width: 1px; height: 22px; background: #3a3f4b; flex: none; margin: 0 2px; }
 #bar #add-text { flex: 1; min-width: 0; min-height: 32px; padding: 4px 8px; font-size: 13px; background: var(--bar2); color: var(--bartext); border-color: #3a3f4b; }
 #bar .error { position: fixed; left: 0; right: 0; top: 0; padding: 4px 10px; background: #5a1d1a; color: #ffd6d2; font-size: 12px; z-index: 5; cursor: pointer; }
+/* F06-N6: errors stay until the next action; a click (the ✕) closes them. */
+#bar .error:not(:empty)::after { content: "✕"; float: right; margin-left: 8px; font-weight: 700; }
 
 body.working, body.working button { cursor: progress; }
 [aria-busy=true].btn, #bar button[aria-busy=true] { opacity: .6; }
@@ -240,7 +253,8 @@ body.working, body.working button { cursor: progress; }
 }
 
 /* bar: Finish, Quick-run step field, ＋ Step, menu, Stop confirm (spec-bar-and-review-edit.md) */
-#bar button.finish { flex: none; background: #1f8a4c; color: #fff; padding: 4px 10px; min-height: 30px; }
+/* F06-5: #1a7a43 with white text is 5.37:1 (AA for 12 px text). */
+#bar button.finish { flex: none; background: #1a7a43; color: #fff; padding: 4px 10px; min-height: 30px; }
 #bar button.finish:disabled { background: var(--bar2); color: var(--barmuted); opacity: 1; }
 #bar #step-text-input { width: 100%; min-width: 0; font-size: 13px; font-weight: 500; padding: 3px 7px; min-height: 26px; background: var(--bar2); color: var(--bartext); border: 1px solid #3a3f4b; border-radius: 6px; }
 #bar #step-text-input::placeholder { color: var(--barmuted); font-weight: 400; }
@@ -286,7 +300,7 @@ button.icon:focus-visible, .status-menu:focus-visible { outline: 3px solid var(-
 .edit-status textarea { min-height: 70px; }
 .note.info { background: var(--accent-bg); color: var(--text); }
 .btn.quiet { background: transparent; color: var(--muted); }
-.row.two-fix { grid-template-columns: 120px minmax(0, 1fr) auto auto auto; }
+@media (min-width: 761px) { .row.two-fix { grid-template-columns: 120px minmax(0, 1fr) auto auto auto; } }
 
 .add-slot { display: flex; align-items: center; justify-content: center; min-height: 14px; position: relative; }
 .add-slot::before { content: ""; position: absolute; left: 16px; right: 16px; top: 50%; border-top: 1px dashed var(--line); opacity: 0; transition: opacity .12s; pointer-events: none; }
@@ -364,6 +378,7 @@ label.check input:disabled + * , label.check:has(input:disabled) { opacity: .6; 
 .api-st.bad { color: var(--bad); }
 .api-st.ok { color: var(--ok); }
 .api-n { font-weight: 700; color: var(--accent); }
+.api-tag { font-size: 11px; font-weight: 600; color: var(--accent); white-space: nowrap; }
 .api-t { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .api-preview { display: flex; flex-direction: column; gap: 4px; min-height: 0; }
 .api-preview:not([hidden]) { display: flex; }
@@ -384,8 +399,22 @@ label.check input:disabled + * , label.check:has(input:disabled) { opacity: .6; 
 main#panel { max-width: none; padding: 12px 16px 10px; gap: 8px; overflow: auto; }
 #panel h1 { font-size: 17px; }
 .pstep { margin: 0; font-size: 13px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* F10-6: Expected, one muted line; full text on focus or click */
+.pexp { margin: -4px 0 0; font-size: 12px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; border-radius: 4px; }
+.pexp:focus, .pexp.open { -webkit-line-clamp: unset; overflow: visible; }
+.pexp:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* F10-16: severity choices in one row */
+.sev { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; font-size: 13px; }
+.sev legend { float: left; padding: 0 6px 0 0; font-weight: 600; }
+.sev label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.sev input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* F10-8: attached and picked API calls under the box */
+.patt { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.patt[hidden] { display: none; }
+#panel-keyhint { font-size: 11px; color: var(--muted); }
 #panel textarea { height: 72px; min-height: 56px; max-height: 40vh; }
 #panel .nudge { padding: 4px 4px 4px 12px; }
+#panel #panel-ask .ask-btns { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
 
 @media (max-width: 640px) {
   .two, .split, .g2 { grid-template-columns: minmax(0, 1fr); }
@@ -409,7 +438,16 @@ main#panel { max-width: none; padding: 12px 16px 10px; gap: 8px; overflow: auto;
 .pv-thumb { display: flex; flex-direction: column; gap: 4px; padding: 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
 .pv-thumb img { width: 100%; height: 80px; object-fit: cover; border-radius: 5px; background: var(--subtle); }
 .pv-thumb label.check { font-size: 13px; }
-.pv-thumb.out { border-color: var(--bad); background: var(--bad-bg); }
+/* F19-7: left out is a choice, not an error: muted, dashed. */
+.pv-thumb.out { border-style: dashed; background: var(--subtle); }
+.pv-thumb img[role=button] { cursor: zoom-in; }
+.pv-head { align-items: center; }
+/* F17-3: full-size preview inside the privacy check and Log bug. */
+.pv-viewer { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; gap: 8px; padding: 16px; background: rgba(10, 12, 16, .92); color: #fff; }
+.pv-viewer img { flex: 1; min-height: 0; width: 100%; object-fit: contain; }
+.pv-viewer .pv-bar { display: flex; gap: 10px; align-items: center; }
+.pv-viewer .pv-bar .grow { flex: 1; }
+.pv-viewer label.check { color: #fff; }
 .pv-thumb.out img { opacity: .35; }
 #privacy-files .item { padding: 8px 12px; }
 #privacy-files .item.out .mono { text-decoration: line-through; color: var(--muted); }
@@ -425,7 +463,10 @@ main#panel { max-width: none; padding: 12px 16px 10px; gap: 8px; overflow: auto;
 .jira-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
 .jira-acts { margin-top: 6px; }
 .hk-row { padding: 8px 12px; gap: 10px; }
-.hk-key { min-width: 92px; text-align: center; font: 600 13px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 3px 8px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 6px; background: var(--subtle); color: var(--text); white-space: nowrap; }
+.hk-row .grow { min-width: 9em; }
+.hk-note:empty { display: none; }
+.hk-note .btn { margin-left: 4px; }
+.hk-key { min-width: 128px; text-align: center; font: 600 14px system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: .02em; padding: 3px 8px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 6px; background: var(--subtle); color: var(--text); white-space: nowrap; }
 .hk-row .chip { min-width: 0; }
 .hk-row.recording { background: var(--accent-bg); }
 .hk-row.recording .hk-key { border-color: var(--accent); }
@@ -434,6 +475,201 @@ main#panel { max-width: none; padding: 12px 16px 10px; gap: 8px; overflow: auto;
 #settings.locked .pane:not(#pane-about) { opacity: .75; }
 #bar .keys-hint { position: fixed; left: 0; right: 0; bottom: 0; margin: 0; padding: 2px 8px; background: #2d5bff; color: #fff; font-size: 11px; font-weight: 600; text-align: center; z-index: 4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #bar.result-mode #bar-main { outline: 2px solid #5b8cff; outline-offset: 1px; border-radius: 8px; }
-@media (max-width: 640px) { .hk-row { flex-wrap: wrap; } .pg-row { grid-template-columns: minmax(0, 1fr) 80px 48px; } }
+@media (max-width: 640px) { .hk-row { flex-wrap: wrap; } .hk-row .grow { flex: 1 0 100%; } .pg-row { grid-template-columns: minmax(0, 1fr) 80px 48px; } }
 .code-block { margin: 0; max-height: 200px; overflow: auto; background: var(--subtle); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre; color: var(--text); }
 .code-block:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+
+/* ---------- Section K ---------- */
+.counter { font-size: 12px; font-weight: 600; color: var(--muted); align-self: flex-end; }
+.counter.over { color: var(--bad); }
+.notices { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.notice-row { font-weight: 500; }
+.quiet-link { color: var(--muted); font-weight: 500; margin-top: -8px; }
+.pad-x { padding: 0 16px 6px; }
+.h4 { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+.bugs-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 13px; }
+.bug-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.bug-item { display: flex; align-items: baseline; gap: 6px; }
+.link.small-link { font-size: 12px; padding: 0 2px; font-weight: 500; }
+.bug-acts { gap: 6px; }
+.jira-off { font-style: italic; }
+.bug-preview summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--muted); }
+.bug-preview pre { margin-top: 6px; white-space: pre-wrap; }
+#bug-modal .modal, #verify-modal .modal { max-height: calc(100vh - 48px); overflow: auto; }
+/* F15-3: the list keeps a usable height at 200% zoom (the modal scrolls instead). */
+.verify-rows { max-height: 300px; min-height: min(120px, 30vh); flex-shrink: 0; overflow: auto; }
+.verify-meta { overflow-wrap: anywhere; }
+.verify-meta:empty { display: none; }
+.verify-rows .odd { margin-left: 6px; }
+.verify-rows .item { padding: 6px 12px; }
+#bar #bar-bugs { color: #ffb4ae; }
+#bar #bar-finish-why { background: var(--bar2); color: var(--barmuted); }
+#panel .bug-acts { margin-top: 2px; }
+#verify-progress:empty, #verify-folder-path:empty, #verify-meta:empty, #bug-status:empty, #link-status:empty { display: none; }
+#bar #bar-ask .q { font-weight: 600; }
+/* A dialog module is loading (dom.js openLazy): cursor only, so nothing moves. */
+html.loading-wait, html.loading-wait * { cursor: wait !important; }
+
+/* ---- UI batch A: F2 Home, F3 Import, F11 API tab ---- */
+.stack-s { display: flex; flex-direction: column; gap: 6px; }
+.stack-s > p { margin: 0; }
+/* F02-5: folded notices */
+.attn { display: contents; }
+.attn-body { display: contents; }
+.attn-toggle { color: var(--warn); }
+/* F02-6 / P2-3: Recent runs actions in a fixed grid; under the title when narrow */
+.run-row { flex-wrap: wrap; }
+.run-row > .grow { flex: 1 1 14rem; min-width: 0; }
+.run-acts { display: grid; grid-template-columns: 6.25rem 5.75rem 6.5rem 2.25rem; align-items: center; justify-items: start; gap: 8px; }
+.run-acts .run-chip:empty, .run-acts .run-slot { min-height: 1px; }
+.run-acts .del-run { justify-self: end; }
+@media (max-width: 600px) {
+  .run-acts { grid-template-columns: auto auto auto auto; justify-content: start; width: 100%; }
+  .run-acts .run-slot, .run-acts .run-chip:empty { display: none; }
+}
+.more-runs { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 16px 12px; border-top: 1px solid var(--line); }
+.del-run-path { display: block; margin: 6px 0; }
+#del-run-dialog:focus { outline: none; }
+/* F03-5 / P2-3: case list readable at 720 px and with long IDs or URLs */
+@media (max-width: 820px) { .split { grid-template-columns: minmax(0, 1fr); } }
+.item.pick { flex-wrap: wrap; }
+.item.pick .cid { flex: 0 1 auto; max-width: 16ch; overflow-wrap: anywhere; }
+.item.pick .grow { flex: 1 1 12ch; min-width: 12ch; }
+.item.pick.long-id { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; column-gap: 12px; row-gap: 2px; }
+.item.pick.long-id .cid { grid-column: 2 / 4; max-width: none; }
+.item.pick.long-id .grow { grid-column: 2; min-width: 0; }
+.item.pick.long-id .hint { grid-column: 3; }
+/* F03-6 / P2-4: folded import notes, neutral colour */
+.import-notes summary { cursor: pointer; font-weight: 600; }
+.import-notes .import-body { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; max-height: 14rem; overflow: auto; }
+.import-notes ul { margin: 0 0 4px; }
+.import-notes .hint:empty { display: none; }
+/* F11-2 / F11-7: API tab warning and console include list */
+.api-warn { padding: 6px 10px; font-size: 12px; font-weight: 600; }
+.api-con { flex: 1 0 100%; font-size: 12px; }
+.api-con summary { cursor: pointer; font-weight: 600; }
+.api-con-list { list-style: none; margin: 4px 0 0; padding: 0; border: 1px solid var(--line); border-radius: 8px; max-height: 84px; overflow: auto; background: var(--surface); }
+.api-con-row { display: grid; grid-template-columns: 18px auto minmax(0, 1fr) auto; align-items: center; gap: 6px; padding: 3px 8px; border-top: 1px solid var(--line); }
+.api-con-row:first-child { border-top: 0; }
+.api-con-row input { margin: 0; width: 15px; height: 15px; accent-color: var(--accent); }
+.api-con-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px ui-monospace, Menlo, Consolas, monospace; }
+.api-st.warnc { color: var(--warn); }
+
+/* Trust dialog summary (F20-6): label and value per line, the report folder first in warning style. */
+.trust-changes { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; max-height: 220px; overflow: auto; }
+.trust-changes li { display: grid; grid-template-columns: minmax(120px, 38%) 1fr; gap: 2px 12px; padding: 6px 10px; border-radius: 6px; background: var(--subtle); font-size: 13px; }
+.trust-changes li.warn { background: var(--warn-bg); color: var(--warn); }
+.trust-changes .tc-label { font-weight: 600; }
+.trust-changes .tc-value { overflow-wrap: anywhere; }
+.trust-changes .tc-note { grid-column: 2; font-size: 12px; }
+.trust-file summary { cursor: pointer; font-size: 13px; }
+.trust-file[open] summary { margin-bottom: 6px; }
+
+/* ---------- F06 capture bar fixes ---------- */
+/* N5: a visible focus ring while the Focus bar or Result menu key has the bar,
+   even when the last input was the mouse (the hotkey never reaches the webview). */
+#bar.kbd button:focus, #bar.kbd [tabindex="0"]:focus, #bar.kbd input:focus { outline: 2px solid #a9b9ff; outline-offset: 1px; }
+/* F06-8: the step text opens to show all of it (scrolls if longer). */
+#bar .stx { cursor: pointer; }
+#bar .stx:focus-visible { outline: 2px solid #a9b9ff; outline-offset: 1px; border-radius: 3px; }
+#bar.step-full .r1 { align-items: flex-start; }
+#bar.step-full .stx { white-space: normal; overflow-y: auto; max-height: 2.6em; line-height: 1.3; }
+#bar.step-full .exp { white-space: normal; overflow-y: auto; max-height: 2.4em; }
+/* Bar status line (owner fix 19 Dec, follows F06-4): the toast and the restore notice
+   show in one line under row 2, so they never cover the step text, the image count,
+   Finish or the row-2 buttons. One at a time: a toast hides the notice until it goes
+   (body.bar-toast, app.js placeToast); both hide the hints that share the line, except
+   the Result menu keys hint, which wins while that menu is open. */
+body[data-screen=bar] #toast:not([hidden]),
+#run-notice:not([hidden]) { position: fixed; left: 8px; right: 8px; top: auto; bottom: 3px; z-index: 10; height: 24px; max-width: none; display: flex; align-items: center; gap: 6px; padding: 0 3px 0 10px; border-radius: 8px; font-weight: 600; font-size: 12px; line-height: 1.2; white-space: nowrap; overflow: hidden; box-shadow: 0 2px 8px #0004; }
+body[data-screen=bar] #toast.has-action:not([hidden]) { padding-left: 3px; }
+body[data-screen=bar] #toast .toast-text, #run-notice #run-notice-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; }
+body[data-screen=bar] #toast .toast-thumb { width: 32px; height: 20px; border-radius: 4px; }
+body[data-screen=bar] #toast .toast-btn, #run-notice .toast-btn { min-height: 20px; padding: 0 10px; line-height: 20px; }
+#run-notice:not([hidden]) { background: var(--warn); color: var(--surface); }
+body.bar-toast #run-notice { display: none !important; }
+body[data-screen=bar].bar-status #bar:not(.result-mode) .keys-hint { visibility: hidden; }
+/* While the Result menu is open its keys hint keeps the line (U undoes; marks are said by #bar-live). */
+body[data-screen=bar] #bar.result-mode ~ #toast, #bar.result-mode ~ #run-notice { visibility: hidden; }
+/* F06-8 full step text: while the status line shows, row 1 stays above it (scrolls). */
+body[data-screen=bar].bar-status #bar.step-full .stxw { max-height: 42px; overflow-y: auto; }
+body[data-screen=bar].bar-status #bar.step-full .stx,
+body[data-screen=bar].bar-status #bar.step-full .exp { max-height: none; overflow: visible; }
+#run-notice #run-notice-text { flex: 1; min-width: 0; }
+#run-notice .toast-btn { flex: none; font: inherit; font-size: 12px; font-weight: 700; border: 0; border-radius: 999px; background: var(--surface); color: var(--text); cursor: pointer; }
+#run-notice .toast-btn:focus-visible { outline: 2px solid var(--surface); outline-offset: 2px; }
+.review-notice:not([hidden]) { display: flex; align-items: center; gap: 10px; }
+.review-notice #review-notice-text { flex: 1; }
+#bar .draft-tag { flex: none; }
+/* P2-5: in forced colours the toast and the notice keep a border, so their text never runs into the bar. */
+@media (forced-colors: active) {
+  #toast, #run-notice { border: 1px solid CanvasText; }
+}
+/* N8: Windows High Contrast keeps every bar control outlined. */
+@media (forced-colors: active) {
+  #bar button, #bar .chip { border: 1px solid ButtonText; }
+  #bar-prog { background: Highlight; }
+  #bar button:disabled { border-color: GrayText; }
+  #bar button:focus, #bar .stx:focus { outline: 2px solid Highlight; }
+}
+
+/* ---------- Screen batch B: run setup, marking, Review, Done, retest ---------- */
+/* F05: source and auto hints in Run setup */
+.hint.src:empty { display: none; }
+#start-why { color: var(--warn); font-weight: 600; }
+/* F09-8: a status shape before its word, so colour is never the only cue */
+.chip[data-glyph]::before { content: attr(data-glyph) " "; }
+.chip.skipped { background: transparent; color: var(--muted); border: 1px dashed var(--muted); padding: 2px 7px; }
+.chip.notrun { font-weight: 500; }
+/* F09 P2-5: the result of this step shows pressed */
+#bar button.res[aria-pressed=true] { box-shadow: inset 0 0 0 2px #a9b9ff; }
+/* F16-3: retest tag and the earlier run's reference image on the bar */
+#bar .retest-tag { flex: none; font-size: 11px; font-weight: 700; color: #ffe0a3; background: #4a3a1a; border-radius: 999px; padding: 2px 7px; }
+#bar .earlier-ref { flex: none; width: 40px; height: 26px; object-fit: cover; border-radius: 4px; border: 1px dashed var(--barmuted); opacity: .8; }
+#bar #bar-fin .q { flex: 1 1 auto; font-size: 12px; font-weight: 600; white-space: normal; }
+/* F13-5: a Not run step stands out; no-screenshot tag */
+.stepcard.notrun { border-left: 4px solid var(--warn); }
+.tag.warn-tag { color: var(--warn); background: var(--warn-bg); }
+.steptext .unnamed { color: var(--muted); font-style: italic; }
+.change-line { overflow-wrap: anywhere; }
+.only-why { align-self: center; }
+button.icon[aria-disabled=true] { opacity: .45; cursor: not-allowed; }
+/* F13-10: the header actions wrap instead of pushing the title off; F13-11: fixed icon column */
+#review .head { flex-wrap: wrap; row-gap: 8px; }
+#review .head .actions { flex-wrap: wrap; justify-content: flex-end; }
+.stephead > button.icon, .stephead > .icon-btn { width: 30px; flex: 0 0 30px; }
+.stephead > .status-wrap .status-menu { min-width: 118px; justify-content: space-between; }
+/* F09-10: why the overall result is what it is */
+.overall-why { font-size: 13px; color: var(--text, inherit); margin: 6px 0; }
+.overall-why .count-link { font-size: 13px; }
+.override-row { display: flex; gap: 8px; margin: 4px 0 8px; }
+.override-form { margin: 8px 0; }
+/* F13-9: missing image placeholder */
+.thumb-missing { display: grid; place-items: center; width: 160px; height: 100px; border-radius: 6px; border: 1px dashed var(--line); color: var(--muted); font-size: 12px; text-align: center; }
+.thumb-btn { padding: 0; border: 0; background: transparent; cursor: zoom-in; border-radius: 6px; }
+.thumb-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.earlier { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line); }
+.earlier img { opacity: .85; border-style: dashed; }
+/* F13-3: the full-size viewer */
+.viewer-bg { padding: 12px; }
+.modal.viewer { width: min(1200px, 100%); max-height: calc(100vh - 24px); display: flex; flex-direction: column; gap: 8px; padding: 12px; }
+.viewer-head { display: flex; align-items: center; gap: 10px; }
+.viewer-head h2 { flex: 1; margin: 0; font-size: 15px; }
+.viewer-body { display: flex; align-items: center; gap: 8px; min-height: 0; flex: 1; }
+.viewer-body img { flex: 1; min-width: 0; max-height: calc(100vh - 140px); object-fit: contain; }
+.viewer-missing { flex: 1; text-align: center; color: var(--muted); }
+/* F14-3: Review while the report is written */
+#review[aria-busy=true] #review-steps { opacity: .6; }
+/* F14-8: Done warning above the actions */
+#done-warning { text-align: left; }
+
+@media (forced-colors: active) {
+  .chip, .tag, .stepcard.notrun { border: 1px solid CanvasText; }
+  .chip.skipped { border-style: dashed; }
+  #bar button.res[aria-pressed=true] { outline: 2px solid Highlight; box-shadow: none; }
+  #bar .earlier-ref { border-color: CanvasText; }
+  .thumb-btn:focus-visible { outline-color: Highlight; }
+}
+#panel-draft.bad { color: var(--bad); font-weight: 600; }
+/* F13-13: Removed image rows. */
+.removed-thumb { width: 40px; height: 40px; object-fit: cover; border-radius: 4px; border: 1px solid var(--line); flex: none; }

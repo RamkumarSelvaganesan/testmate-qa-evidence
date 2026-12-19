@@ -59,8 +59,19 @@ pub(crate) fn api_call(hub: HubState<'_>, id: String) -> AppResult<serde_json::V
         .ok_or_else(|| AppError::Other("That call is no longer in the buffer.".into()))
 }
 
-/// `api_attach {stepId, callIds, console}`: save the calls (and the console
-/// excerpt) as evidence of the step.
+/// `api_console`: the run's console entries for the include choice (F11-7).
+#[tauri::command]
+pub(crate) fn api_console(state: tauri::State<'_, AppState>, hub: HubState<'_>) -> Vec<crate::nm::ConsoleView> {
+    let (style, now) = {
+        let e = lock(&state);
+        (e.style(), e.now())
+    };
+    hub.console_list(&style, now.utc_offset_min)
+}
+
+/// `api_attach {stepId, callIds, console, consoleIds}`: save the calls (and
+/// the console excerpt) as evidence of the step. `consoleIds` = the entries
+/// the tester ticked (F11-7); an empty list attaches no console file.
 #[tauri::command]
 pub(crate) fn api_attach(
     state: tauri::State<'_, AppState>,
@@ -68,6 +79,7 @@ pub(crate) fn api_attach(
     step_id: String,
     call_ids: Vec<String>,
     console: Option<bool>,
+    console_ids: Option<Vec<String>>,
 ) -> AppResult<RunView> {
     let (calls, ring) = hub.take_for_attach(&call_ids);
     if calls.len() < call_ids.len() {
@@ -75,8 +87,11 @@ pub(crate) fn api_attach(
             "Some calls are no longer in the buffer (it keeps the last 500). Pick them again.".into(),
         ));
     }
-    let with_console = console.unwrap_or(false);
-    lock(&state).attach_api(&step_id, &calls, with_console.then_some(&ring))
+    let with_console = match &console_ids {
+        Some(ids) => !ids.is_empty(),
+        None => console.unwrap_or(false),
+    };
+    lock(&state).attach_api_picked(&step_id, &calls, with_console.then_some(&ring), console_ids.as_deref())
 }
 
 /// `browsers_list`: Settings → API evidence.

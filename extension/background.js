@@ -1,7 +1,7 @@
 // Service worker: connects to the desktop app over native messaging and records the tab under
 // test while a run is active. Message schema: extension/PROTOCOL.md.
 import { toWireCall, toWireConsoleEntry } from './calls.js';
-import { maskUrl } from './mask.js';
+import { maskText, maskUrl } from './mask.js';
 import { Batcher, PROTOCOL_VERSION, importSecret, open, seal } from './protocol.js';
 import { Recorder } from './recorder.js';
 import { loopbackTransport, nativeTransport } from './transport.js';
@@ -12,8 +12,16 @@ const MAX_ID_LENGTH = 128;
 const state = {
   connection: 'connecting', // 'connecting' | 'connected' | 'unavailable' | 'disconnected'
   problem: null, // why the app cannot be reached, shown in the popup
-  run: null, // { runId, since, calls, console, stopping, callBatch, consoleBatch }
+  run: null, // { runId, since, calls, console, stopping, chosenBy, callBatch, consoleBatch }
+  // The run open in the app, kept while this browser is not recording it (debugging bar closed,
+  // tab closed, attach failed), so the popup can offer "Record this tab" (F11-22).
+  activeRunId: null,
+  // Why recording last stopped or never started, for the popup and the app (F11-2).
+  lastStop: null, // { runId, reason, error, at, tabs }
 };
+
+// After these reasons the app's run is still open, so recording can start again on another tab.
+const RUN_STILL_OPEN = new Set(['stoppedByUser', 'tabClosed', 'attachFailed', 'noTab']);
 
 let transport = nativeTransport;
 let link = null;
@@ -76,6 +84,7 @@ function disconnected(reason, { retry }) {
     state.run = null;
     recorder.stop();
   }
+  state.activeRunId = null;
   if (retry && transport === nativeTransport) {
     const delay = RECONNECT_DELAYS_MS[Math.min(reconnectAttempt, RECONNECT_DELAYS_MS.length - 1)];
     reconnectAttempt += 1;
@@ -126,6 +135,10 @@ async function handleHostMessage(message) {
       break;
     case 'runEnded':
       if (state.run?.runId === payload.runId) await stopRecording('runEnded');
+      if (state.activeRunId === payload.runId) {
+        state.activeRunId = null;
+        state.lastStop = null;
+      }
       break;
     case 'disconnect':
       await stopRecording('disconnected');
@@ -140,21 +153,32 @@ async function handleHostMessage(message) {
 
 // ---------- recording ----------
 
-async function startRecording(runId, requestedTabId) {
-  await stopRecording('replaced');
+/**
+ * Records `requestedTabId`, or the active tab of the last focused window. `chosenBy` says who
+ * picked the tab: `app` (runStarted carried a tabId), `active` (the active tab when the run
+ * started) or `tester` (Record this tab in the popup, F11-22).
+ */
+async function startRecording(runId, requestedTabId, chosenBy = requestedTabId === null ? 'active' : 'app') {
+  const sameRun = state.run?.runId === runId || state.activeRunId === runId;
+  const previous = state.run;
+  // Switching tabs within a run: the old tab is detached without an idle status in between.
+  await stopRecording('replaced', { silent: sameRun });
+  state.activeRunId = runId;
+  state.lastStop = null;
   const tabId =
     requestedTabId ?? (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.id ?? null;
   const run = {
     runId,
     since: Date.now(),
-    calls: 0,
-    console: 0,
+    calls: sameRun && previous ? previous.calls : 0,
+    console: sameRun && previous ? previous.console : 0,
     stopping: false,
+    chosenBy,
     callBatch: new Batcher({ send: (calls) => send('calls', { runId, calls }) }),
     consoleBatch: new Batcher({ send: (entries) => send('console', { runId, entries }) }),
   };
   if (tabId === null) {
-    await sendStatus(run, { recording: false, reason: 'noTab' });
+    await recordingFailed(run, 'noTab', null, []);
     return;
   }
   state.run = run;
@@ -162,18 +186,31 @@ async function startRecording(runId, requestedTabId) {
     await recorder.attach(tabId);
   } catch (error) {
     state.run = null;
-    await sendStatus(run, { recording: false, reason: 'attachFailed', error: String(error?.message ?? error) });
+    await recordingFailed(run, 'attachFailed', String(error?.message ?? error), await describeTabs([tabId]));
   }
 }
 
-async function stopRecording(reason) {
+async function recordingFailed(run, reason, error, tabs) {
+  state.lastStop = { runId: run.runId, reason, error, at: Date.now(), tabs };
+  await sendStatus(run, { recording: false, reason, error });
+  notifyPopups();
+}
+
+async function stopRecording(reason, { silent = false } = {}) {
   const run = state.run;
   if (!run || run.stopping) return;
   run.stopping = true;
+  const current = await describeTabs(recorder.tabIds);
+  const tabs = current.length > 0 ? current : run.knownTabs ?? [];
   await recorder.stop();
   await Promise.all([run.callBatch.flush(), run.consoleBatch.flush()]);
   state.run = null;
-  await sendStatus(run, { recording: false, reason });
+  if (RUN_STILL_OPEN.has(reason)) state.lastStop = { runId: run.runId, reason, error: null, at: Date.now(), tabs };
+  else if (!silent) {
+    state.activeRunId = null;
+    state.lastStop = null;
+  }
+  if (!silent) await sendStatus(run, { recording: false, reason });
   notifyPopups();
 }
 
@@ -191,7 +228,7 @@ function onConsole(entry) {
   const run = state.run;
   if (!run) return;
   run.console += 1;
-  run.consoleBatch.add(toWireConsoleEntry(entry));
+  run.consoleBatch.add(toWireConsoleEntry(entry, `${run.runId}/console/${run.console}`));
   notifyPopups();
 }
 
@@ -202,6 +239,9 @@ function onTabsChanged(reason) {
     stopRecording(reason === 'canceled_by_user' ? 'stoppedByUser' : 'tabClosed');
     return;
   }
+  describeTabs(recorder.tabIds).then((tabs) => {
+    if (tabs.length > 0) run.knownTabs = tabs; // named in the "stopped" status after the bar is closed
+  });
   sendStatus(run, { recording: true, reason });
   notifyPopups();
 }
@@ -211,7 +251,8 @@ async function describeTabs(tabIds) {
     tabIds.map((id) =>
       chrome.tabs
         .get(id)
-        .then((tab) => ({ id, title: tab.title ?? '', url: maskUrl(tab.url || tab.pendingUrl || '').value }))
+        // The title is masked like any other text (P2-7): "Account – jane@example.com".
+        .then((tab) => ({ id, title: maskText(tab.title ?? '').value, url: maskUrl(tab.url || tab.pendingUrl || '').value }))
         .catch(() => null),
     ),
   );
@@ -219,6 +260,7 @@ async function describeTabs(tabIds) {
 }
 
 async function sendStatus(run, { recording, reason = null, error = null }) {
+  const stop = !recording && state.lastStop?.runId === run?.runId ? state.lastStop : null;
   await send('status', {
     state: recording ? 'recording' : 'idle',
     runId: run?.runId ?? null,
@@ -228,6 +270,12 @@ async function sendStatus(run, { recording, reason = null, error = null }) {
     tabs: await describeTabs(recording ? recorder.tabIds : []),
     calls: run?.calls ?? 0,
     console: run?.console ?? 0,
+    // F11-2: the run is still open in the app but this browser is not recording it.
+    stopped: Boolean(stop),
+    stoppedAt: stop?.at ?? null,
+    lastTabs: stop?.tabs ?? [],
+    // F11-22: who picked the tab under test.
+    tabChosenBy: run?.chosenBy ?? null,
   });
 }
 
@@ -240,6 +288,9 @@ async function popupState() {
     problem: state.problem,
     browser: browserName(),
     recording: Boolean(run && !run.stopping),
+    runActive: state.activeRunId !== null,
+    recordedTabIds: run ? recorder.tabIds : [],
+    lastStop: state.lastStop && { reason: state.lastStop.reason, error: state.lastStop.error, at: state.lastStop.at, tabs: state.lastStop.tabs },
     since: run?.since ?? null,
     calls: run?.calls ?? 0,
     console: run?.console ?? 0,
@@ -259,6 +310,9 @@ chrome.runtime.onConnect.addListener((port) => {
   port.onDisconnect.addListener(() => popupPorts.delete(port));
   port.onMessage.addListener((message) => {
     if (message?.action === 'stop') stopRecording('stoppedByUser');
+    if (message?.action === 'recordTab' && Number.isInteger(message.tabId) && state.activeRunId && !state.run?.stopping) {
+      startRecording(state.activeRunId, message.tabId, 'tester');
+    }
     if (message?.action === 'reconnect' && !link) {
       state.problem = null;
       reconnectAttempt = 0;

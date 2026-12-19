@@ -42,7 +42,7 @@ test('Fix calls precheck_fix with the check id, shows the message and re-checks'
   await page.locator('#precheck').getByRole('button', { name: /Open Settings/ }).click();
   const fix = await calls(page, 'precheck_fix');
   expect(fix).toEqual([{ cmd: 'precheck_fix', args: { id: 'screenRecordingPermission' } }]);
-  await expect(page.locator('#precheck')).toContainText('Opened the settings for: Screen Recording permission.');
+  await expect(page.locator('#precheck')).toContainText('Opened System Settings.');
   await expect(page.locator('#continue')).toBeEnabled();
   expect((await calls(page, 'precheck_run')).length).toBeGreaterThanOrEqual(2);
 });

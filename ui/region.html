@@ -10,10 +10,12 @@
 </head>
 <body>
   <!-- Region overlay (spec H2): one full-screen window per display. -->
-  <main id="region" aria-labelledby="region-help">
+  <main id="region" aria-labelledby="region-help" tabindex="-1">
+    <!-- The frozen display (F08-12): what you box is what is saved. -->
+    <img id="frame" alt="" hidden>
     <div class="shade" id="shade"></div>
     <div class="box" id="box" hidden><span class="size" id="size"></span></div>
-    <p class="help" id="region-help" role="status" aria-live="polite">Drag to select the area to capture. <kbd>Esc</kbd> cancels.</p>
+    <p class="help" id="region-help" role="status" aria-live="polite">Drag to select the area, or press an arrow key. <kbd>Esc</kbd> cancels.</p>
   </main>
 </body>
 </html>

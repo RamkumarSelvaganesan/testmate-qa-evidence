@@ -28,7 +28,7 @@ test.describe('I4. Fail panel API calls', () => {
   test('shows the recording state with the F1 time and the count', async ({ page }) => {
     await openApiTab(page);
     await expect(panel(page)).toContainText('● Recording since 14:32:05 IST');
-    await expect(panel(page)).toContainText('Chrome 131 · Demo Store – Cart');
+    await expect(panel(page)).toContainText('Google Chrome · Demo Store – Cart');
     expect((await calls(page, 'api_calls')).pop().args).toEqual({ query: '' });
   });
 
@@ -85,7 +85,7 @@ test.describe('I4. Fail panel API calls', () => {
     await expect(callBox(page, /\/api\/cart\/items/)).toBeVisible();
   });
 
-  test('select calls and Attach saves them on the failed step with the console', async ({ page }) => {
+  test('select calls and Attach: they are attached with the console when the Fail is saved (F10-3)', async ({ page }) => {
     await openApiTab(page);
     const attach = panel(page).locator('#api-attach');
     await expect(attach).toBeDisabled();
@@ -94,12 +94,18 @@ test.describe('I4. Fail panel API calls', () => {
     await expect(panel(page)).toContainText('2 selected');
     await expect(attach).toHaveText('Attach 2');
     await attach.click();
+    await expect(panel(page).getByRole('tab', { name: 'Note' })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('#panel-att')).toContainText('To attach on Save: 2 API calls, 2 console entries');
+    expect(await calls(page, 'api_attach')).toHaveLength(0);
+    await page.locator('#panel textarea').fill('Add to cart fails with 500.');
+    await page.click('#panel-save');
+    await expectOnly(page, 'bar');
+    const seq = (await page.evaluate(() => window.__MOCK_CALLS__.map((c) => c.cmd)));
+    expect(seq.lastIndexOf('run_set_status')).toBeLessThan(seq.lastIndexOf('api_attach'));
     const a = (await calls(page, 'api_attach')).pop().args;
     const v = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('run_view'));
-    expect(a).toEqual({ stepId: v.steps[0].id, callIds: ['c2', 'c3'], console: true });
+    expect(a).toEqual({ stepId: v.steps[0].id, callIds: ['c2', 'c3'], consoleIds: ['r/console/3', 'r/console/1'] });
     expect(v.steps[0].apiCalls.map((c) => c.id)).toEqual(['c2', 'c3']);
-    await expect(page.locator('#toast')).toContainText('Attached 2 API calls to step 1');
-    await expect(panel(page).getByRole('tab', { name: 'Note' })).toHaveAttribute('aria-selected', 'true');
   });
 
   test('connected with an empty buffer: the empty state names the tab', async ({ page }) => {
@@ -108,7 +114,7 @@ test.describe('I4. Fail panel API calls', () => {
   });
 
   test('no browser connected: the empty state asks to install the extension', async ({ page }) => {
-    await openApiTab(page, { apiPaired: false });
+    await openApiTab(page, { apiPaired: false, browsers: [{ id: 'chrome', name: 'Google Chrome', state: 'notInstalled' }, { id: 'edge', name: 'Microsoft Edge', state: 'notInstalled' }] });
     await expect(panel(page)).toContainText('Install the browser extension to record API calls.');
     await expect(search(page)).toBeHidden();
     await panel(page).getByRole('button', { name: 'How to install' }).click();

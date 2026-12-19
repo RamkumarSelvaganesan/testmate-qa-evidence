@@ -25,7 +25,7 @@ test('Review shows the overall result and one thumbnail per image; Remove image 
   await page.click('#btn-pass');
   await finish(page);
   await expect(page.locator('#review')).toContainText(/Incomplete/);
-  const thumbs = page.locator('#review img');
+  const thumbs = page.locator('#review-steps img'); // step thumbnails (Removed rows have their own, F13-13)
   await expect(thumbs).toHaveCount(2);
   await expect(thumbs.first()).toHaveAttribute('src', /^data:image\/png;base64,/);
   await expect(page.locator('#review')).toContainText('Fig 1.2');
@@ -72,19 +72,19 @@ test('Export with Not run steps: Cancel keeps Review and exports nothing', async
   expect((await calls(page, 'export_run')).length).toBe(1);
 });
 
-test('Done after a Passed run: report shown, Retest hidden, Open report/folder call open_output', async ({ page }) => {
+test('Done after a Passed run: report shown, Retest hidden, Open PDF/folder call open_output', async ({ page }) => {
   await boot(page);
   await startRun(page);
   await passAll(page);
   await expect(page.locator('#review')).toContainText(/Passed/);
   await page.click('#export');
   await expectOnly(page, 'done');
-  await expect(page.locator('#done')).toContainText('TC-014_Place_an_order_as_a_guest_passed');
+  await expect(page.locator('#done')).toContainText('TC-014_Place_an_order_as_a_guest_Passed');
   await expect(page.locator('#retest')).toBeHidden();
   await page.click('#open-report');
   await page.click('#open-folder');
   const what = (await calls(page, 'open_output')).map((c) => c.args.what);
-  expect(what).toEqual(['report', 'folder']);
+  expect(what).toEqual(['pdf', 'folder']); // F14-7: one button per report file
 });
 
 test('Done after a Failed run: Retest shown and starts a linked run in the bar', async ({ page }) => {
@@ -96,6 +96,8 @@ test('Done after a Failed run: Retest shown and starts a linked run in the bar',
   await expect(page.locator('#done')).toContainText(/Failed/i);
   await expect(page.locator('#retest')).toBeVisible();
   await page.click('#retest');
+  // F16-7: the Build sheet first; Start creates the run.
+  await page.click('#retest-go');
   await expectOnly(page, 'bar');
   await expect(page.locator('#bar')).toContainText(/Step 1\s*(\/|of)\s*5/);
 });

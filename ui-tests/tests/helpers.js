@@ -46,9 +46,16 @@ async function barAction(page, id) {
   return b;
 }
 
+/** After Finish: when it asks about steps with no result (F04-8, F09-7), leave them Not run. */
+async function leaveUnmarked(page) {
+  await expect(page.locator('#review:visible, #bar-fin:visible').first()).toBeVisible();
+  if (await page.locator('#bar-fin').isVisible()) await page.click('#fin-leave');
+}
+
 async function finish(page) {
   const b = await barAction(page, 'btn-finish');
   await b.click();
+  await leaveUnmarked(page);
   await expectOnly(page, 'review');
 }
 
@@ -57,7 +64,10 @@ async function failStep(page, actual, stop = false) {
   await page.click('#btn-fail');
   await expectOnly(page, 'panel');
   await page.locator('#panel textarea').fill(actual);
-  await page.click(stop ? '#panel-stop' : '#panel-save');
+  if (!stop) { await page.click('#panel-save'); return; }
+  // F10-4: Save and stop run asks first.
+  await page.click('#panel-stop');
+  await page.click('#panel-stop-yes');
 }
 
 /** Export from Review, accepting the no-screenshot (G2) and Not run warnings. */
@@ -72,4 +82,4 @@ async function exportAll(page) {
   await expectOnly(page, 'done');
 }
 
-module.exports = { exportAll, SCREENS, boot, calls, expectOnly, openCases, startRun, startQuick, barAction, finish, failStep };
+module.exports = { exportAll, SCREENS, boot, calls, expectOnly, openCases, startRun, startQuick, barAction, finish, leaveUnmarked, failStep };

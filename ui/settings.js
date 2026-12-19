@@ -11,13 +11,24 @@
 // Spec J: useJira, jiraSite, jiraEmail, jiraTokenKind, jiraTokenExpiry,
 // jiraAttachImagesZip, jiraAttachApi; read-only jiraHasToken, jiraTokenWarning,
 // hotkeys, hotkeyStates, hotkeyFailures, sources { key: path }, projectConfig
-// { path, trusted, ignoredKeys } | null, userConfigError { file, line, message } | null.
+// { path, trusted, ignoredKeys (labels), unknownKeys, contents, changes [{ key, label, value,
+// warn, refused, note? }], error, loadId } | null, userConfigError { file, line, message } | null,
+// outputCloudWarning (EC-1.07).
+// Section K: notices [{ id, kind, text, actions: [{ id, label }] }] → notice_action
+// { noticeId, actionId }; jiraBugProject, jiraBugLinkType, jiraBugIssueType,
+// jiraUnusedTokens [email] → jira_token_forget { email }; jira_connect { token }
+// (error "unreachable: …" offers jira_token_save { token }); link_types;
+// issue_types { project }.
 
-import { invoke, $, el, button, modalKeys, onEsc } from './dom.js';
-import { openExtensionGuide } from './extension.js';
-import { initHotkeys, renderHotkeys } from './hotkeys.js';
+import { invoke, $, el, button, modalKeys, onEsc, counter, lazyModule, openLazy } from './dom.js';
+import { initHotkeys, renderHotkeys, recordKey, retryHotkeys, focusHotkeyProblem } from './hotkeys.js';
 
 let ctx = null;      // { show, showError, toast, back, openPrecheck }
+
+// The extension guide (extension.js) loads on first use, through openLazy (dom.js).
+const extGuide = lazyModule(() => import('./extension.js'));
+const openExtensionGuide = (from) => openLazy(extGuide, from, (m, opener) => m.openExtensionGuide(opener));
+
 let settings = null;
 
 // ---------- theme ----------
@@ -46,19 +57,25 @@ export const currentSettings = () => settings;
 
 // ---------- open and render ----------
 
-export async function openSettings(tab = 'general') {
+export async function openSettings(tab = 'general', then) {
+  // Home's notice list is drawn again on return; clear it so each notice exists once.
+  $('home-notices').replaceChildren();
+  $('home-notices').hidden = true;
   ctx.show('settings');
   selectTab(tab, false);
   $('jira-test-result').textContent = '';
+  $('jira-unreach').hidden = true;
   try {
     settings = await invoke('settings_get');
     render();
     checkProjectTrust(settings);
+    then?.();
   } catch (e) {
     ctx.showError(e);
   }
   loadBrowsers();
   loadExtensionStatus();
+  loadJiraLists();
 }
 
 function render() {
@@ -71,12 +88,18 @@ function render() {
     delete n.dataset.locked;
   }
   for (const input of $('settings').querySelectorAll('[data-key]')) {
+    if (input.tagName === 'BUTTON') continue; // hotkey rows: data-key only marks overrides
     const v = s[input.dataset.key];
     if (input.type === 'radio') input.checked = input.value === v;
     else if (input.type === 'checkbox') input.checked = !!v;
     else if (document.activeElement !== input) input.value = v ?? '';
   }
   $('set-outdir').textContent = s.outputDir ?? '';
+  $('set-outdir-cloud').hidden = !s.outputCloudWarning;
+  $('set-outdir-cloud').textContent = s.outputCloudWarning ?? '';
+  // F20-8: an empty name prints the computer user; say who.
+  const tester = $('settings').querySelector('input[data-key=tester]');
+  tester.placeholder = s.defaultTester ? `${s.defaultTester} (computer user)` : '';
   $('set-preview').textContent = s.fileNamePreview ?? '';
   $('about-version').textContent = s.version ? `Version ${s.version}` : '';
   // At least one report format stays on.
@@ -91,19 +114,69 @@ function render() {
     : fr ? `Saved region: ${fr.w} × ${fr.h} px. Every capture takes this box.`
       : 'No region yet: the next capture asks you to draw one, then keeps it.';
   $('region-redraw').hidden = !(fixed && fr);
+  // F20-1: the backend text says what happens; a broken user file has its own box.
   $('settings-config-error').hidden = !s.configError;
-  $('settings-config-error').textContent = s.configError
-    ? `${s.configError} The app started with default settings; saving a change writes a fresh file.`
-    : '';
+  $('settings-config-error').textContent = s.configError ?? '';
   renderJira(s);
   renderHotkeys(s);
   renderLevels(s);
+  renderNotices($('settings-notices'), s);
+  renderProtection(s);
+}
+
+// ---------- notices (spec K5 E1, E2, E4, E5, E12; K-R3 UX 2) ----------
+
+/**
+ * Notices with their action buttons. "setKey" opens Record for the notice's
+ * action (UI only); every other action goes to notice_action. Unused-token
+ * notices show on the Jira tab instead (E4), so they are not listed twice.
+ */
+export function renderNotices(ul, s, onChange) {
+  const list = (s?.notices ?? []).filter((n) => ul.id === 'settings-notices' ? n.kind !== 'tokenUnused' : true);
+  ul.hidden = !list.length;
+  ul.replaceChildren(...list.map((n) => {
+    const li = el('li', `note ${['hkMigrated', 'hkDup', 'dropped', 'droppedShared', 'cliConfigError', 'cliUserOnly', 'cliUnknown', 'projectUnknown'].includes(n.kind) ? 'warn' : ''} confirm notice-row`);
+    li.dataset.notice = n.id;
+    const text = el('span', 'grow', n.text);
+    text.id = `${ul.id}-${n.id}`; // Home and Settings both list notices: keep ids unique
+    const acts = el('span', 'actions nowrap');
+    for (const a of n.actions ?? []) {
+      const b = button(a.label, 'btn small', () => noticeAction(n, a, b, onChange));
+      b.setAttribute('aria-describedby', text.id);
+      acts.append(b);
+    }
+    li.append(text, acts);
+    return li;
+  }));
+}
+
+const SET_KEY = /^set[-_ ]?key$/i;
+async function noticeAction(n, a, btn, onChange) {
+  // The hotkey action comes on the notice action (contract), or on the notice (older shape).
+  const hk = a.action ?? n.action;
+  if (SET_KEY.test(a.id) && hk) {
+    const go = () => { selectTab('capture', false); recordKey(hk, n.text); };
+    if ($('settings').hidden) openSettings('capture', go);
+    else go();
+    return;
+  }
+  btn.disabled = true;
+  try {
+    settings = await invoke('notice_action', { noticeId: n.id, actionId: a.id });
+    if (!$('settings').hidden) { render(); $('settings-title').focus(); }
+    onChange?.(settings);
+  } catch (e) {
+    btn.disabled = false;
+    ctx.showError(e);
+  }
 }
 
 // ---------- config levels (spec J5, J-R2 item 7) ----------
 
 // Where a hint goes for a key: under its labelled field or its group.
 function holderOf(input) {
+  const hk = input.closest('.hk-row')?.querySelector('.grow'); // a hotkey row: under the action name
+  if (hk) return hk;
   return input.closest('fieldset.f') ?? input.closest('label.f, label.check, .f') ?? input.parentElement;
 }
 
@@ -129,15 +202,29 @@ function renderLevels(s) {
       i.setAttribute('aria-describedby', `${i.dataset.desc} ${hint.id}`.trim());
     }
   }
+  // F20-2/F20-3: three states, each with a way to change the answer.
   const pc = s.projectConfig;
   $('settings-project').hidden = !pc;
-  $('settings-project-text').textContent = !pc ? ''
-    : pc.trusted === false ? `Project settings file ignored: ${pc.path}`
-      : `Project settings file in use: ${pc.path}. Values it sets are marked below.`;
+  const act = $('settings-project-act');
+  const state = !pc ? '' : pc.error ? 'error' : pc.trusted === true ? 'trusted' : pc.trusted === false ? 'ignored' : 'open';
+  $('settings-project-text').textContent = {
+    '': '',
+    error: `Project settings file not used: ${pc?.path}. It can't be read (see the message above).`,
+    trusted: `Project settings file in use: ${pc?.path}. Values it sets are marked below.`,
+    ignored: `Project settings file ignored: ${pc?.path}. Its values are not used.`,
+    open: `Project settings file not used yet: ${pc?.path}. You haven't decided whether to trust it.`,
+  }[state];
+  act.hidden = !state || state === 'error';
+  act.textContent = { trusted: 'Stop using it', ignored: 'Use this file…', open: 'Decide…' }[state] ?? '';
   const ignored = pc?.ignoredKeys ?? [];
   $('settings-project-ignored').hidden = !ignored.length;
   $('settings-project-ignored').textContent = ignored.length
     ? `Ignored there (only your own settings can set them): ${ignored.join(', ')}` : '';
+  // Typos get their own line and reason (unknownKeys; older backends send none).
+  const unknown = pc?.unknownKeys ?? [];
+  $('settings-project-unknown').hidden = !unknown.length;
+  $('settings-project-unknown').textContent = unknown.length
+    ? `Not a Testmate setting (check the spelling): ${unknown.join(', ')}` : '';
   // A user file that failed to parse is never overwritten: only Reset works.
   const ue = s.userConfigError;
   $('settings-user-error').hidden = !ue;
@@ -153,34 +240,85 @@ function renderLevels(s) {
   }
 }
 
-// First use of a project file asks once (spec J5).
+// First use of a project file asks (spec J5). Esc decides nothing: the file
+// stays unused and the dialog asks again the next time a test-case file loads
+// it (loadId changes) or from Settings → Decide… (F20-2).
 let trustAsked = '';
+let trustPath = '';
 export function checkProjectTrust(s) {
   const pc = s?.projectConfig;
-  if (!pc || pc.trusted !== null || trustAsked === pc.path || !$('trust-modal').hidden) return;
-  trustAsked = pc.path;
+  if (!pc || pc.trusted !== null || pc.error) return;
+  const key = `${pc.path}#${pc.loadId ?? 0}`;
+  if (trustAsked === key) return;
+  trustAsked = key;
+  openTrust(pc);
+}
+
+function openTrust(pc) {
+  if (!$('trust-modal').hidden) return;
+  trustPath = pc.path;
   trustOpener = document.activeElement;
   $('trust-path').textContent = pc.path;
+  // F20-6/P2-3: what applies, from the backend's merge result; the text only behind Show file.
+  const changes = pc.changes ?? [];
+  $('trust-changes').replaceChildren(...changes.map((c) => {
+    const li = el('li', c.warn ? 'warn' : '');
+    li.dataset.key = c.key;
+    li.append(el('span', 'tc-label', c.label), el('span', 'tc-value', c.value));
+    if (c.note) li.append(el('span', 'tc-note', c.note));
+    return li;
+  }));
+  $('trust-changes').hidden = !changes.length;
+  $('trust-nothing').hidden = !!changes.length;
   $('trust-contents').textContent = pc.contents ?? '';
-  $('trust-contents').hidden = !pc.contents;
+  $('trust-file').hidden = !pc.contents;
+  $('trust-file').open = false;
   const ignored = pc.ignoredKeys ?? [];
   $('trust-ignored').hidden = !ignored.length;
   $('trust-ignored').textContent = ignored.length ? `It can't set these, so they are ignored: ${ignored.join(', ')}.` : '';
+  const unknown = pc.unknownKeys ?? [];
+  $('trust-unknown').hidden = !unknown.length;
+  $('trust-unknown').textContent = unknown.length ? `Not a Testmate setting (check the spelling): ${unknown.join(', ')}.` : '';
   $('trust-error').textContent = '';
   $('trust-modal').hidden = false;
   $('trust-ignore').focus();
 }
 
 let trustOpener = null;
-async function answerTrust(trust) {
+let trustBusy = false;
+// P2-5: one answer at a time; clicks while it is on its way are ignored.
+async function answerTrust(trust, path = trustPath) {
+  if (trustBusy) return;
+  trustBusy = true;
+  const btns = [$('trust-yes'), $('trust-ignore'), $('settings-project-act')];
+  for (const b of btns) b.disabled = true;
+  $('trust-modal').querySelector('.modal').setAttribute('aria-busy', 'true');
+  let focusTo = null;
   try {
-    settings = await invoke('project_config_trust', { path: trustAsked, trust });
+    settings = await invoke('project_config_trust', { path, trust });
+    const wasOpen = !$('trust-modal').hidden;
     $('trust-modal').hidden = true;
-    if (!$('settings').hidden) render();
-    trustOpener?.focus?.();
+    focusTo = wasOpen ? trustOpener : $('settings-project-act');
   } catch (e) {
-    $('trust-error').textContent = String(e);
+    if (!$('trust-modal').hidden) $('trust-error').textContent = String(e?.message ?? e);
+    else ctx.showError(e);
+  } finally {
+    trustBusy = false;
+    for (const b of btns) b.disabled = false;
+    $('trust-modal').querySelector('.modal').removeAttribute('aria-busy');
+    if (!$('settings').hidden && settings) render();
+    // After the buttons are enabled again: a disabled button can't take focus.
+    focusTo?.focus?.();
   }
+}
+
+// The banner button: Stop using it answers at once; Use this file… and
+// Decide… open the dialog, so the tester sees what the file changes first.
+function projectAct() {
+  const pc = settings?.projectConfig;
+  if (!pc || trustBusy) return;
+  if (pc.trusted === true) answerTrust(false, pc.path);
+  else openTrust(pc);
 }
 
 // ---------- Jira tab (spec J1) ----------
@@ -195,24 +333,136 @@ function renderJira(s) {
   $('jira-token').placeholder = s.jiraHasToken ? 'Paste a new token to replace it' : 'Paste your API token';
   $('jira-remove').disabled = !s.jiraHasToken && !s.jiraEmail;
   $('jira-scopes').hidden = s.jiraTokenKind !== 'scoped';
+  // Test connection checks the stored token; a pasted one goes through Connect (K-R3 UX 5).
+  // Only a saved token can be tested; with none, Connect is the one action (U6).
+  $('jira-test').hidden = !s.jiraHasToken;
+  // E4: a token kept for another account is removed only on request.
+  const unused = s.jiraUnusedTokens ?? [];
+  $('jira-unused').hidden = !unused.length;
+  $('jira-unused').replaceChildren(...unused.map((email) => {
+    const li = el('li', 'note confirm notice-row');
+    const t = el('span', 'grow', `A saved token for ${email} isn't used any more.`);
+    const b = button('Remove it', 'btn small', async () => {
+      b.disabled = true;
+      try { settings = await invoke('jira_token_forget', { email }); render(); $('jira-token').focus(); } catch (e) { b.disabled = false; ctx.showError(e); }
+    }, `Remove it: the saved token for ${email}`); // the name starts with the visible label (WCAG 2.5.3)
+    li.append(t, b);
+    return li;
+  }));
+  fillSelect($('jira-link-type'), linkTypes.length ? linkTypes : [s.jiraBugLinkType || 'Relates'], s.jiraBugLinkType);
+  renderIssueTypes(s);
+}
+
+// ----- Bug project, link type and issue type (K4, K-R3 UX 4) -----
+
+let linkTypes = [];
+let issueTypes = { project: '', list: [] };
+
+function fillSelect(sel, names, value) {
+  const want = [...new Set([...(names ?? []), ...(value ? [value] : [])])];
+  if ([...sel.options].map((o) => o.value).join('\n') !== want.join('\n')) {
+    sel.replaceChildren(...want.map((n) => { const o = el('option', null, n); o.value = n; return o; }));
+  }
+  if (document.activeElement !== sel) sel.value = value ?? '';
+}
+
+// The issue-type dropdown shows only when the bug project has no Bug or Defect type.
+function renderIssueTypes(s) {
+  const list = issueTypes.project && issueTypes.project === (s.jiraBugProject || '') ? issueTypes.list : [];
+  const need = list.length > 0 && (!list.some((t) => /^(bug|defect)$/i.test(t)) || !!s.jiraBugIssueType);
+  $('jira-issue-type-wrap').hidden = !need;
+  if (need) fillSelect($('jira-issue-type'), list, s.jiraBugIssueType || list[0]);
+}
+
+async function loadJiraLists() {
+  const s = settings;
+  if (!s?.useJira || !s.jiraHasToken) return;
+  try {
+    linkTypes = (await invoke('link_types')) ?? [];
+  } catch { linkTypes = []; }
+  await loadIssueTypes();
+  if (settings && !$('settings').hidden) renderJira(settings);
+}
+
+async function loadIssueTypes() {
+  const project = settings?.jiraBugProject || '';
+  if (!project || !settings?.jiraHasToken) { issueTypes = { project: '', list: [] }; return; }
+  try {
+    issueTypes = { project, list: (await invoke('issue_types', { project })) ?? [] };
+  } catch { issueTypes = { project, list: [] }; }
+}
+
+// ----- token: Connect tests, then saves (U6, K-R3 UX 5) -----
+
+async function saveTokenAnyway(token) {
+  settings = await invoke('jira_token_save', { token });
+  $('jira-token').value = '';
+  render();
+  $('jira-token-state').textContent = '✓ Token saved';
+}
+
+async function connect() {
+  const token = $('jira-token').value.trim();
+  fieldError('jiraToken', '');
+  $('jira-unreach').hidden = true;
+  if (!token) { fieldError('jiraToken', 'Paste the token first.'); $('jira-token').focus(); return; }
+  const b = $('jira-connect');
+  b.disabled = true;
+  $('jira-token-state').textContent = 'Connecting…';
+  try {
+    settings = await invoke('jira_connect', { token });
+    $('jira-token').value = '';
+    render();
+    $('jira-token-state').textContent = '✓ Token saved';
+    loadJiraLists();
+  } catch (e) {
+    const msg = String(e?.message ?? e);
+    render();
+    // Nothing is saved and the field keeps the token (U6).
+    if (/^unreachable:/i.test(msg)) {
+      $('jira-unreach').hidden = false; // K-R3 u6.unreach: "Can't reach Jira right now. [Save anyway]"
+      $('jira-save-anyway').focus();
+    } else {
+      fieldError('jiraToken', msg);
+      $('jira-token').focus();
+    }
+  } finally {
+    b.disabled = false;
+  }
+}
+
+// Leaving Settings with a pasted token asks first (K-R2 12).
+let leaveThen = null;
+function leave() {
+  if (!$('jira-token').value.trim()) { ctx.back(); return; }
+  leaveThen = () => ctx.back();
+  $('leave-error').textContent = '';
+  $('leave-modal').hidden = false;
+  $('leave-save').focus();
+}
+function closeLeave(go) {
+  $('leave-modal').hidden = true;
+  const then = leaveThen;
+  leaveThen = null;
+  if (go) then?.(); else $('settings-back').focus();
 }
 
 function wireJira() {
-  $('jira-token-save').addEventListener('click', async () => {
+  $('jira-connect').addEventListener('click', connect);
+  $('jira-token').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); connect(); } });
+  $('jira-token').addEventListener('input', () => { $('jira-unreach').hidden = true; fieldError('jiraToken', ''); });
+  $('jira-save-anyway').addEventListener('click', async () => {
     const token = $('jira-token').value.trim();
-    fieldError('jiraToken', '');
-    if (!token) { fieldError('jiraToken', 'Paste the token first.'); $('jira-token').focus(); return; }
-    try {
-      await invoke('jira_set_token', { token });
-      $('jira-token').value = '';
-      settings = await invoke('settings_get');
-      render();
-      $('jira-token-state').textContent = '✓ Token saved';
-    } catch (e) {
-      fieldError('jiraToken', String(e?.message ?? e));
-    }
+    if (!token) return;
+    try { await saveTokenAnyway(token); $('jira-unreach').hidden = true; fieldError('jiraToken', ''); $('jira-token').focus(); }
+    catch (e) { fieldError('jiraToken', String(e?.message ?? e)); }
   });
-  $('jira-token').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); $('jira-token-save').click(); } });
+  $('leave-save').addEventListener('click', async () => {
+    try { await saveTokenAnyway($('jira-token').value.trim()); closeLeave(true); }
+    catch (e) { $('leave-error').textContent = String(e?.message ?? e); }
+  });
+  $('leave-discard').addEventListener('click', () => { $('jira-token').value = ''; fieldError('jiraToken', ''); $('jira-unreach').hidden = true; closeLeave(true); });
+  modalKeys($('leave-modal'), () => closeLeave(false));
   $('jira-test').addEventListener('click', async () => {
     const b = $('jira-test');
     const issueKey = $('jira-check-issue').value.trim().toUpperCase();
@@ -276,36 +526,79 @@ function showSaveError(e, key) {
 }
 
 let saving = Promise.resolve();
+// F20-12: a value equal to the one in force is not saved again (blur after typing).
+// Typing back to the value in force clears the old error and preview.
+function unchanged(key, v) {
+  const same = !!settings && key in settings && settings[key] === v;
+  if (same) {
+    fieldError(key, '');
+    if (key === 'fileNamePattern') $('set-preview').textContent = settings.fileNamePreview ?? '';
+  }
+  return same;
+}
 function save(patch, key) {
   saving = saving.then(async () => {
     try {
       settings = await invoke('settings_set', { patch });
       if (key) fieldError(key === 'formatDocx' || key === 'formatPdf' ? 'formats' : key, '');
+      if (key === 'jiraBugProject') await loadIssueTypes();
       render();
       saved();
     } catch (e) {
       showSaveError(e, key);
       if (key === 'fileNamePattern') $('set-preview').textContent = '';
+      revertCheckbox(key);
     }
   });
   return saving;
 }
 
+// F21-4: a refused save puts the box back to the value in force, so the screen
+// never shows a state that wasn't saved and a second click sends the right value.
+function revertCheckbox(key) {
+  const box = key && $('settings').querySelector(`input[type=checkbox][data-key="${key}"]`);
+  if (box && settings && key in settings) box.checked = !!settings[key];
+}
+
+// F21-1/P2-3: on Windows builds before 19041 the system can't hide Testmate from
+// screen shares; the setting then only hides it while Testmate captures.
+const PROTECT_HELP = 'On by default: Testmate stays on your screen but is left out of your screenshots and screen shares. Turn it off to demo or share Testmate.';
+const PROTECT_HELP_OLD = 'On this Windows version Testmate is hidden only while it captures; it still shows in screen shares and other screenshots. Windows 10 version 2004 or later can hide it from shares.';
+function renderProtection(s) {
+  $('protect-help').textContent = s.protectionSupported === false ? PROTECT_HELP_OLD : PROTECT_HELP;
+}
+
 function valueOf(input) {
   if (input.type === 'checkbox') return input.checked;
-  return input.type === 'radio' ? input.value : input.value.trim();
+  if (input.type === 'radio') return input.value;
+  return input.dataset.key === 'jiraBugProject' ? input.value.trim().toUpperCase() : input.value.trim();
 }
+
+// U11: typed text over a limit is refused with the "len" text, never cut.
+const LIMITED = { tester: ['tester', 'Tester'] };
+const counters = {};
 
 const timers = new Map();
 
 function wire() {
   const root = $('settings');
+  for (const [key, [limit, label]] of Object.entries(LIMITED)) {
+    const input = root.querySelector(`input[data-key="${key}"]`);
+    if (input) counters[key] = counter(input, limit, label);
+  }
+  const refusedLength = (key) => {
+    const msg = counters[key]?.check();
+    if (msg) fieldError(key, msg);
+    return !!msg;
+  };
   root.addEventListener('change', (ev) => {
     const input = ev.target.closest('[data-key]');
     if (!input) return;
     const key = input.dataset.key;
     if (key === 'theme') applyTheme(input.value); // live, before the save returns
     clearTimeout(timers.get(key));
+    if (refusedLength(key)) return;
+    if (input.type !== 'radio' && input.type !== 'checkbox' && unchanged(key, valueOf(input))) return;
     save({ [key]: valueOf(input) }, key);
   });
   // Text fields also save while typing, so the file name preview stays live.
@@ -314,7 +607,12 @@ function wire() {
     if (!input) return;
     const key = input.dataset.key;
     clearTimeout(timers.get(key));
-    timers.set(key, setTimeout(() => save({ [key]: valueOf(input) }, key), 400));
+    // F20-12: the pattern waits for a longer pause (half-typed tokens are refused), then saves once.
+    const wait = key === 'fileNamePattern' ? 800 : 400;
+    timers.set(key, setTimeout(() => {
+      if (refusedLength(key) || unchanged(key, valueOf(input))) return;
+      save({ [key]: valueOf(input) }, key);
+    }, wait));
   });
 
   // Vertical tabs: arrows move, Home/End jump; selection follows focus.
@@ -332,7 +630,15 @@ function wire() {
   // Forget the saved box: the next capture draws a new one and keeps it.
   $('region-redraw').addEventListener('click', () => save({ fixedRegion: null }, 'regionMode'));
 
-  $('settings-back').addEventListener('click', () => ctx.back());
+  $('settings-back').addEventListener('click', leave);
+  // U12: Esc on Settings goes back (inline confirms, dialogs and Record handle their own Esc first).
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Escape' || ev.defaultPrevented || $('settings').hidden) return;
+    if (document.querySelector('.modal-bg:not([hidden])') || document.querySelector('#hotkey-list .recording')) return;
+    if (document.activeElement?.closest?.('.del-confirm:not([hidden]), .listbox')) return;
+    ev.preventDefault();
+    leave();
+  });
   $('settings-reset').addEventListener('click', () => { $('reset-confirm').hidden = false; $('reset-no').focus(); });
   $('reset-no').addEventListener('click', () => { $('reset-confirm').hidden = true; $('settings-reset').focus(); });
   onEsc($('reset-confirm'), () => $('reset-no').click());
@@ -366,8 +672,14 @@ function wire() {
   wireJira();
   $('trust-yes').addEventListener('click', () => answerTrust(true));
   $('trust-ignore').addEventListener('click', () => answerTrust(false));
-  // Esc decides nothing: the file is not used until trusted, and it asks again next time.
-  modalKeys($('trust-modal'), () => { $('trust-modal').hidden = true; trustOpener?.focus?.(); });
+  $('settings-project-act').addEventListener('click', projectAct);
+  // Esc decides nothing: the file is not used until trusted, and it asks again next time (F20-2).
+  modalKeys($('trust-modal'), () => {
+    if (trustBusy) return;
+    $('trust-modal').hidden = true;
+    if (!$('settings').hidden) render();
+    trustOpener?.focus?.();
+  });
 }
 
 function selectTab(name, focus) {
@@ -448,4 +760,13 @@ export function initSettings(c) {
   ctx = c;
   wire();
   initHotkeys({ view: () => settings, setView: (v) => { if (v) { settings = v; render(); } }, showError: (e) => ctx.showError(e) });
+  $('hk-retry').addEventListener('click', async () => {
+    const v = await retryHotkeys();
+    if (!v) return;
+    if (Object.values(v.hotkeyStates ?? {}).includes('conflict')) focusHotkeyProblem();
+    else $('hk-rec-capture')?.focus(); // the Try again box is gone: keep focus in the list
+  });
 }
+
+/** Settings → Capture with the first broken hotkey in view and focused (F07-4). */
+export const openHotkeySettings = () => openSettings('capture', focusHotkeyProblem);

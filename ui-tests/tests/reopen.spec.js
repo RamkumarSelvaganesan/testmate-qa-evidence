@@ -1,6 +1,6 @@
 // docs/dev/spec-bar-and-review-edit.md D (decisions after QA) and E (Continue testing from Review).
 const { test, expect } = require('@playwright/test');
-const { boot, calls, expectOnly, startRun, startQuick, exportAll } = require('./helpers');
+const { boot, calls, expectOnly, startRun, startQuick, exportAll, leaveUnmarked } = require('./helpers');
 
 const card = (page, n) => page.locator('#review-steps > li:not(.add-slot)').nth(n - 1);
 const banner = (page) => page.locator('#review-banner');
@@ -32,6 +32,7 @@ async function failedRun(page) {
   await page.click('#btn-fail');
   await page.locator('#panel textarea').fill('Search shows no results.');
   await page.click('#panel-stop');
+  await page.click('#panel-stop-yes'); // F10-4: confirm
   await expectOnly(page, 'review');
 }
 
@@ -71,6 +72,7 @@ test('Continue testing on an ended Quick run adds a new step and focuses the ste
   await startQuick(page);
   await page.click('#btn-capture');
   await page.click('#btn-finish');
+  await leaveUnmarked(page);
   await expectOnly(page, 'review');
   await page.click('#review-continue');
   await expectOnly(page, 'bar');
@@ -133,8 +135,9 @@ test('after export, Continue testing shows the changed-after-export note and Exp
   await expectOnly(page, 'bar');
   await page.click('#btn-capture');
   await page.click('#btn-finish');
+  await leaveUnmarked(page);
   await expectOnly(page, 'review');
-  await expect(page.locator('#review')).toContainText('You changed this run after exporting. Export again to make version 2.');
+  await expect(page.locator('#review')).toContainText('Changed since the last export. Export again to update the report.');
   await expect(page.locator('#export')).toHaveText(/Export again/);
 });
 
@@ -144,9 +147,11 @@ test('the overall result recalculates after reopen and new statuses', async ({ p
   await expectOnly(page, 'bar');
   for (let n = 2; n <= 5; n++) {
     await stepOf(page, n, 5);
+    if (n > 2) await page.waitForTimeout(420); // F09-2: Pass waits 400 ms after a Pass that moved on
     await page.click('#btn-pass');
   }
   await page.click('#btn-finish');
+  await leaveUnmarked(page);
   await expectOnly(page, 'review');
   await expect(banner(page)).toContainText(/Passed/);
 });
@@ -203,11 +208,13 @@ test('＋ Add a step here in an ended Quick run adds one step and no extra empty
   await startQuick(page);
   await page.click('#btn-capture');
   await page.click('#btn-finish');
+  await leaveUnmarked(page);
   await expectOnly(page, 'review');
   await addHere(page, 1, 'Check the order total');
   expect(await calls(page, 'run_reopen')).toEqual([]);
   const v = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('run_view'));
-  expect(v.steps.map((s) => s.text)).toEqual(['Step 1', 'Check the order total']);
+  // F04-1: a captured Quick-run step is unnamed ("Step 1" is only shown, never stored).
+  expect(v.steps.map((s) => s.text)).toEqual(['', 'Check the order total']);
   expect(v.state).toBe('active');
 });
 

@@ -4,23 +4,31 @@
 //! what `testmate_core::precheck` says for that check, using the vendor's
 //! evergreen source when something has to be installed.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::{AppHandle, Manager};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 use tauri_plugin_opener::OpenerExt;
 use testmate_core::precheck::{self, CheckId, Fix, Status};
 
-/// Where users get help for checks the app cannot fix itself.
-const HELP_BASE: &str = "https://github.com/RamkumarSelvaganesan/testmate-qa-evidence/blob/main/docs/PRD.md";
-/// PRD Hotkeys: Capture, Region, Result menu, Show or hide bar.
-const DEFAULT_HOTKEYS: [&str; 4] = [
-    "CommandOrControl+Shift+F8",
-    "CommandOrControl+Shift+F9",
-    "CommandOrControl+Shift+F10",
-    "CommandOrControl+Shift+F7",
-];
+use crate::commands::AppState;
+use crate::hotkeys::Registrar;
+use crate::settings::Hotkeys;
+
+/// Where users get help for checks the app cannot fix itself: the public
+/// releases page (the code repository is private, so its links 404).
+const HELP_BASE: &str = "https://github.com/RamkumarSelvaganesan/testmate-qa-evidence-releases";
+
+/// The help page for a `Fix::Help` article.
+pub(crate) fn help_url(article: &str) -> String {
+    let anchor = match article {
+        // The download table lists the supported systems.
+        "supported-systems" => "#download",
+        _ => "#help-and-feedback",
+    };
+    format!("{HELP_BASE}{anchor}")
+}
 
 /// Set once the tester has opened the Screen Recording settings from the pre-check.
 ///
@@ -40,6 +48,8 @@ pub(crate) fn screen_restart_pending() -> bool {
 pub(crate) struct Context<'a> {
     app: &'a AppHandle,
     home: Option<PathBuf>,
+    /// The results folder in use: Settings → Output folder, else the default.
+    output: Option<PathBuf>,
 }
 
 fn ok(detail: impl Into<String>) -> Status {
@@ -56,15 +66,19 @@ fn action(detail: impl Into<String>) -> Status {
 
 impl<'a> Context<'a> {
     pub(crate) fn new(app: &'a AppHandle) -> Self {
-        Context {
-            app,
-            home: app.path().home_dir().ok(),
-        }
+        let home = app.path().home_dir().ok();
+        // The folder the exports use (P2): the one set in Settings, else the
+        // default. Without the app state (never in the app) the default.
+        let in_use = app
+            .try_state::<AppState>()
+            .map(|s| crate::commands::lock(&s).output_root());
+        let output = results_folder(in_use, home.as_deref());
+        Context { app, home, output }
     }
 
-    /// The default results folder (PRD Configuration: Output folder).
+    /// The results folder in use (PRD Configuration: Output folder).
     pub(crate) fn output_dir(&self) -> Option<PathBuf> {
-        self.home.as_ref().map(|h| h.join("Testmate QA Evidence Results"))
+        self.output.clone()
     }
 
     pub(crate) fn probe(&self, id: CheckId) -> Status {
@@ -93,20 +107,25 @@ impl<'a> Context<'a> {
             Fix::OpenSettings { .. } if id == CheckId::ScreenRecordingPermission && screen_restart_pending() => {
                 self.app.restart()
             }
+            Fix::OpenSettings { target } if id == CheckId::DiskSpace => {
+                self.open(target)?;
+                Ok("Opened the storage settings.".into())
+            }
             Fix::OpenSettings { target } => {
                 if id == CheckId::ScreenRecordingPermission {
                     request_screen_recording();
                     SCREEN_SETTINGS_OPENED.store(true, Ordering::Relaxed);
                 }
                 self.open(target)?;
-                Ok("Opened System Settings. Turn on Testmate QA Evidence, then come back and click Restart.".into())
+                // The row's detail now says what to do next (P8).
+                Ok("Opened System Settings.".into())
             }
             Fix::OpenStore { name, url } => {
                 self.open(url)?;
                 Ok(format!("Opened {name}."))
             }
             Fix::Help { article } => {
-                self.open(&format!("{HELP_BASE}#{article}"))?;
+                self.open(&help_url(article))?;
                 Ok("Opened the help page.".into())
             }
             Fix::Restart => self.app.restart(),
@@ -116,6 +135,15 @@ impl<'a> Context<'a> {
                 silent_args,
                 signer,
             } => install_latest(name, url, silent_args, signer),
+            // A folder that fails after the probe tried to create it is
+            // not fixed by trying again: pick another one (N1).
+            Fix::AppAction { .. } if id == CheckId::OutputFolderWritable => match self.output_writable() {
+                s if s.passed() => Ok(format!(
+                    "{} is ready.",
+                    self.output_dir().map(|d| d.display().to_string()).unwrap_or_default()
+                )),
+                _ => self.choose_output_folder(),
+            },
             Fix::AppAction { action } => self.app_action(action),
         }
     }
@@ -154,24 +182,42 @@ impl<'a> Context<'a> {
     pub(crate) fn secondary_fix(&self, id: CheckId) -> Result<String, String> {
         match id {
             CheckId::ScreenRecordingPermission => self.reset_screen_permission(),
+            CheckId::OutputFolderWritable => self.choose_output_folder(),
             _ => Err("This check has no second action.".into()),
         }
+    }
+
+    /// "Choose folder…" (P18): the folder picker, then save it as the
+    /// output folder. Cancel changes nothing and says nothing.
+    fn choose_output_folder(&self) -> Result<String, String> {
+        use tauri_plugin_dialog::DialogExt;
+        let Some(picked) = self
+            .app
+            .dialog()
+            .file()
+            .set_title("Save reports to")
+            .blocking_pick_folder()
+        else {
+            return Ok(String::new());
+        };
+        let path = picked.into_path().map_err(|e| e.to_string())?;
+        let state = self.app.try_state::<AppState>().ok_or("The app is still starting.")?;
+        let shown = path.display().to_string();
+        crate::prefs::update_user(&state, |s| s.output_dir = shown.clone()).map_err(|e| e.to_string())?;
+        Ok(format!("Reports now go to {shown}."))
     }
 
     fn app_action(&self, action: &str) -> Result<String, String> {
         match action {
             "createOutputFolder" => {
                 let dir = self.output_dir().ok_or("no home folder found")?;
-                std::fs::create_dir_all(&dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+                std::fs::create_dir_all(&dir)
+                    .map_err(|e| format!("Could not create {}: {e}. Choose another folder.", dir.display()))?;
                 Ok(format!("Created {}.", dir.display()))
             }
-            "openHotkeySettings" => match self.hotkeys_free() {
-                Status::Ok { .. } => Ok("The capture hotkeys are free now.".into()),
-                Status::NeedsAction { detail } => Err(format!(
-                    "{detail}. Quit the app that uses the key and press Check again; until then use the bar buttons."
-                )),
-                other => Err(format!("The hotkeys could not be checked: {other:?}")),
-            },
+            // The UI opens Settings → Capture → Hotkeys itself (P3); this
+            // answer is for a caller that asks the backend.
+            "openHotkeySettings" => Ok("Change the keys in Settings → Capture → Hotkeys.".into()),
             "resetScreenPermission" => self.reset_screen_permission(),
             "registerNativeHost" => {
                 let (home, data, exe) = self.host_paths().ok_or("no home folder found")?;
@@ -226,24 +272,23 @@ impl<'a> Context<'a> {
     }
 
     fn output_writable(&self) -> Status {
-        let Some(dir) = self.output_dir() else {
-            return missing("No home folder found.");
-        };
-        if !dir.exists() {
-            return action(format!("{} does not exist yet. Fix creates it.", dir.display()));
-        }
-        let probe = dir.join(".testmate-write-test");
-        match std::fs::write(&probe, b"ok").and_then(|()| std::fs::remove_file(&probe)) {
-            Ok(()) => ok(dir.display().to_string()),
-            Err(e) => missing(format!("{} cannot be written: {e}", dir.display())),
+        match self.output_dir() {
+            Some(dir) => folder_status(&dir),
+            None => missing("No home folder found."),
         }
     }
 
+    /// Free space where the reports go (the nearest folder that exists).
     fn disk_space(&self) -> Status {
-        let Some(home) = &self.home else {
+        let Some(at) = self
+            .output_dir()
+            .as_deref()
+            .and_then(existing_ancestor)
+            .or_else(|| self.home.clone())
+        else {
             return missing("No home folder found.");
         };
-        match fs4::available_space(home) {
+        match fs4::available_space(&at) {
             Ok(bytes) => {
                 let mb = bytes / (1024 * 1024);
                 if mb >= precheck::MIN_FREE_DISK_MB {
@@ -256,31 +301,99 @@ impl<'a> Context<'a> {
         }
     }
 
-    /// Try to register each default hotkey, then release it straight away.
+    /// The tester's own hotkeys (P3): a key the app could not register, or
+    /// one that another app holds now, is reported.
     fn hotkeys_free(&self) -> Status {
-        let gs = self.app.global_shortcut();
-        let mut taken = Vec::new();
-        for key in DEFAULT_HOTKEYS {
-            let Ok(shortcut) = key.parse::<Shortcut>() else {
-                taken.push(key.to_string());
-                continue;
-            };
-            if gs.is_registered(shortcut) {
-                continue;
-            }
-            match gs.register(shortcut) {
-                Ok(()) => {
-                    let _ = gs.unregister(shortcut);
-                }
-                Err(_) => taken.push(label(key)),
-            }
+        let Some(state) = self.app.try_state::<AppState>() else {
+            return Status::Skipped;
+        };
+        let hk = crate::prefs::prefs(&state).merged.settings.hotkeys.clone();
+        let conflicts = crate::prefs::keys(&state).conflicts.clone();
+        hotkeys_status(&hk, &conflicts, &mut crate::hotkeys::AppRegistrar(self.app))
+    }
+}
+
+/// Probe the assigned keys. A key that is ours already is free; one in
+/// `conflicts` failed to register; any other is registered and released at
+/// once to see whether another app holds it.
+pub(crate) fn hotkeys_status(hk: &Hotkeys, conflicts: &BTreeSet<String>, reg: &mut dyn Registrar) -> Status {
+    let shown = |k: &str| crate::hotkeys::parse(k).map_or_else(|_| k.to_string(), |sc| crate::hotkeys::display(&sc));
+    let mut free = Vec::new();
+    let mut taken = Vec::new();
+    for (action, key) in hk.pairs() {
+        if key.is_empty() {
+            continue;
         }
-        if taken.is_empty() {
-            ok(DEFAULT_HOTKEYS.iter().map(|k| label(k)).collect::<Vec<_>>().join(", "))
+        let ok = if conflicts.contains(action) {
+            false
+        } else if reg.is_ours(key) {
+            true
+        } else if reg.register(key) {
+            reg.unregister(key);
+            true
         } else {
-            action(format!("In use by another app: {}", taken.join(", ")))
+            false
+        };
+        let item = format!("{} {}", crate::hotkeys::label(action), shown(key));
+        if ok {
+            free.push(item);
+        } else {
+            taken.push(item);
         }
     }
+    if !taken.is_empty() {
+        action(format!("In use by another app: {}", taken.join(", ")))
+    } else if free.is_empty() {
+        ok("No hotkeys set. Use the bar buttons.")
+    } else {
+        ok(free.join(", "))
+    }
+}
+
+/// The results folder can be written (P1): a missing folder is created
+/// (exports create it anyway), then a test file is written and removed.
+pub(crate) fn folder_status(dir: &Path) -> Status {
+    if !dir.exists() {
+        // An unplugged drive or a missing network share (N5): say so, and
+        // never make a folder under /Volumes for it.
+        if drive_missing(dir) {
+            return missing(format!(
+                "The drive for {} is not connected. Connect it, or choose another folder.",
+                dir.display()
+            ));
+        }
+        // Owner-only, as the PRD asks for output folders (N6).
+        if let Err(e) = crate::storage::create_private_dir_all(dir) {
+            return missing(format!("{} cannot be created: {e}", dir.display()));
+        }
+    }
+    let probe = dir.join(".testmate-write-test");
+    match std::fs::write(&probe, b"ok").and_then(|()| std::fs::remove_file(&probe)) {
+        Ok(()) => ok(dir.display().to_string()),
+        Err(e) => missing(format!("{} cannot be written: {e}", dir.display())),
+    }
+}
+
+/// The folder the pre-check checks: the one exports use (Settings → Output
+/// folder, else the engine's default), or the default under home before the
+/// app state exists.
+fn results_folder(in_use: Option<PathBuf>, home: Option<&Path>) -> Option<PathBuf> {
+    in_use.or_else(|| home.map(|h| h.join("Testmate QA Evidence Results")))
+}
+
+/// True when the folder's drive or share is not there: on macOS the nearest
+/// existing parent is `/Volumes` itself; on Windows not even the drive or
+/// `\\server\share` root exists.
+fn drive_missing(dir: &Path) -> bool {
+    match existing_ancestor(dir) {
+        None => dir.is_absolute(),
+        Some(a) => a == Path::new("/Volumes"),
+    }
+}
+
+/// The path itself or its nearest parent that exists.
+fn existing_ancestor(p: &Path) -> Option<PathBuf> {
+    p.ancestors().find(|a| a.exists()).map(Path::to_path_buf)
 }
 
 fn platform() -> precheck::Platform {
@@ -291,43 +404,86 @@ fn platform() -> precheck::Platform {
     }
 }
 
-/// `CommandOrControl+Shift+F8` → `⌘⇧F8` on macOS, `Ctrl+Shift+F8` on Windows.
-fn label(key: &str) -> String {
-    if cfg!(target_os = "macos") {
-        key.replace("CommandOrControl+", "⌘").replace("Shift+", "⇧")
-    } else {
-        key.replace("CommandOrControl", "Ctrl")
-    }
-}
-
 fn os_version() -> Status {
     let info = os_info::get();
     let version = info.version().to_string();
     if cfg!(target_os = "macos") {
+        let found = os_name(true, &version);
         if precheck::meets_min(&version, precheck::MIN_MACOS) {
-            ok(format!("macOS {version}"))
+            ok(found)
         } else {
             Status::Outdated {
-                found: format!("macOS {version}"),
+                found,
                 minimum: "macOS 13.0".into(),
             }
         }
     } else if cfg!(target_os = "windows") {
-        let build = version
-            .split('.')
-            .nth(2)
-            .and_then(|b| b.parse::<u32>().ok())
-            .unwrap_or(0);
-        if build >= precheck::MIN_WINDOWS_BUILD {
-            ok(format!("Windows {version}"))
+        let found = os_name(false, &version);
+        if windows_build(&version) >= precheck::MIN_WINDOWS_BUILD {
+            ok(found)
         } else {
             Status::Outdated {
-                found: format!("Windows {version}"),
+                found,
                 minimum: "Windows 10 1903 (build 18362)".into(),
             }
         }
     } else {
         Status::Skipped
+    }
+}
+
+/// `10.0.22631` → 22631.
+pub(crate) fn windows_build(version: &str) -> u32 {
+    version
+        .split('.')
+        .nth(2)
+        .and_then(|b| b.parse::<u32>().ok())
+        .unwrap_or(0)
+}
+
+/// `macOS 15.2` (a `.0` patch is dropped) or `Windows 11 (build 22631)`.
+fn os_name(mac: bool, version: &str) -> String {
+    if mac {
+        let v = version
+            .strip_suffix(".0")
+            .filter(|v| v.contains('.'))
+            .unwrap_or(version);
+        format!("macOS {v}")
+    } else {
+        let build = windows_build(version);
+        let name = if build >= 22000 { "Windows 11" } else { "Windows 10" };
+        if build == 0 {
+            format!("Windows {version}")
+        } else {
+            format!("{name} (build {build})")
+        }
+    }
+}
+
+/// The label at the top of the pre-check (P12): `macOS 15.2 · Apple
+/// silicon`, `Windows 11 (build 22631) · 64-bit`.
+pub(crate) fn os_label_for(mac: bool, version: &str, arch: Option<&str>) -> String {
+    let arm = matches!(arch, Some("arm64" | "aarch64" | "ARM64"));
+    let chip = match (mac, arm) {
+        (true, true) => "Apple silicon",
+        (true, false) => "Intel",
+        (false, true) => "ARM64",
+        (false, false) => "64-bit",
+    };
+    format!("{} · {chip}", os_name(mac, version))
+}
+
+/// This computer's label for the pre-check.
+pub(crate) fn os_label() -> String {
+    let info = os_info::get();
+    if cfg!(target_os = "macos") || cfg!(target_os = "windows") {
+        os_label_for(
+            cfg!(target_os = "macos"),
+            &info.version().to_string(),
+            info.architecture(),
+        )
+    } else {
+        info.to_string()
     }
 }
 
@@ -741,5 +897,188 @@ mod time_style_tests {
         if let Some(l) = &s.zone_label {
             assert!(is_zone_abbreviation(l));
         }
+    }
+}
+
+#[cfg(test)]
+mod precheck_probe_tests {
+    use super::*;
+
+    /// Keys "held by another app" fail to register; the rest succeed.
+    struct FakeReg {
+        held: Vec<&'static str>,
+        ours: Vec<&'static str>,
+        tried: Vec<String>,
+    }
+
+    impl Registrar for FakeReg {
+        fn is_ours(&self, accel: &str) -> bool {
+            self.ours.contains(&accel)
+        }
+        fn register(&mut self, accel: &str) -> bool {
+            self.tried.push(accel.to_string());
+            !self.held.contains(&accel)
+        }
+        fn unregister(&mut self, _accel: &str) {}
+    }
+
+    fn detail(s: &Status) -> &str {
+        match s {
+            Status::Ok { detail } | Status::NeedsAction { detail } | Status::Missing { detail } => detail,
+            _ => "",
+        }
+    }
+
+    // ★ P3: the probe checks the tester's own keys, not the defaults.
+    #[test]
+    fn hotkeys_probe_checks_the_configured_keys() {
+        let hk = Hotkeys {
+            region: "CommandOrControl+Shift+F12".into(),
+            ..Hotkeys::default()
+        };
+        let mut reg = FakeReg {
+            held: vec!["CommandOrControl+Shift+F12"],
+            ours: vec![],
+            tried: vec![],
+        };
+        let s = hotkeys_status(&hk, &BTreeSet::new(), &mut reg);
+        assert!(matches!(s, Status::NeedsAction { .. }), "{s:?}");
+        assert!(detail(&s).contains("Region"), "{s:?}");
+        assert!(detail(&s).contains("F12"), "{s:?}");
+        assert!(
+            !reg.tried.iter().any(|k| k == "CommandOrControl+Shift+F9"),
+            "the default Region key is not probed"
+        );
+    }
+
+    #[test]
+    fn hotkeys_probe_reports_keys_that_failed_at_start_and_skips_ours() {
+        let hk = Hotkeys::default();
+        let mut reg = FakeReg {
+            held: vec![],
+            ours: vec!["CommandOrControl+Shift+F8"],
+            tried: vec![],
+        };
+        let conflicts: BTreeSet<String> = ["resultMenu".to_string()].into();
+        let s = hotkeys_status(&hk, &conflicts, &mut reg);
+        assert!(matches!(s, Status::NeedsAction { .. }), "{s:?}");
+        assert!(detail(&s).contains("Result menu"), "{s:?}");
+        assert!(
+            !reg.tried.iter().any(|k| k == "CommandOrControl+Shift+F8"),
+            "a key we hold is not re-registered"
+        );
+
+        let all_free = hotkeys_status(&hk, &BTreeSet::new(), &mut reg);
+        assert!(matches!(all_free, Status::Ok { .. }), "{all_free:?}");
+    }
+
+    // ★ P1: a missing results folder is created, so a new install is not blocked.
+    #[test]
+    fn a_missing_results_folder_is_created_and_passes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Testmate QA Evidence Results");
+        let s = folder_status(&dir);
+        assert!(s.passed(), "{s:?}");
+        assert!(dir.is_dir());
+        assert!(!dir.join(".testmate-write-test").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_created_is_missing() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let locked = tmp.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+        // Root can write anywhere; the check only means something for a user.
+        let root = std::fs::write(locked.join("x"), b"x").is_ok();
+        let s = folder_status(&locked.join("Results"));
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if root {
+            return;
+        }
+        assert!(matches!(s, Status::Missing { .. }), "{s:?}");
+        assert!(detail(&s).contains("cannot be created"), "{s:?}");
+    }
+
+    // ★ P2: the folder set in Settings is the one checked.
+    #[test]
+    fn the_folder_set_in_settings_is_checked() {
+        let custom = PathBuf::from("/Volumes/Team/Evidence");
+        assert_eq!(
+            results_folder(Some(custom.clone()), Some(Path::new("/Users/demo"))),
+            Some(custom)
+        );
+        assert_eq!(
+            results_folder(None, Some(Path::new("/Users/demo"))),
+            Some(PathBuf::from("/Users/demo/Testmate QA Evidence Results"))
+        );
+    }
+
+    // ★ N5: an unplugged drive says so instead of "Permission denied".
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_missing_drive_says_it_is_not_connected() {
+        let dir = Path::new("/Volumes/Testmate-No-Such-Drive-7f3a/Evidence");
+        let s = folder_status(dir);
+        assert!(matches!(s, Status::Missing { .. }), "{s:?}");
+        assert!(detail(&s).contains("is not connected"), "{s:?}");
+        assert!(!Path::new("/Volumes/Testmate-No-Such-Drive-7f3a").exists());
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(!drive_missing(&tmp.path().join("new/Evidence")));
+    }
+
+    // ★ N6: the results folder the pre-check creates is owner-only.
+    #[cfg(unix)]
+    #[test]
+    fn a_created_results_folder_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Results");
+        assert!(folder_status(&dir).passed());
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "{mode:o}");
+    }
+
+    #[test]
+    fn disk_space_uses_the_nearest_existing_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let deep = tmp.path().join("a/b/c");
+        assert_eq!(existing_ancestor(&deep).as_deref(), Some(tmp.path()));
+    }
+
+    // ★ P6: help links open the public releases page, never the private code repo.
+    #[test]
+    fn help_links_go_to_the_public_releases_page() {
+        for a in ["supported-systems", "anything-else"] {
+            let u = help_url(a);
+            assert!(
+                u.starts_with("https://github.com/RamkumarSelvaganesan/testmate-qa-evidence-releases#"),
+                "{u}"
+            );
+            assert!(!u.contains("/blob/"), "{u}");
+        }
+        assert!(help_url("supported-systems").ends_with("#download"));
+    }
+
+    // ★ P12: a readable OS label.
+    #[test]
+    fn os_label_is_readable() {
+        assert_eq!(
+            os_label_for(true, "15.2.0", Some("arm64")),
+            "macOS 15.2 · Apple silicon"
+        );
+        assert_eq!(os_label_for(true, "13.6.1", Some("x86_64")), "macOS 13.6.1 · Intel");
+        assert_eq!(os_label_for(true, "15.0.0", None), "macOS 15.0 · Intel");
+        assert_eq!(
+            os_label_for(false, "10.0.22631", Some("x86_64")),
+            "Windows 11 (build 22631) · 64-bit"
+        );
+        assert_eq!(
+            os_label_for(false, "10.0.19045", Some("x86_64")),
+            "Windows 10 (build 19045) · 64-bit"
+        );
+        assert_eq!(os_name(true, "15.2.0"), "macOS 15.2");
     }
 }

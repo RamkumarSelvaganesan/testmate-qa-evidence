@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "resources": {
+      "../../extension/": "extension/",
+      "testmate-verify.cmd": "testmate-verify.cmd"
+    }
+  }
+}

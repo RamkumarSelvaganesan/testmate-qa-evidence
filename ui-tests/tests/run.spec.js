@@ -1,6 +1,6 @@
 // M1 (import view), M2 (quick run), M5.5 (toast), M6 (statuses), Stop run.
 const { test, expect } = require('@playwright/test');
-const { boot, calls, expectOnly, openCases, startRun, startQuick, barAction, finish, failStep } = require('./helpers');
+const { boot, calls, expectOnly, openCases, startRun, startQuick, barAction, finish, failStep, leaveUnmarked } = require('./helpers');
 
 const barError = (page) => page.locator('#bar .error');
 const panelError = (page) => page.locator('#panel .error');
@@ -31,10 +31,11 @@ test('cancelling the file dialog stays on Home', async ({ page }) => {
   await expectOnly(page, 'home');
 });
 
-test('Start run is disabled until a case is picked, then opens the bar at Step 1/5', async ({ page }) => {
+test('a file with one case picks it (F05-4), then Start opens the bar at Step 1/5', async ({ page }) => {
   await boot(page);
   await openCases(page);
-  await expect(page.locator('#start-run')).toBeDisabled();
+  await expect(page.locator('#case-list input[type=radio]')).toBeChecked();
+  await expect(page.locator('#start-run')).toBeEnabled();
   await page.locator('#setup').getByText('TC-014', { exact: true }).click();
   await page.click('#start-run');
   await expectOnly(page, 'bar');
@@ -63,17 +64,21 @@ test('Capture shows the toast "Saved Fig 1.1"', async ({ page }) => {
 });
 
 test('low disk: the capture warning is shown to the tester', async ({ page }) => {
-  await boot(page, { captureWarning: 'Only 80 MB free; 100 MB recommended.' });
+  // F08-7: the warning is part of the Saved toast (it used to hide under it).
+  await boot(page, { captureWarning: 'Low disk space: 80 MB free. Free some space soon.' });
   await startRun(page);
   await page.click('#btn-capture');
-  await expect(page.locator('#bar')).toContainText('Only 80 MB free; 100 MB recommended.');
+  await expect(page.locator('#toast .toast-text')).toHaveText('Saved Fig 1.1 · Disk low: 80 MB free');
+  await expect(page.locator('#toast')).toContainText('Low disk space: 80 MB free. Free some space soon.');
 });
 
 test('disk full: capture is refused with the backend message', async ({ page }) => {
+  // F08-6: the capture error banner, kept until the next action, with Retry.
   await boot(page, { diskFull: true });
   await startRun(page);
   await page.click('#btn-capture');
-  await expect(barError(page)).toHaveText('Disk almost full: free space to keep capturing; nothing was lost.');
+  await expect(page.locator('#bar-perm-text')).toHaveText('Disk almost full: free space to keep capturing; nothing was lost.');
+  await expect(page.locator('#capture-retry')).toBeVisible();
   await expect(page.locator('#toast')).toBeHidden();
 });
 
@@ -98,7 +103,7 @@ test('Fail: Save with text returns to the bar with the step failed', async ({ pa
   expect(modes.slice(-2)).toEqual(['panel', 'bar']);
 });
 
-test('Blocked needs a category: the backend error shows until one is chosen', async ({ page }) => {
+test('Blocked needs a category: the error shows (no round trip) until one is chosen (F10-7)', async ({ page }) => {
   await boot(page);
   await startRun(page);
   await page.click('#btn-blocked');
@@ -111,8 +116,12 @@ test('Blocked needs a category: the backend error shows until one is chosen', as
     s.value = '';
   });
   await page.locator('#panel textarea').fill('Payment sandbox is down.');
+  const before = (await calls(page, 'run_set_status')).length;
   await page.click('#panel-save');
-  await expect(panelError(page)).toHaveText('Blocked needs a reason category.');
+  await expect(panelError(page)).toHaveText('Choose why the step is blocked.');
+  await expect(cat).toBeFocused();
+  await expect(cat).toHaveAttribute('aria-invalid', 'true');
+  expect((await calls(page, 'run_set_status')).length).toBe(before);
   await expectOnly(page, 'panel');
   await cat.selectOption('environment');
   await page.click('#panel-save');
@@ -167,6 +176,7 @@ test('Quick run: Finish disabled until a capture, then enabled (AC-M02.N1, AC-M0
   fin = await barAction(page, 'btn-finish');
   await expect(fin).toBeEnabled();
   await fin.click();
+  await leaveUnmarked(page);
   await expectOnly(page, 'review');
 });
 

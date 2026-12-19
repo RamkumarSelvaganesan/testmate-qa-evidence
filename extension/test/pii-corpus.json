@@ -1,0 +1,1001 @@
+{
+  "_note": "Synthetic data only: documentation ranges, published test card numbers and made-up values. AC-S07.N2 / EC-S7.22. F11 rows (urlSecretsInText, urlFragments, session names) added 19 Dec. F11 pass 2 rows (p2, more names, Unicode emails, Indian IDs) added 19 Dec.",
+  "personal": [
+    {
+      "category": "email",
+      "name": "email",
+      "value": "jane.tester@example.com",
+      "detectable": true
+    },
+    {
+      "category": "email",
+      "name": "contactEmail",
+      "value": "qa+orders@test.example.org",
+      "detectable": true
+    },
+    {
+      "category": "phone",
+      "name": "phone",
+      "value": "+44 20 7946 0958",
+      "detectable": true
+    },
+    {
+      "category": "phone",
+      "name": "mobileNumber",
+      "value": "+91 98765 43210",
+      "detectable": true
+    },
+    {
+      "category": "phone",
+      "name": "msisdn",
+      "value": "+14155550132",
+      "detectable": true
+    },
+    {
+      "category": "phone",
+      "name": "tel",
+      "value": "(415) 555-0132",
+      "detectable": true
+    },
+    {
+      "category": "phone",
+      "name": "contact_phone",
+      "value": "020 7946 0958",
+      "detectable": true
+    },
+    {
+      "category": "phone",
+      "name": "mobile",
+      "value": "9876543210",
+      "detectable": false
+    },
+    {
+      "category": "card",
+      "name": "cardNumber",
+      "value": "4111 1111 1111 1111",
+      "detectable": true
+    },
+    {
+      "category": "card",
+      "name": "ccnum",
+      "value": "5555-5555-5555-4444",
+      "detectable": true
+    },
+    {
+      "category": "pan",
+      "name": "pan",
+      "value": "378282246310005",
+      "detectable": true
+    },
+    {
+      "category": "card",
+      "name": "card_no",
+      "value": "6011111111111117",
+      "detectable": true
+    },
+    {
+      "category": "cvv",
+      "name": "cvv",
+      "value": "737",
+      "detectable": false
+    },
+    {
+      "category": "card",
+      "name": "cardCvc",
+      "value": "4821",
+      "detectable": false
+    },
+    {
+      "category": "card",
+      "name": "expiry",
+      "value": "11/29",
+      "detectable": false
+    },
+    {
+      "category": "upi",
+      "name": "upiId",
+      "value": "jane.tester@okhdfcbank",
+      "detectable": true
+    },
+    {
+      "category": "upi",
+      "name": "vpa",
+      "value": "demo-pay@ybl",
+      "detectable": true
+    },
+    {
+      "category": "iban",
+      "name": "iban",
+      "value": "GB82 WEST 1234 5698 7654 32",
+      "detectable": true
+    },
+    {
+      "category": "iban",
+      "name": "payeeIban",
+      "value": "DE89370400440532013000",
+      "detectable": true
+    },
+    {
+      "category": "account",
+      "name": "accountNumber",
+      "value": "000123456789",
+      "detectable": false
+    },
+    {
+      "category": "account",
+      "name": "bank_acct",
+      "value": "50100223344556",
+      "detectable": false
+    },
+    {
+      "category": "address",
+      "name": "address",
+      "value": "221B Baker Street, London",
+      "detectable": false
+    },
+    {
+      "category": "address",
+      "name": "shippingAddressLine1",
+      "value": "Flat 4, 12 Sample Road",
+      "detectable": false
+    },
+    {
+      "category": "address",
+      "name": "street",
+      "value": "742 Evergreen Terrace",
+      "detectable": false
+    },
+    {
+      "category": "postcode",
+      "name": "pincode",
+      "value": "560001",
+      "detectable": false
+    },
+    {
+      "category": "postcode",
+      "name": "postalCode",
+      "value": "SW1A 1AA",
+      "detectable": false
+    },
+    {
+      "category": "pan",
+      "name": "panNumber",
+      "value": "ABCPE1234F",
+      "detectable": true
+    },
+    {
+      "category": "aadhaar",
+      "name": "aadhaar",
+      "value": "2345 6789 0125",
+      "detectable": true
+    },
+    {
+      "category": "aadhaar",
+      "name": "aadhaarNo",
+      "value": "9999-0000-1119",
+      "detectable": true
+    },
+    {
+      "category": "national-id",
+      "name": "ssn",
+      "value": "078-05-1120",
+      "detectable": false
+    },
+    {
+      "category": "national-id",
+      "name": "nationalId",
+      "value": "QQ123456C",
+      "detectable": false
+    },
+    {
+      "category": "dob",
+      "name": "dateOfBirth",
+      "value": "1990-02-14",
+      "detectable": false
+    },
+    {
+      "category": "dob",
+      "name": "dob",
+      "value": "14/02/1990",
+      "detectable": false
+    },
+    {
+      "category": "password",
+      "name": "password",
+      "value": "Hunter2-synthetic",
+      "detectable": false
+    },
+    {
+      "category": "otp",
+      "name": "otp",
+      "value": "918273",
+      "detectable": false
+    },
+    {
+      "category": "upi",
+      "name": "upiPin",
+      "value": "4826",
+      "detectable": false
+    },
+    {
+      "category": "password",
+      "name": "pwd",
+      "value": "Synthetic-pwd-77",
+      "detectable": false
+    },
+    {
+      "category": "password",
+      "name": "userPwd",
+      "value": "Synthetic-pwd-78",
+      "detectable": false
+    },
+    {
+      "category": "password",
+      "name": "pass",
+      "value": "Synthetic-pass-79",
+      "detectable": false
+    },
+    {
+      "category": "secret",
+      "name": "session_id",
+      "value": "synthSess-1a2b3c4d",
+      "detectable": false
+    },
+    {
+      "category": "secret",
+      "name": "sessionId",
+      "value": "synthSess-2b3c4d5e",
+      "detectable": false
+    },
+    {
+      "category": "secret",
+      "name": "JSESSIONID",
+      "value": "SYNTHJSESS9F8E7D",
+      "detectable": false
+    },
+    {
+      "category": "secret",
+      "name": "PHPSESSID",
+      "value": "synthphpsess5k6l7m",
+      "detectable": false
+    },
+    {
+      "category": "secret",
+      "name": "connect.sid",
+      "value": "s:synthConnect.sig9",
+      "detectable": false
+    },
+    {
+      "category": "secret",
+      "name": "sid",
+      "value": "synthSid-77aa88bb",
+      "detectable": false
+    },
+    {
+      "category": "secret",
+      "name": "ASP.NET_SessionId",
+      "value": "synthAspNet3q4r5s",
+      "detectable": false
+    },
+    {
+      "category": "secret",
+      "name": "code_verifier",
+      "value": "synthPkceVerifier-0a1b2c",
+      "detectable": false
+    },
+    {
+      "category": "secret",
+      "name": "X-Amz-Signature",
+      "value": "synthAmzSig0a1b",
+      "detectable": false
+    },
+    {
+      "category": "secret",
+      "name": "X-Amz-Credential",
+      "value": "AKIASYNTHEXAMPLE/20261219/us-east-1/s3/aws4_request",
+      "detectable": false
+    },
+    {
+      "category": "secret",
+      "name": "X-Amz-Security-Token",
+      "value": "synthAmzToken2c3d",
+      "detectable": false
+    },
+    {
+      "category": "secret",
+      "name": "sig",
+      "value": "synthAzureSig4e5f",
+      "detectable": false
+    },
+    {
+      "category": "secret",
+      "name": "signature",
+      "value": "synthSignature6g",
+      "detectable": false
+    },
+    {
+      "category": "secret",
+      "name": "auth",
+      "value": "synthAuth7h8i",
+      "detectable": false
+    },
+    {
+      "category": "secret",
+      "name": "accessKey",
+      "value": "synthAccessKey9j",
+      "detectable": false
+    },
+    {
+      "category": "secret",
+      "name": "private_key",
+      "value": "synthPrivateKey0k",
+      "detectable": false
+    },
+    {
+      "category": "secret",
+      "name": "X-CSRF-Token",
+      "value": "synthCsrf1l2m",
+      "detectable": false
+    },
+    {
+      "category": "secret",
+      "name": "client_assertion",
+      "value": "synthAssertion3n",
+      "detectable": false
+    },
+    {
+      "category": "email",
+      "name": "emailAddress",
+      "value": "josé.garcía@example.com",
+      "detectable": true
+    },
+    {
+      "category": "email",
+      "name": "email",
+      "value": "müller@example.de",
+      "detectable": true
+    },
+    {
+      "category": "email",
+      "name": "email",
+      "value": "राम@उदाहरण.भारत",
+      "detectable": true
+    },
+    {
+      "category": "email",
+      "name": "email",
+      "value": "தமிழ்@எடுத்துக்காட்டு.இந்தியா",
+      "detectable": true
+    },
+    {
+      "category": "aadhaar",
+      "name": "aadhaar",
+      "value": "234123412346",
+      "detectable": true
+    },
+    {
+      "category": "phone",
+      "name": "mobile",
+      "value": "+919876543210",
+      "detectable": true
+    },
+    {
+      "category": "phone",
+      "name": "mobile",
+      "value": "09876543210",
+      "detectable": true
+    }
+  ],
+  "keep": [
+    {
+      "name": "createdAt",
+      "value": "2026-12-19T10:41:08.123Z"
+    },
+    {
+      "name": "date",
+      "value": "2026-12-19"
+    },
+    {
+      "name": "time",
+      "value": "2026-12-19 14:41:08"
+    },
+    {
+      "name": "timestamp",
+      "value": "1734567890123"
+    },
+    {
+      "name": "epoch",
+      "value": "1734567890"
+    },
+    {
+      "name": "orderId",
+      "value": "ORD-2024-000123"
+    },
+    {
+      "name": "bookingRef",
+      "value": "HO-778899-21"
+    },
+    {
+      "name": "itineraryId",
+      "value": "100234567"
+    },
+    {
+      "name": "snowflake",
+      "value": "1179813357223317504"
+    },
+    {
+      "name": "price",
+      "value": "1,234.56"
+    },
+    {
+      "name": "amount",
+      "value": "12 345 678"
+    },
+    {
+      "name": "range",
+      "value": "2023-2024"
+    },
+    {
+      "name": "uuid",
+      "value": "550e8400-e29b-41d4-a716-446655440000"
+    },
+    {
+      "name": "traceparent",
+      "value": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    },
+    {
+      "name": "version",
+      "value": "131.0.6778.86"
+    },
+    {
+      "name": "semver",
+      "value": "v2.14.3"
+    },
+    {
+      "name": "ip",
+      "value": "192.168.10.24"
+    },
+    {
+      "name": "ipAddress",
+      "value": "10.20.30.40"
+    },
+    {
+      "name": "remote_addr",
+      "value": "172.16.0.9"
+    },
+    {
+      "name": "macAddress",
+      "value": "00:1B:44:11:3A:B7"
+    },
+    {
+      "name": "image",
+      "value": "logo@2x.png"
+    },
+    {
+      "name": "package",
+      "value": "lodash@latest"
+    },
+    {
+      "name": "scoped",
+      "value": "@types/node@20.11.5"
+    },
+    {
+      "name": "cardType",
+      "value": "VISA"
+    },
+    {
+      "name": "emailVerified",
+      "value": "true"
+    },
+    {
+      "name": "accountStatus",
+      "value": "active"
+    },
+    {
+      "name": "mobileApp",
+      "value": "ios"
+    },
+    {
+      "name": "sec-ch-ua-mobile",
+      "value": "?0"
+    },
+    {
+      "name": "float",
+      "value": "0.30000000000000004"
+    },
+    {
+      "name": "duration",
+      "value": "182 ms"
+    },
+    {
+      "name": "hex",
+      "value": "0x7f3a9c"
+    },
+    {
+      "name": "sku",
+      "value": "SKU-4111-2025"
+    },
+    {
+      "name": "userAgent",
+      "value": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    },
+    {
+      "name": "routeCode",
+      "value": "94105-1234"
+    },
+    {
+      "name": "passenger",
+      "value": "Jane Tester"
+    },
+    {
+      "name": "bypass",
+      "value": "cache"
+    },
+    {
+      "name": "compass",
+      "value": "north"
+    },
+    {
+      "name": "amount",
+      "value": "4111111111111111.50"
+    },
+    {
+      "name": "total",
+      "value": "5555555555554444.99"
+    },
+    {
+      "name": "code",
+      "value": "IN"
+    },
+    {
+      "name": "code",
+      "value": "ERR_CARD_DECLINED"
+    },
+    {
+      "name": "state",
+      "value": "checkout-step-2"
+    },
+    {
+      "name": "session",
+      "value": "dark"
+    },
+    {
+      "name": "MessageSid",
+      "value": "SM1234abcd"
+    },
+    {
+      "name": "sessionCount",
+      "value": "3"
+    },
+    {
+      "name": "sessionIdleTimeout",
+      "value": "30"
+    },
+    {
+      "name": "orderId",
+      "value": "9876543210"
+    },
+    {
+      "name": "id",
+      "value": "234123412347"
+    },
+    {
+      "name": "author",
+      "value": "Jane"
+    },
+    {
+      "name": "reference",
+      "value": "1234567890"
+    }
+  ],
+  "credentialsInText": [
+    {
+      "text": "Authorization: Bearer syntheticBearer9a8b7c",
+      "scheme": "Bearer",
+      "secrets": [
+        "syntheticBearer9a8b7c"
+      ]
+    },
+    {
+      "text": "Authorization: Basic dXNlcjpwYXNz",
+      "scheme": "Basic",
+      "secrets": [
+        "dXNlcjpwYXNz"
+      ]
+    },
+    {
+      "text": "Authorization: Token abc123synthetic",
+      "scheme": "Token",
+      "secrets": [
+        "abc123synthetic"
+      ]
+    },
+    {
+      "text": "Authorization: Digest username=\"qa-user\", realm=\"shop\", nonce=\"dcd98b7102dd2f0e\", response=\"6629fae49393a053\"",
+      "scheme": "Digest",
+      "secrets": [
+        "qa-user",
+        "dcd98b7102dd2f0e",
+        "6629fae49393a053"
+      ]
+    },
+    {
+      "text": "Authorization: ApiKey ak_synthetic_5f4e3d",
+      "scheme": "ApiKey",
+      "secrets": [
+        "ak_synthetic_5f4e3d"
+      ]
+    },
+    {
+      "text": "Proxy-Authorization: Bearer syntheticBearer9a8b7c",
+      "scheme": "Bearer",
+      "secrets": [
+        "syntheticBearer9a8b7c"
+      ]
+    },
+    {
+      "text": "Proxy-Authorization: Basic dXNlcjpwYXNz",
+      "scheme": "Basic",
+      "secrets": [
+        "dXNlcjpwYXNz"
+      ]
+    },
+    {
+      "text": "Proxy-Authorization: Token abc123synthetic",
+      "scheme": "Token",
+      "secrets": [
+        "abc123synthetic"
+      ]
+    },
+    {
+      "text": "Proxy-Authorization: Digest username=\"qa-user\", realm=\"shop\", nonce=\"dcd98b7102dd2f0e\", response=\"6629fae49393a053\"",
+      "scheme": "Digest",
+      "secrets": [
+        "qa-user",
+        "dcd98b7102dd2f0e",
+        "6629fae49393a053"
+      ]
+    },
+    {
+      "text": "Proxy-Authorization: ApiKey ak_synthetic_5f4e3d",
+      "scheme": "ApiKey",
+      "secrets": [
+        "ak_synthetic_5f4e3d"
+      ]
+    }
+  ],
+  "encodedEmails": [
+    "jane%2540example.com",
+    "jane.tester%2540example.com"
+  ],
+  "urlSecretsInText": [
+    {
+      "item": "F11-3",
+      "text": "Referer: https://demo.store.test/reset?token=synthTok123abc&email=jane.tester@example.com",
+      "secrets": [
+        "synthTok123abc",
+        "jane.tester"
+      ],
+      "kept": [
+        "https://demo.store.test/reset?token="
+      ]
+    },
+    {
+      "item": "F11-3",
+      "text": "see https://d.test/r?token=synthTok456def now",
+      "secrets": [
+        "synthTok456def"
+      ],
+      "kept": [
+        "https://d.test/r?token=",
+        " now"
+      ]
+    },
+    {
+      "item": "F11-3",
+      "text": "fetch failed: url=/api/reset?api_key=synthKey789ghi&lang=en",
+      "secrets": [
+        "synthKey789ghi"
+      ],
+      "kept": [
+        "lang=en"
+      ]
+    },
+    {
+      "item": "F11-4",
+      "text": "https://d.test/cb#id_token=eyJ.synthIdTok.x&session_id=synthSessCb1",
+      "secrets": [
+        "synthIdTok",
+        "synthSessCb1"
+      ],
+      "kept": [
+        "https://d.test/cb#id_token="
+      ]
+    },
+    {
+      "item": "F11-4",
+      "text": "redirected to https://d.test/app#access_token=synthAccess42&token_type=bearer&expires_in=3600",
+      "secrets": [
+        "synthAccess42"
+      ],
+      "kept": [
+        "expires_in=3600"
+      ]
+    },
+    {
+      "item": "F11-4",
+      "text": "open \"https://d.test/#/orders?refresh_token=synthRefresh77&page=2\"",
+      "secrets": [
+        "synthRefresh77"
+      ],
+      "kept": [
+        "#/orders?",
+        "page=2"
+      ]
+    },
+    {
+      "item": "F11-5",
+      "text": "{\"body\":\"{\\\"password\\\":\\\"Synthetic-Pass-1\\\",\\\"email\\\":\\\"jane.tester@example.com\\\"}\"}",
+      "secrets": [
+        "Synthetic-Pass-1",
+        "jane.tester"
+      ],
+      "kept": [
+        "\\\"password\\\":\\\""
+      ]
+    },
+    {
+      "item": "F11-23",
+      "text": "GET /oauth/callback?code=synthAuthCode55&state=synthState1",
+      "secrets": [
+        "synthAuthCode55"
+      ],
+      "kept": [
+        "state=synthState1"
+      ]
+    },
+    {
+      "item": "F11-23",
+      "text": "redirect https://d.test/cb?code=synthAuthCode66&state=s2 done",
+      "secrets": [
+        "synthAuthCode66"
+      ],
+      "kept": [
+        "state=s2",
+        " done"
+      ]
+    },
+    {
+      "item": "F11-23",
+      "text": "Cookie set: JSESSIONID=SYNTHJSESS11; PHPSESSID=synthphp22; connect.sid=s%3AsynthConn33",
+      "secrets": [
+        "SYNTHJSESS11",
+        "synthphp22",
+        "synthConn33"
+      ],
+      "kept": [
+        "JSESSIONID="
+      ]
+    }
+  ],
+  "urlFragments": [
+    {
+      "url": "https://d.test/cb#id_token=eyJ.synthIdTok.x&access_token=synthAccess1&state=s9",
+      "secrets": [
+        "synthIdTok",
+        "synthAccess1"
+      ],
+      "kept": "state=s9"
+    },
+    {
+      "url": "https://d.test/cb#code=synthFragCode2&state=s8",
+      "secrets": [
+        "synthFragCode2"
+      ],
+      "kept": "state=s8"
+    },
+    {
+      "url": "https://d.test/login#refresh_token=synthRefresh3",
+      "secrets": [
+        "synthRefresh3"
+      ],
+      "kept": "https://d.test/login#refresh_token="
+    },
+    {
+      "url": "https://d.test/app#/route?access_token=synthAccess4&tab=2",
+      "secrets": [
+        "synthAccess4"
+      ],
+      "kept": "#/route?"
+    },
+    {
+      "url": "https://d.test/auth/callback?code=synthQueryCode5",
+      "secrets": [
+        "synthQueryCode5"
+      ],
+      "kept": "https://d.test/auth/callback?code="
+    }
+  ],
+  "p2": {
+    "nameValueLists": [
+      {
+        "body": {
+          "fields": [
+            {
+              "name": "password",
+              "value": "Synth-Pass-123"
+            },
+            {
+              "name": "mobile",
+              "value": "9876543210"
+            },
+            {
+              "name": "city",
+              "value": "Pune"
+            }
+          ]
+        },
+        "secrets": [
+          "Synth-Pass-123",
+          "9876543210"
+        ],
+        "kept": [
+          "Pune"
+        ]
+      },
+      {
+        "body": {
+          "pairs": [
+            [
+              "password",
+              "Synth-Pass-456"
+            ],
+            [
+              "step",
+              "2"
+            ]
+          ]
+        },
+        "secrets": [
+          "Synth-Pass-456"
+        ],
+        "kept": [
+          "\"step\",\"2\""
+        ]
+      },
+      {
+        "body": {
+          "log": {
+            "entries": [
+              {
+                "request": {
+                  "headers": [
+                    {
+                      "name": "Authorization",
+                      "value": "Basic synthBasic789"
+                    },
+                    {
+                      "name": "Accept",
+                      "value": "*/*"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "secrets": [
+          "synthBasic789"
+        ],
+        "kept": [
+          "*/*"
+        ]
+      }
+    ],
+    "signedUrls": [
+      {
+        "url": "https://bucket.s3.amazonaws.com/f.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIASYNTHEXAMPLE%2F20261219&X-Amz-Signature=synthSigabc&X-Amz-Expires=900",
+        "secrets": [
+          "AKIASYNTHEXAMPLE",
+          "synthSigabc"
+        ],
+        "kept": "X-Amz-Expires=900"
+      },
+      {
+        "url": "https://acct.blob.core.windows.net/c/f?sv=2022&sig=synthAzSig%3D&se=2026",
+        "secrets": [
+          "synthAzSig"
+        ],
+        "kept": "sv=2022"
+      },
+      {
+        "url": "https://maps.test/api?key=AIzaSynthKey123&q=x",
+        "secrets": [
+          "AIzaSynthKey123"
+        ],
+        "kept": "q=x"
+      },
+      {
+        "url": "https://db.test/data.json?auth=synthFirebase1",
+        "secrets": [
+          "synthFirebase1"
+        ],
+        "kept": "data.json"
+      }
+    ],
+    "headerNames": [
+      "X-Auth",
+      "X-CSRF-Token",
+      "X-XSRF-TOKEN",
+      "Ocp-Apim-Subscription-Key",
+      "X-Hub-Signature-256",
+      "X-Goog-Api-Key",
+      "X-Api-Key"
+    ],
+    "keysAsData": [
+      {
+        "body": {
+          "members": {
+            "jane.tester@example.com": {
+              "role": "admin"
+            },
+            "+44 20 7946 0958": {
+              "role": "viewer"
+            }
+          }
+        },
+        "secrets": [
+          "jane.tester",
+          "7946"
+        ]
+      },
+      {
+        "body": {
+          "demo.tester@example.com": {
+            "password": "Synth-Pass-k"
+          }
+        },
+        "secrets": [
+          "demo.tester",
+          "Synth-Pass-k"
+        ]
+      }
+    ],
+    "tokenRequestJson": {
+      "grant_type": "authorization_code",
+      "code": "synthAuthCodeJson",
+      "redirect_uri": "https://shop.test/cb"
+    },
+    "markup": [
+      {
+        "text": "<soap:Envelope><soap:Body><ns:Login><ns:password>Synth-Soap-1</ns:password><ns:user>ann</ns:user></ns:Login></soap:Body></soap:Envelope>",
+        "secrets": [
+          "Synth-Soap-1"
+        ],
+        "kept": [
+          "<ns:user>ann</ns:user>"
+        ]
+      },
+      {
+        "text": "<form><input type=\"hidden\" name=\"csrf_token\" value=\"synthCsrfHtml\"><input name=\"password\" value=\"Synth-Html-2\"><input name=\"q\" value=\"shoes\"></form>",
+        "secrets": [
+          "synthCsrfHtml",
+          "Synth-Html-2"
+        ],
+        "kept": [
+          "value=\"shoes\""
+        ]
+      },
+      {
+        "text": "<input value='Synth-Html-3' type=password id=\"user_password\">",
+        "secrets": [
+          "Synth-Html-3"
+        ],
+        "kept": [
+          "type=password"
+        ]
+      }
+    ],
+    "bigNumbers": "{\"orderId\":12345678901234567891,\"price\":1.50,\"ratio\":1e3,\"password\":\"Synth-p\",\"n\":3}"
+  }
+}

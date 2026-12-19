@@ -75,9 +75,9 @@ test.describe('H1. Settings', () => {
     await tab(page, /Output and reports/).click();
     const panel = settingsScreen(page).getByRole('tabpanel');
     const f = panel.getByLabel(/File name pattern/);
-    await f.fill('{case}_{env}');
+    await f.fill('{case}_{nope}');
     await f.blur();
-    await expect(panel.locator('.field-error[data-for=fileNamePattern]')).toContainText('unknown token {env}');
+    await expect(panel.locator('.field-error[data-for=fileNamePattern]')).toHaveText('Unknown token {nope}.');
     const saved = await page.evaluate(() => window.__MOCK_SETTINGS__());
     expect(saved.fileNamePattern).toBe('{case}_{title}_{result}_{date}_{time}');
   });
@@ -93,9 +93,11 @@ test.describe('H1. Settings', () => {
     await expect(pdf).toBeDisabled();
     // The backend refuses it too, and the UI shows the field error.
     await pdf.evaluate((e) => { e.disabled = false; });
-    await pdf.uncheck();
+    await pdf.click();
     await expect(panel.locator('.field-error[data-for=formats]')).toContainText('keep at least one format on');
     expect((await page.evaluate(() => window.__MOCK_SETTINGS__())).formatPdf).toBe(true);
+    // F21-4: the refused box goes back to the value in force.
+    await expect(pdf).toBeChecked();
   });
 
   test('Theme switches the page', async ({ page }) => {
@@ -120,7 +122,7 @@ test.describe('H1. Settings', () => {
     await settingsScreen(page).getByRole('button', { name: /Reset to defaults/ }).click();
     const confirm = page.locator('#reset-confirm');
     await expect(confirm).toBeVisible();
-    await expect(confirm).toContainText('Reset every setting to its default?');
+    await expect(confirm).toContainText('Reset every setting to its default, including hotkeys and your name? Jira sign-in, runs and reports are kept.');
     await expect(confirm.getByRole('button', { name: 'Cancel' })).toBeFocused();
     await confirm.getByRole('button', { name: 'Cancel' }).click();
     await expect(confirm).toBeHidden();

@@ -5,6 +5,8 @@ const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
+// The version the bundled extension reports: always the one in its manifest.
+const EXT_VERSION = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'extension', 'manifest.json'), 'utf8')).version;
 
 const EXTENSION_DIR = path.resolve(__dirname, '..', '..', 'extension');
 const EXTENSION_ID = 'cbjepbfkmfpmphabpaohheklpgohmlfa';
@@ -131,7 +133,7 @@ test.describe('companion extension', () => {
     expect(new URL(worker.url()).host).toBe(EXTENSION_ID);
     const hello = await host.waitFor((m) => m.type === 'hello');
     expect(hello.mac).toBeUndefined();
-    expect(hello.body).toMatchObject({ protocol: 1, extensionId: EXTENSION_ID, extensionVersion: '0.1.0' });
+    expect(hello.body).toMatchObject({ protocol: 1, extensionId: EXTENSION_ID, extensionVersion: EXT_VERSION });
 
     await host.deliver(host.envelope('welcome', { secret: host.secret }, null));
     const status = await host.waitFor((m) => m.type === 'status');
@@ -258,8 +260,10 @@ test.describe('companion extension', () => {
 
     await popup.getByRole('button', { name: 'Stop recording' }).click();
     const stopped = await host.waitFor((m, p) => m.type === 'status' && p.reason === 'stoppedByUser');
-    expect(stopped.body).toMatchObject({ state: 'idle', runId: 'run-2', calls: 1 });
-    await expect(popup.locator('#idle')).toBeVisible();
+    expect(stopped.body).toMatchObject({ state: 'idle', runId: 'run-2', calls: 1, stopped: true });
+    // F11-2: the popup says recording stopped (the run is still open), not "Not recording".
+    await expect(popup.locator('#stopped')).toContainText('Recording stopped on "Extension fixture"');
+    await expect(popup.locator('#idle')).toBeHidden();
     expect(await extensionHoldsTab(worker, tabId)).toBe(false);
   });
 });

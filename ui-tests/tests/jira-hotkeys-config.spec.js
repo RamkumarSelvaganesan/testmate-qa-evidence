@@ -71,7 +71,9 @@ test.describe('J1. Settings → Jira', () => {
       await expect(pane(page).getByLabel(label).first()).toBeVisible();
     }
     await expect(pane(page).getByLabel(/Use Jira/)).not.toBeChecked();
-    await expect(pane(page).getByRole('button', { name: /Test connection/ })).toBeVisible();
+    // U6: with no saved token, Connect is the one action; Test connection shows once a token is saved.
+    await expect(pane(page).getByRole('button', { name: 'Connect', exact: true })).toBeVisible();
+    await expect(pane(page).getByRole('button', { name: /Test connection/ })).toBeHidden();
   });
 
   test('J1-02 an http:// site is refused and nothing is saved', async ({ page }) => {
@@ -102,14 +104,13 @@ test.describe('J1. Settings → Jira', () => {
     await expect.poll(async () => (await mockSettings(page)).jiraSite).toBe('https://demo.atlassian.net');
   });
 
-  test('J1-05 the token goes to jira_set_token only and is never shown again', async ({ page }) => {
+  test('J1-05 the token goes to jira_connect only (tested, then saved) and is never shown again (U6)', async ({ page }) => {
     await openSettings(page, { settings: { jiraSite: 'https://demo.atlassian.net', jiraEmail: 'demo.tester@example.com' } }, 'Jira');
     const token = pane(page).getByRole('textbox', { name: 'API token' });
     await token.fill('ATATT-secret-123');
-    const save = pane(page).getByRole('button', { name: /Save token/ });
-    if (await save.count()) await save.click();
-    else await token.blur();
-    await expect.poll(async () => (await lastCall(page, 'jira_set_token'))?.args).toEqual({ token: 'ATATT-secret-123' });
+    await pane(page).getByRole('button', { name: 'Connect', exact: true }).click();
+    await expect.poll(async () => (await lastCall(page, 'jira_connect'))?.args).toEqual({ token: 'ATATT-secret-123' });
+    await expect(pane(page)).toContainText('Token saved');
     await expect(token).toHaveValue('');
     expect(await page.content()).not.toContain('ATATT-secret-123');
     for (const c of await calls(page, 'settings_set')) expect(JSON.stringify(c.args)).not.toContain('ATATT-secret-123');
@@ -122,14 +123,9 @@ test.describe('J1. Settings → Jira', () => {
 
   test('J1-07 an empty token is not saved', async ({ page }) => {
     await openSettings(page, JIRA, 'Jira');
-    const save = pane(page).getByRole('button', { name: /Save token/ });
-    if (await save.count()) {
-      if (await save.isEnabled()) await save.click();
-    } else {
-      await pane(page).getByRole('textbox', { name: 'API token' }).focus();
-      await pane(page).getByRole('textbox', { name: 'API token' }).blur();
-    }
-    expect((await calls(page, 'jira_set_token')).filter((c) => c.args.token && c.args.token.trim())).toEqual([]);
+    await pane(page).getByRole('button', { name: 'Connect', exact: true }).click();
+    await expect(pane(page)).toContainText('Paste the token first.');
+    for (const cmd of ['jira_set_token', 'jira_connect', 'jira_token_save']) expect(await calls(page, cmd)).toEqual([]);
   });
 
   test('J1-08 Test connection shows "Connected as <name>"', async ({ page }) => {
@@ -317,10 +313,15 @@ test.describe('J2. Upload to Jira', () => {
 });
 
 test.describe('J3. Privacy check', () => {
-  test('J3-01 lists every image with Leave out and every file with its size', async ({ page }) => {
+  test('J3-01 every image and file row has an Include box, ticked, with "Sending k of n" (U10)', async ({ page }) => {
     const dlg = await openPrivacy(page);
     await expect(dlg.locator('img')).toHaveCount(1);
-    await expect(toggle(dlg, /Leave out/)).toHaveCount(1);
+    await expect(toggle(dlg, /Leave out/)).toHaveCount(0);
+    await expect(toggle(dlg, /^Include /)).toHaveCount(3);
+    for (const cb of await toggle(dlg, /^Include /).all()) await expect(cb).toBeChecked();
+    await expect(dlg).toContainText('Sending 3 of 3');
+    await toggle(dlg, /^Include Fig/).first().uncheck();
+    await expect(dlg).toContainText('Sending 2 of 3');
     await expect(dlg).toContainText(/\.docx/);
     await expect(dlg).toContainText(/\.pdf/);
     await expect(dlg).toContainText(/KB|MB/);
@@ -334,10 +335,12 @@ test.describe('J3. Privacy check', () => {
     await expect(uploadBtn(dlg)).toBeEnabled();
   });
 
-  test('J3-03 changing any toggle clears the tick', async ({ page }) => {
+  test('J3-03 adding an item back clears the tick; leaving one out keeps it (K-R3 16)', async ({ page }) => {
     const dlg = await openPrivacy(page);
     await checkedBox(dlg).check();
-    await toggle(dlg, /Leave out/).first().click();
+    await toggle(dlg, /^Include Fig/).first().uncheck();
+    await expect(checkedBox(dlg)).toBeChecked();
+    await toggle(dlg, /^Include Fig/).first().check();
     await expect(checkedBox(dlg)).not.toBeChecked();
     await expect(uploadBtn(dlg)).toBeDisabled();
   });
@@ -351,14 +354,14 @@ test.describe('J3. Privacy check', () => {
     expect(on).toBe(true);
     if (await checkedBox(dlg).isEnabled()) await checkedBox(dlg).check();
     if (await uploadBtn(dlg).isEnabled()) await uploadBtn(dlg).click();
-    for (const c of await calls(page, 'jira_upload')) expect(c.args.files.some((f) => f === 'f-docx' || f === 'f-pdf')).toBe(true);
+    for (const c of await calls(page, 'jira_upload')) expect(c.args.include.some((f) => f === 'f-docx' || f === 'f-pdf')).toBe(true);
   });
 
-  test('J3-05 Upload sends prepareId, leaveOut ids, kept files and confirmed: true (AC-M10.2)', async ({ page }) => {
+  test('J3-05 Upload sends prepareId, the included ids only and confirmed: true (AC-M10.2, U10)', async ({ page }) => {
     const dlg = await openPrivacy(page);
     const prep = await page.evaluate(async () => window.__MOCK_CALLS__.filter((c) => c.cmd === 'jira_prepare').length);
     expect(prep).toBeGreaterThan(0);
-    await toggle(dlg, /Leave out/).first().click();
+    await toggle(dlg, /^Include Fig/).first().uncheck();
     await toggle(dlg, /\.docx|Word/).first().click();
     await confirmAndUpload(dlg);
     await expect.poll(async () => (await calls(page, 'jira_upload')).length).toBe(1);
@@ -366,9 +369,8 @@ test.describe('J3. Privacy check', () => {
     expect(up.confirmed).toBe(true);
     expect(up.prepareId).toMatch(/^prep-/);
     expect(up.issueKey).toBe('QA-1423');
-    expect(up.leaveOut).toHaveLength(1);
-    expect(up.leaveOut[0]).toMatch(/^ev-/);
-    expect(up.files).toEqual(['f-pdf']);
+    expect(up.leaveOut).toBeUndefined();
+    expect(up.include).toEqual(['f-pdf']);
   });
 
   test('J3-06 a successful upload says so and links the issue', async ({ page }) => {
@@ -396,7 +398,13 @@ test.describe('J2. Upload progress, results and errors', () => {
     const prog = topDialog(page);
     await expect(prog.getByRole('button', { name: /Cancel/ })).toBeVisible();
     await expect(prog.getByRole('progressbar').or(prog.getByText(/\d+\s*(of|\/)\s*\d+/)).first()).toBeVisible({ timeout: 5000 });
+    // U9: Esc does nothing during the upload; Cancel asks first.
+    await page.keyboard.press('Escape');
+    await expect(prog.getByRole('button', { name: /Cancel/ })).toBeVisible();
     await prog.getByRole('button', { name: /Cancel/ }).click();
+    await expect(prog).toContainText('Stop the upload? Files already sent stay on the issue.');
+    expect(await calls(page, 'jira_cancel')).toEqual([]);
+    await prog.getByRole('button', { name: 'Stop', exact: true }).click();
     await expect.poll(async () => (await calls(page, 'jira_cancel')).length).toBe(1);
     await expect(page.locator('body')).toContainText(/cancel/i, { timeout: 5000 });
     expect(await page.evaluate(() => window.__MOCK_CALLS__.some((c) => c.cmd === 'jira_queue_remove'))).toBe(false);
@@ -540,7 +548,12 @@ const hkRow = (page, label) =>
   pane(page).locator('li, tr, [role=row]').filter({ has: page.getByText(new RegExp(`^${label}`)) }).last();
 
 async function openHotkeys(page, scenario = {}) {
-  await openSettings(page, scenario, 'Capture');
+  // Mac labels and the Mac rule whatever the host (F07: ⌘ is needed for letters on a Mac).
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgentData', { get: () => ({ platform: 'macOS', mobile: false, brands: [] }), configurable: true });
+    Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel', configurable: true });
+  });
+  await openSettings(page, { platform: 'mac', ...scenario }, 'Capture');
   await expect(pane(page)).toContainText('Hotkeys');
 }
 
@@ -560,11 +573,12 @@ test.describe('J4. Hotkeys in Settings → Capture', () => {
     await openHotkeys(page);
     await hkRow(page, 'Pass').getByRole('button', { name: /Record/ }).click();
     await expect.poll(async () => (await lastCall(page, 'hotkey_suspend'))?.args).toEqual({ on: true });
-    await page.keyboard.press('Control+Alt+KeyP');
+    // K-R3 rule 1 (F07 P2-1): ⌥⇧⌘ with a letter is allowed on a Mac (⌃⌥⇧ without ⌘ is VoiceOver's).
+    await page.keyboard.press('Meta+Alt+Shift+KeyP');
     await expect.poll(async () => (await lastCall(page, 'hotkey_set'))?.args.action).toBe('pass');
     const acc = (await lastCall(page, 'hotkey_set')).args.accelerator;
     expect(acc).toMatch(/Alt/);
-    expect(acc).toMatch(/(Ctrl|Control|CmdOrCtrl|CommandOrControl)/);
+    expect(acc).toMatch(/(Command|Cmd|Super|CmdOrCtrl|CommandOrControl)/);
     expect(acc).toMatch(/\+(Key)?P$/); // KeyboardEvent.code (J-R1 9) or the plain key
     await expect.poll(async () => (await lastCall(page, 'hotkey_suspend'))?.args).toEqual({ on: false });
     await expect(hkRow(page, 'Pass')).toContainText(/P/);
@@ -586,7 +600,7 @@ test.describe('J4. Hotkeys in Settings → Capture', () => {
     await openHotkeys(page);
     await hkRow(page, 'Pass').getByRole('button', { name: /Record/ }).click();
     await page.keyboard.press('Alt+F4');
-    await expect(pane(page)).toContainText('Reserved by the system');
+    await expect(pane(page)).toContainText(/F4 is kept by the system\. Try another key\./);
     expect(await calls(page, 'hotkey_set')).toEqual([]);
   });
 
@@ -603,21 +617,39 @@ test.describe('J4. Hotkeys in Settings → Capture', () => {
     await expect(hkRow(page, 'Capture')).not.toContainText('Used by another app');
   });
 
-  test('HK-07 recording a conflicting key: row shows the conflict and the old key stays (J-R1 8)', async ({ page }) => {
+  test('HK-07 recording a key another app holds: an error names both keys, the old key stays OK (J-R1 8, F07-2)', async ({ page }) => {
     await openHotkeys(page, { hotkeyConflict: ['F12'] });
     await hkRow(page, 'Capture').getByRole('button', { name: /Record/ }).click();
-    await page.keyboard.press('Control+Alt+F12');
+    await page.keyboard.press('Meta+Shift+F12');
     await expect.poll(async () => (await lastCall(page, 'hotkey_set'))?.args.action).toBe('capture');
-    await expect(hkRow(page, 'Capture')).toContainText('Used by another app');
-    await expect(hkRow(page, 'Capture')).toContainText(/F8/);
+    await expect(hkRow(page, 'Capture')).toContainText('⇧⌘F12 is used by another app. Your key ⇧⌘F8 still works.');
+    await expect(hkRow(page, 'Capture')).not.toContainText('Used by another app');
+    await expect(hkRow(page, 'Capture')).toContainText('OK');
     expect((await mockSettings(page)).hotkeys.capture).toBe('CmdOrCtrl+Shift+F8');
   });
 
-  test('HK-08 the same key as another action shows "Same as <action>"', async ({ page }) => {
+  test('HK-08 a key another action has is refused; recording goes on and another key works', async ({ page }) => {
     await openHotkeys(page);
     await hkRow(page, 'Pass').getByRole('button', { name: /Record/ }).click();
-    await page.keyboard.press('Control+Shift+F8');
-    await expect(hkRow(page, 'Pass')).toContainText(/Same as Capture/);
+    await page.keyboard.press('Meta+Shift+F8');
+    await expect(hkRow(page, 'Pass')).toContainText(/is already used by Capture\. Press another key, or clear it from Capture first\./);
+    expect((await mockSettings(page)).hotkeys.pass || '').toBe('');
+    expect(await lastCall(page, 'hotkey_set')).toBeFalsy();
+    // ⌥⌘ + letter without ⇧ is refused too (K-R3 rule 1), and recording still goes on.
+    await page.keyboard.press('Meta+Alt+P');
+    await expect(hkRow(page, 'Pass')).toContainText(/is used by other apps/);
+    expect(await lastCall(page, 'hotkey_set')).toBeFalsy();
+    await page.keyboard.press('Meta+Alt+Shift+P');
+    await expect.poll(async () => (await mockSettings(page)).hotkeys.pass).toMatch(/P$/);
+    await expect(hkRow(page, 'Pass')).toContainText('OK');
+  });
+
+  test('HK-08b the backend also refuses a shared key, whatever the spelling', async ({ page }) => {
+    await openHotkeys(page);
+    const err = await page.evaluate(() =>
+      window.__TAURI_INTERNALS__.invoke('hotkey_set', { action: 'pass', accelerator: 'Shift+CommandOrControl+F8' }).then(() => null, (e) => String(e)));
+    expect(err).toMatch(/already used by Capture/);
+    expect((await mockSettings(page)).hotkeys.pass || '').toBe('');
   });
 
   test('HK-09 Home banner "N hotkeys could not be set" with Open Settings (AC-M04.N1, J-R2 6)', async ({ page }) => {
@@ -657,10 +689,10 @@ test.describe('J4. First-launch Capture key check (AC-M04.3, J-R1 1, J-R2 10)', 
     await expect.poll(async () => (await calls(page, 'hotkey_alternatives_apply')).length).toBe(1);
   });
 
-  test('KC-03 the alternative set shown is F7 to F10 with Alt+Shift', async ({ page }) => {
+  test('KC-03 the alternative set shown is ⌥⇧⌘ / Ctrl+Alt+Shift + 7, 8, 9 and 0 (K-R3 UX 1, Apple order F07-3)', async ({ page }) => {
     await firstLaunch(page);
     await page.clock.fastForward(11_000);
-    await expect(page.getByText(/(Alt|⌥).*F7.*F8.*F9.*F10/).first()).toBeVisible();
+    await expect(page.getByText(/(Alt\+Shift\+|⌥⇧⌘)7, 8, 9 and 0/).first()).toBeVisible();
   });
 
   test('KC-04 Keep and set later ends the check without changing keys', async ({ page }) => {
@@ -791,9 +823,10 @@ test.describe('J5. Config levels', () => {
     const dlg = trustDialog(page);
     await expect(dlg).toBeVisible();
     await expect(dlg).toContainText(PATH);
-    // J-D: the dialog shows the file's contents.
-    await expect(dlg).toContainText('captureMode: region');
-    await expect(dlg).toContainText('jiraSite: https://evil.example');
+    // F20-6: the dialog lists what applies; the file's text is behind Show file.
+    await expect(dlg.locator('#trust-changes li').first()).toHaveText('Save reports to/Users/demo/Shared QA evidence');
+    await dlg.getByText('Show file').click();
+    await expect(dlg.locator('#trust-contents')).toContainText('jiraSite: https://evil.example');
     await dlg.getByRole('button', { name: 'Trust this file' }).click();
     await expect.poll(async () => (await lastCall(page, 'project_config_trust'))?.args).toEqual({ path: PATH, trust: true });
     await expect(trustDialog(page)).toBeHidden();
@@ -812,7 +845,24 @@ test.describe('J5. Config levels', () => {
     await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('import_open'));
     await page.locator('#home').getByRole('button', { name: 'Settings', exact: true }).click();
     await expect(settingsScreen(page)).toContainText(PATH);
-    for (const k of ['tester', 'jiraSite', 'hotkeys']) await expect(settingsScreen(page)).toContainText(k);
+    for (const k of ['Tester name', 'Jira site', 'Hotkeys']) await expect(settingsScreen(page)).toContainText(k);
+  });
+
+  test('CF-03b ★ typos get their own line and reason, apart from keys a project may not set', async ({ page }) => {
+    await boot(page, { projectConfig: 'untrusted', projectUnknownKeys: ['formatPfd'] });
+    await page.click('#open-cases');
+    const dlg = trustDialog(page);
+    await expect(dlg.locator('#trust-ignored')).toHaveText("It can't set these, so they are ignored: Tester name, Jira site, Hotkeys.");
+    await expect(dlg.locator('#trust-unknown')).toHaveText('Not a Testmate setting (check the spelling): formatPfd.');
+  });
+
+  test('CF-03c ★ Settings: "Ignored there" lists only known keys, typos are "Not a Testmate setting"', async ({ page }) => {
+    await boot(page, { projectConfig: 'trusted', projectUnknownKeys: ['formatPfd'] });
+    await expectOnly(page, 'home');
+    await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('import_open'));
+    await page.locator('#home').getByRole('button', { name: 'Settings', exact: true }).click();
+    await expect(page.locator('#settings-project-ignored')).toHaveText('Ignored there (only your own settings can set them): Tester name, Jira site, Hotkeys');
+    await expect(page.locator('#settings-project-unknown')).toHaveText('Not a Testmate setting (check the spelling): formatPfd');
   });
 
   test('CF-04 an already trusted file does not ask again', async ({ page }) => {

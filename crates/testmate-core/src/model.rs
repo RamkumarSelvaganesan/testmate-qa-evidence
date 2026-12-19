@@ -64,6 +64,40 @@ impl OverallResult {
     }
 }
 
+/// How bad a failure is (F10-16): optional, chosen in the Fail panel, only
+/// on a Fail. It is shown in Review, the report and the Jira comment, and
+/// picks the Jira priority in Log bug.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Severity {
+    Critical,
+    Major,
+    Minor,
+    Trivial,
+}
+
+impl Severity {
+    /// Most severe first (the order of the report counts and the UI list).
+    pub const ALL: [Severity; 4] = [Severity::Critical, Severity::Major, Severity::Minor, Severity::Trivial];
+
+    /// The word shown in the UI and the report.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Severity::Critical => "Critical",
+            Severity::Major => "Major",
+            Severity::Minor => "Minor",
+            Severity::Trivial => "Trivial",
+        }
+    }
+
+    /// The IPC word (`critical`, …); `None` for anything else.
+    pub fn parse(word: &str) -> Option<Severity> {
+        Severity::ALL
+            .into_iter()
+            .find(|s| s.as_str().eq_ignore_ascii_case(word.trim()))
+    }
+}
+
 /// Blocked reason category (Glossary: Blocked reason).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BlockedCategory {
@@ -133,6 +167,9 @@ pub struct Attempt {
     pub blocked_category: Option<BlockedCategory>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Only on a Fail (F10-16); logs before 0.9 have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severity: Option<Severity>,
     pub started_at: Stamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<Stamp>,
@@ -164,18 +201,80 @@ pub struct Step {
     /// The name was corrected after the step was done (Review). Rebuilt on replay.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub name_edited: bool,
+    /// The wording before the first such correction (F13 P2-3). Rebuilt on replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_text: Option<String>,
     /// Status corrections made in Review, oldest first. Rebuilt on replay.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<StatusChange>,
+    /// Jira bugs logged or linked for this step (spec K4, K-R3 rule 11),
+    /// oldest first. Rebuilt on replay.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bugs: Vec<BugRef>,
+    /// Text typed in the Fail, Blocked or Skip panel and not saved yet
+    /// (U3, K-R2 item 6). Rebuilt on replay; saving a status clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<Draft>,
 }
 
-/// One status correction made in Review (audit trail).
+/// A Jira bug on a step, as it was when it was linked (K-R3 rule 11), so
+/// the report needs no network.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BugRef {
+    pub key: String,
+    pub summary: String,
+    /// Jira status name at link time.
+    pub status: String,
+    /// Logged by Testmate (true) or an existing bug linked (false).
+    pub created: bool,
+    /// Link time.
+    pub at: Stamp,
+    /// The bug draft it came from, for a logged bug.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bug_uuid: Option<Uuid>,
+}
+
+/// Unsaved panel text for one step (U3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Draft {
+    /// Fail, Blocked or Skipped.
+    pub status: StepStatus,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<BlockedCategory>,
+}
+
+/// Where a status change was made (F09 P2-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChangeSource {
+    /// Corrected in Review (every change logged before 0.9 is one).
+    #[default]
+    Review,
+    /// Changed on the bar while the run was active ("Changed during run").
+    Run,
+}
+
+/// One status change on a step's latest attempt (audit trail): a Review
+/// correction, or a result changed on the bar during the run. Neither is a
+/// new attempt; only Retry step adds one (AC-M06.3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusChange {
     pub at: Stamp,
     pub from: StepStatus,
     pub to: StepStatus,
+    #[serde(default)]
+    pub source: ChangeSource,
+    /// The earlier actual result or reason ("was: Cart stays 0"), for a
+    /// change made during the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
+    /// Why the tester changed it in Review (F13-2, P2-5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 impl Step {
@@ -201,7 +300,10 @@ impl Step {
             defect_keys: Vec::new(),
             attempts: Vec::new(),
             name_edited: false,
+            original_text: None,
             changes: Vec::new(),
+            bugs: Vec::new(),
+            draft: None,
         }
     }
 
@@ -295,6 +397,9 @@ pub struct ApiInfo {
     pub error: Option<String>,
     /// When the call started, on the app's clock (ms since the Unix epoch).
     pub at_ms: i64,
+    /// The extension's call ID, so one call is attached to a step once (E11).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
 }
 
 impl Evidence {
@@ -323,6 +428,9 @@ pub struct Environment {
     pub viewport: Option<String>,
     pub test_data: Option<String>,
     pub test_data_reset: Option<bool>,
+    /// The environment's name, such as `staging` (F05-14, F20).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// The fixed part of a run, written once in the `runStarted` event.
@@ -344,18 +452,43 @@ pub struct RunHeader {
 
 pub const SCHEMA_VERSION: u32 = 1;
 
-/// True for a Jira issue key such as `QA-1423`: a project key of 2–10
-/// capital letters or digits starting with a letter, a dash, a number (EC-3.03).
+/// True for a Jira issue key such as `QA-1423` (U8, one rule everywhere):
+/// `^[A-Z][A-Z0-9_]+-[1-9][0-9]*$`. Callers normalise first with
+/// [`normalize_jira_key`].
 pub fn is_jira_key(s: &str) -> bool {
     let Some((project, number)) = s.split_once('-') else {
         return false;
     };
     let mut chars = project.chars();
     chars.next().is_some_and(|c| c.is_ascii_uppercase())
-        && (2..=10).contains(&project.len())
-        && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-        && !number.is_empty()
+        && project.len() >= 2
+        && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        && number.starts_with(|c: char| ('1'..='9').contains(&c))
         && number.chars().all(|c| c.is_ascii_digit())
+}
+
+/// The U8 rule: trim, convert to capitals, then [`is_jira_key`]. `None`
+/// when the result is not a key.
+pub fn normalize_jira_key(s: &str) -> Option<String> {
+    let k = s.trim().to_ascii_uppercase();
+    is_jira_key(&k).then_some(k)
+}
+
+/// A Jira key from a test case file's Jira cell (F05 P2-3): a key in any
+/// case (`qa-1423`), a browse link (`https://x.atlassian.net/browse/QA-1423`,
+/// also with `?…` or `#…`), or `QA 1423`. `None` when no key is found.
+pub fn jira_key_from_cell(s: &str) -> Option<String> {
+    let s = s.trim();
+    let tail = match s.to_ascii_lowercase().rfind("/browse/") {
+        Some(i) => &s[i + "/browse/".len()..],
+        None => s,
+    };
+    let tail = tail.split(['?', '#', '/']).next().unwrap_or("");
+    normalize_jira_key(tail).or_else(|| {
+        // `QA 1423`: one space instead of the dash.
+        let (p, n) = tail.trim().split_once(' ')?;
+        normalize_jira_key(&format!("{}-{}", p.trim(), n.trim()))
+    })
 }
 
 #[cfg(test)]
@@ -363,22 +496,56 @@ mod tests {
     use super::*;
 
     #[test]
-    fn jira_key_format_ec_3_03() {
-        for ok in ["QA-1423", "AB-1", "X2Y-99", "ABCDEFGHIJ-7"] {
+    fn jira_key_format_u8() {
+        for ok in [
+            "QA-1423",
+            "AB-1",
+            "X2Y-99",
+            "ABCDEFGHIJ-7",
+            "MY_PROJ-12",
+            "ABCDEFGHIJK-1",
+        ] {
             assert!(is_jira_key(ok), "{ok}");
         }
         for bad in [
-            "qa-1",
-            "Q-1",
-            "QA1423",
-            "QA-",
-            "QA-12a",
-            "1QA-2",
-            "ABCDEFGHIJK-1",
-            "QA-1-2",
-            "",
+            "qa-1", "Q-1", "QA1423", "QA-", "QA-12a", "1QA-2", "QA-1-2", "", "QA-0", "QA-012", "_A-1", "QA -1",
         ] {
             assert!(!is_jira_key(bad), "{bad}");
+        }
+    }
+
+    /// U8-1 ★: " qa-12 " becomes QA-12 and "QA-0" is refused (2de3510
+    /// accepted QA-0 and had no normaliser).
+    #[test]
+    fn jira_key_is_trimmed_and_upper_cased_u8_1() {
+        assert_eq!(normalize_jira_key(" qa-12 ").as_deref(), Some("QA-12"));
+        assert_eq!(normalize_jira_key("my_proj-3").as_deref(), Some("MY_PROJ-3"));
+        assert_eq!(normalize_jira_key("QA-0"), None);
+        assert_eq!(normalize_jira_key("  "), None);
+    }
+
+    /// F05 P2-3 ★: a browse link or `QA 1423` in the file's Jira column
+    /// gives the key; anything else gives none (the old import kept the
+    /// cell as is).
+    #[test]
+    fn jira_key_from_a_file_cell_f05_p2_3() {
+        for (cell, key) in [
+            ("https://acme.atlassian.net/browse/QA-1423", "QA-1423"),
+            ("https://acme.atlassian.net/browse/qa-1423?focusedId=1#c", "QA-1423"),
+            ("http://jira.local/jira/browse/MY_PROJ-7/", "MY_PROJ-7"),
+            ("QA 1423", "QA-1423"),
+            (" qa-12 ", "QA-12"),
+        ] {
+            assert_eq!(jira_key_from_cell(cell).as_deref(), Some(key), "{cell}");
+        }
+        for bad in [
+            "",
+            "see ticket",
+            "QA-0",
+            "https://acme.atlassian.net/jira/software/projects/QA",
+            "QA_1423",
+        ] {
+            assert_eq!(jira_key_from_cell(bad), None, "{bad}");
         }
     }
 
@@ -387,5 +554,22 @@ mod tests {
         let words: Vec<&str> = StepStatus::ALL.iter().map(|s| s.as_str()).collect();
         assert_eq!(words, ["Pass", "Fail", "Blocked", "Skipped", "Not run"]);
         assert_eq!(BlockedCategory::OtpCaptcha.as_str(), "OTP/Captcha");
+    }
+
+    /// F10-16: four severities, IPC words in lower case, an old attempt
+    /// without one still reads.
+    #[test]
+    fn severity_words_and_old_attempts_f10_16() {
+        let words: Vec<&str> = Severity::ALL.iter().map(|s| s.as_str()).collect();
+        assert_eq!(words, ["Critical", "Major", "Minor", "Trivial"]);
+        assert_eq!(Severity::parse("major"), Some(Severity::Major));
+        assert_eq!(Severity::parse(" Critical "), Some(Severity::Critical));
+        assert_eq!(Severity::parse("blocker"), None);
+        assert_eq!(serde_json::to_string(&Severity::Trivial).unwrap(), "\"trivial\"");
+        let old =
+            r#"{"number":1,"status":"Fail","actual":"x","startedAt":{"utcMs":0,"utcOffsetMin":0,"monotonicMs":0}}"#;
+        let a: Attempt = serde_json::from_str(old).unwrap();
+        assert_eq!(a.severity, None);
+        assert!(!serde_json::to_string(&a).unwrap().contains("severity"));
     }
 }

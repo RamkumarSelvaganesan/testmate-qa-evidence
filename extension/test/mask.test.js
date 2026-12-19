@@ -64,16 +64,17 @@ test('free text: a Bearer value after a sensitive name is masked whole', () => {
 });
 
 test('URL query: only sensitive values change, the rest stays byte for byte', () => {
-  const { value, masked } = maskUrl('https://a.test/p?id=7&access_token=abc%20d&q=x+y#frag?token=keep');
-  assert.equal(value, `https://a.test/p?id=7&access_token=${MASK}&q=x+y#frag?token=keep`);
+  const { value, masked } = maskUrl('https://a.test/p?id=7&access_token=abc%20d&q=x+y#frag?id=keep');
+  assert.equal(value, `https://a.test/p?id=7&access_token=${MASK}&q=x+y#frag?id=keep`);
   assert.deepEqual(masked, ['access_token']);
-  assert.deepEqual(maskUrl('https://a.test/p'), { value: 'https://a.test/p', masked: [] });
+  assert.deepEqual(maskUrl('https://a.test/p'), { value: 'https://a.test/p', masked: [], reasons: [] });
 });
 
 test('form-urlencoded bodies', () => {
   assert.deepEqual(maskFormEncoded('user=ann&password=p%40ss&flag'), {
     value: `user=ann&password=${MASK}&flag`,
     masked: ['password'],
+    reasons: ['password'],
   });
 });
 
@@ -95,10 +96,10 @@ test('JSON is masked at any depth, including whole objects under a sensitive key
 
 test('maskBody keeps the original text when nothing is masked', () => {
   const body = '{ "id": 1,\n  "ok": true }';
-  assert.deepEqual(maskBody(body, 'application/json'), { value: body, masked: [] });
-  assert.deepEqual(maskBody('{"token":"t"}', 'text/plain'), { value: `{"token":"${MASK}"}`, masked: ['$.token'] });
+  assert.deepEqual(maskBody(body, 'application/json'), { value: body, masked: [], reasons: [] });
+  assert.deepEqual(maskBody('{"token":"t"}', 'text/plain'), { value: `{"token":"${MASK}"}`, masked: ['$.token'], reasons: ['secret'] });
   assert.deepEqual(maskBody('not json {', 'application/json').masked, []);
-  assert.deepEqual(maskBody(null, 'application/json'), { value: null, masked: [] });
+  assert.deepEqual(maskBody(null, 'application/json'), { value: null, masked: [], reasons: [] });
 });
 
 test('multipart bodies keep only part names, file names and sizes', () => {

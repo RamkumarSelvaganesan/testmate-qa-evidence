@@ -1,0 +1,591 @@
+1
+00:00:00,300 --> 00:00:05,219
+Vanakkam! Manual testing-la, ovvoru
+step-kkum Print Screen, Word-la paste,
+
+2
+00:00:05,089 --> 00:00:06,061
+caption type.
+
+3
+00:00:06,271 --> 00:00:08,769
+Romba neram aagum, steps miss aagum.
+
+4
+00:00:08,979 --> 00:00:12,078
+Audit-la prove pannungannaa, evidence-a
+thedanum.
+
+5
+00:00:12,700 --> 00:00:16,731
+Adhukku thaan Testmate QA Evidence, oru
+free desktop app.
+
+6
+00:00:16,941 --> 00:00:22,214
+Evidence-na, neenga test pannadhukku
+proof: screenshots, result, notes.
+
+7
+00:00:22,424 --> 00:00:26,873
+Hotkey azhuthunaa screenshot, oru click-la
+Pass alladhu Fail.
+
+8
+00:00:27,083 --> 00:00:31,706
+Kadaisila Word, PDF report ready, ellaam
+unga computer-laye.
+
+9
+00:00:32,333 --> 00:00:37,235
+Naalu part irukku. A, setup. B, test run.
+C, finish and share.
+
+10
+00:00:37,445 --> 00:00:39,099
+D, leads-kkum IT-kkum. Vaanga!
+
+11
+00:00:39,733 --> 00:00:44,484
+Releases page-la Mac alladhu Windows
+installer download pannunga.
+
+12
+00:00:44,694 --> 00:00:48,330
+Mac-la mudhal thadavai, Privacy and
+Security-la Open Anyway.
+
+13
+00:00:48,540 --> 00:00:53,698
+Open pannadhum pre-check odum, adhaavadhu
+app ready-aa irukkaannu oru quick check.
+
+14
+00:00:53,908 --> 00:00:58,471
+Screen Recording permission, folder, disk
+space, hotkeys paakkum.
+
+15
+00:00:58,681 --> 00:01:01,574
+Edhaavadhu missing-naa, ore button-la fix.
+
+16
+00:01:01,784 --> 00:01:03,865
+Ellaam green, ippo Home screen.
+
+17
+00:01:04,500 --> 00:01:07,556
+Idhu Home screen, ellaa test-um inga thaan
+start.
+
+18
+00:01:07,766 --> 00:01:11,599
+Test case-na, ezhudhi vecha steps-um
+expected result-um.
+
+19
+00:01:11,809 --> 00:01:14,238
+Adha open pannalaam, illanna Quick run.
+
+20
+00:01:14,448 --> 00:01:18,340
+Keezha Recent runs, adhaavadhu munnaadi
+panna test runs.
+
+21
+00:01:18,550 --> 00:01:20,519
+Mudhalla Settings paakkalaam.
+
+22
+00:01:21,133 --> 00:01:25,889
+Settings-la unga tester name, report
+folder, paper size A4 alladhu Letter.
+
+23
+00:01:26,099 --> 00:01:27,980
+Hotkey-na keyboard shortcut.
+
+24
+00:01:28,190 --> 00:01:32,035
+Capture-kku default Command Shift F8,
+venumnaa maathalaam.
+
+25
+00:01:32,245 --> 00:01:33,815
+Oru key-kku ore action thaan.
+
+26
+00:01:34,025 --> 00:01:38,984
+Inga paarunga, Command C maadhiri matha
+apps use panra key-a Testmate ethukkaadhu.
+
+27
+00:01:39,194 --> 00:01:42,111
+Vera combination kudutthaa, udane save
+aagum.
+
+28
+00:01:42,321 --> 00:01:45,028
+Setup done, ippo test cases load
+pannalaam.
+
+29
+00:01:49,900 --> 00:01:55,275
+Test cases Excel, CSV, alladhu text
+file-la irundhaa, Open test cases click
+
+30
+00:01:55,145 --> 00:01:55,905
+pannunga.
+
+31
+00:01:56,115 --> 00:02:00,330
+Column mapping-la, endha column step,
+endha column expected-nu Testmate thaane
+
+32
+00:02:00,200 --> 00:02:01,063
+kandupidikkum.
+
+33
+00:02:01,273 --> 00:02:04,433
+Priya TC-014 file-a open panraanga.
+
+34
+00:02:04,643 --> 00:02:08,070
+Case-a select pannaa steps vandhudum. File
+illaiyaa?
+
+35
+00:02:08,280 --> 00:02:11,533
+Quick run, ovvoru capture-um oru pudhu
+step.
+
+36
+00:02:12,467 --> 00:02:16,803
+Run setup-la tester, build, browser,
+environment fill pannunga.
+
+37
+00:02:17,013 --> 00:02:19,928
+Jira-na, team bugs-ai track panra tool.
+
+38
+00:02:20,138 --> 00:02:24,576
+Issue key-na, andha ticket-oda ID,
+udhaaranamaa QA-123.
+
+39
+00:02:24,786 --> 00:02:26,147
+Idhellaam report cover-la varum.
+
+40
+00:02:26,357 --> 00:02:28,077
+Start run, avlo thaan!
+
+41
+00:02:28,700 --> 00:02:31,074
+Ippo Testmate oru chinna floating bar
+aagum.
+
+42
+00:02:31,284 --> 00:02:34,555
+Eppavum mela irukkum, aanaa unga app-oda
+focus-a edukkaadhu.
+
+43
+00:02:34,765 --> 00:02:38,773
+Step, expected result, Capture, result
+buttons ellaam inga.
+
+44
+00:02:39,933 --> 00:02:43,198
+Capture hotkey azhuthunaa full screen
+screenshot.
+
+45
+00:02:43,408 --> 00:02:48,978
+Oru part mattum venumnaa region: screen
+freeze aagum, box drag panni Enter,
+
+46
+00:02:48,848 --> 00:02:49,703
+simple-aa.
+
+47
+00:02:49,913 --> 00:02:52,330
+Screenshots full resolution-la save aagum.
+
+48
+00:02:52,540 --> 00:02:54,661
+Adutthu, result mark pannalaam.
+
+49
+00:02:55,267 --> 00:02:56,360
+Naalu result irukku.
+
+50
+00:02:56,570 --> 00:02:59,294
+Pass-na sariyaa vela seyyudhu, Fail-na
+illa.
+
+51
+00:02:59,504 --> 00:03:04,301
+Blocked-na vera problem-naala test panna
+mudiyala, Skip-na ippo vittuttom.
+
+52
+00:03:04,511 --> 00:03:09,549
+Pass azhuthunaa adutha step-kku poyidum,
+thappunaa Undo. Fail aanaa? Paarunga.
+
+53
+00:03:10,167 --> 00:03:13,031
+Payment step-la error, Priya Fail
+azhuthuraanga.
+
+54
+00:03:13,241 --> 00:03:15,949
+Fail panel-la enna nadandhadhunnu type
+pannunga.
+
+55
+00:03:16,159 --> 00:03:21,432
+Severity-na bug evvalavu serious:
+Critical, Major, Minor, Trivial.
+
+56
+00:03:21,642 --> 00:03:25,432
+Esc azhuthinaalum, crash aanaalum, text
+draft-aa irukkum.
+
+57
+00:03:26,067 --> 00:03:30,762
+Web app screen pinnaadi server-oda
+pesudhu, adha API calls-nu solluvom.
+
+58
+00:03:30,972 --> 00:03:35,099
+Browser extension-na, Chrome alladhu
+Edge-la add panra chinna tool.
+
+59
+00:03:35,309 --> 00:03:39,828
+Settings-la Install browser extension,
+appuram Chrome-la Load unpacked.
+
+60
+00:03:40,038 --> 00:03:44,243
+Step fail aanaa, failing API call-a select
+panni attach pannunga.
+
+61
+00:03:44,453 --> 00:03:47,505
+Password, card number maadhiri secrets
+mask aayidum.
+
+62
+00:03:48,133 --> 00:03:52,176
+Laptop crash aanaalum kavalai vendaam,
+ovvoru click-um save aagum.
+
+63
+00:03:52,386 --> 00:03:55,470
+Resume azhuthunaa podhum, vitta idathula
+thodaralaam.
+
+64
+00:03:55,680 --> 00:03:57,842
+Ippo part C, finish and share.
+
+65
+00:03:58,467 --> 00:04:03,150
+Finish pannadhum Review screen, report-kku
+munnaadi oru last check.
+
+66
+00:04:03,360 --> 00:04:08,016
+Step name, status maathalaam, status
+maattha oru reason kekkum.
+
+67
+00:04:08,226 --> 00:04:11,003
+Ellaa edits-um report-la audit line-aa
+varum.
+
+68
+00:04:13,200 --> 00:04:16,841
+Export report azhuthunaa, report unga
+computer-la save aagum.
+
+69
+00:04:17,051 --> 00:04:20,177
+Marupadi export pannaa version 2,
+pazhayadhu appadiye.
+
+70
+00:04:20,387 --> 00:04:22,217
+Ippo enna kidaikkudhunnu paakkalaam.
+
+71
+00:04:22,427 --> 00:04:28,449
+Run folder-la oru Word file, oru PDF file,
+screenshots irukkara images folder,
+
+72
+00:04:28,319 --> 00:04:30,111
+appuram manifest.json.
+
+73
+00:04:30,321 --> 00:04:35,413
+Manifest-na, ovvoru file-oda checksum
+list, Verify idha thaan use pannum.
+
+74
+00:04:35,623 --> 00:04:41,198
+Word report-la, cover-la overall result,
+Jira key, environment, summary table.
+
+75
+00:04:41,408 --> 00:04:44,106
+Appuram ovvoru step-um adhoda
+screenshot-oda.
+
+76
+00:04:44,316 --> 00:04:48,168
+Step 5 Fail, actual result-um severity
+Major-um irukku.
+
+77
+00:04:48,378 --> 00:04:50,610
+Word-ngaradhaala, thevainnaa edit
+pannalaam.
+
+78
+00:04:50,820 --> 00:04:56,430
+PDF/A-na, pala varusham kazhichum open
+aagura long-term archive PDF.
+
+79
+00:04:56,640 --> 00:05:00,636
+Idhu archive-kku, change panna mudiyaadhu,
+Verify-la prove pannalaam.
+
+80
+00:05:00,846 --> 00:05:06,025
+Images folder-la ellaa screenshots-um full
+resolution-la, step number, figure
+
+81
+00:05:05,895 --> 00:05:06,746
+number-oda.
+
+82
+00:05:07,367 --> 00:05:10,806
+Ovvoru file-kkum oru checksum, adhaavadhu
+oru fingerprint.
+
+83
+00:05:11,016 --> 00:05:13,653
+File maarinaa fingerprint-um maaridum.
+
+84
+00:05:13,863 --> 00:05:17,151
+Verify files azhuthunaa, files maaralannu
+prove pannum.
+
+85
+00:05:17,361 --> 00:05:18,817
+Ippo share pannalaam.
+
+86
+00:05:19,433 --> 00:05:23,844
+Jira-kku anuppuradhukku munnaadi privacy
+check: enna veliya pogudhunnu neengale
+
+87
+00:05:23,714 --> 00:05:24,440
+paakkalaam.
+
+88
+00:05:24,650 --> 00:05:27,554
+Customer data irukkara screenshot-a untick
+pannunga.
+
+89
+00:05:27,764 --> 00:05:32,411
+Untick panna screenshot Jira-kku pogaadhu,
+unga computer-la mattum irukkum.
+
+90
+00:05:32,621 --> 00:05:35,046
+I checked tick pannaa thaan Upload vela
+seyyum.
+
+91
+00:05:37,267 --> 00:05:42,099
+Jira connect oru thadavai thaan: site,
+email, API token paste panni Connect.
+
+92
+00:05:42,309 --> 00:05:46,572
+API token-na password-kku badhilaa oru
+safe key, keychain-la irukkum.
+
+93
+00:05:46,782 --> 00:05:50,163
+Upload pannaa report-um comment-um Jira
+issue-la vandhudum.
+
+94
+00:05:50,373 --> 00:05:53,951
+Upload aanadhum, Uploaded to QA-123-nu
+pachaiyaa kaattum.
+
+95
+00:05:54,161 --> 00:05:59,608
+Network illanna Home-la kaathirukkum,
+Retry now azhuthunaa poyidum. Romba easy.
+
+96
+00:05:59,818 --> 00:06:07,155
+Jira issue-la, Testmate comment-la result,
+build, URL, browser, severity, koodave
+
+97
+00:06:07,025 --> 00:06:10,714
+Word, PDF, images zip attach aayirukkum.
+
+98
+00:06:13,200 --> 00:06:15,791
+Fail step-la irundhe Log bug in Jira.
+
+99
+00:06:16,001 --> 00:06:22,129
+Steps, actual result, environment ellaam
+ready-aa fill aagum, severity-la irundhu
+
+100
+00:06:21,999 --> 00:06:22,796
+priority.
+
+101
+00:06:23,006 --> 00:06:26,607
+Bug erkanave irundhaa, Link existing bug.
+
+102
+00:06:27,233 --> 00:06:30,253
+Developer fix pannadhum, Retest this case.
+
+103
+00:06:30,463 --> 00:06:35,985
+Pudhu build kuduthaa, adhe case-kku pudhu
+run, pazhaya run-oda link-oda. Idhu tester
+
+104
+00:06:35,855 --> 00:06:36,306
+flow.
+
+105
+00:06:36,516 --> 00:06:38,921
+Ippo part D, leads-kkum IT-kkum.
+
+106
+00:06:39,533 --> 00:06:44,064
+Team settings file-na testmate.yml-nu oru
+chinna file.
+
+107
+00:06:44,274 --> 00:06:48,948
+Team lead adha test cases folder-la
+vechaa, ellaarukkum ore settings, ore
+
+108
+00:06:48,818 --> 00:06:49,384
+report.
+
+109
+00:06:49,594 --> 00:06:53,254
+Settings-la mela oru banner varum, Project
+settings file in use-nu.
+
+110
+00:06:53,464 --> 00:06:57,664
+Team file maathuna settings pakkatthula
+Overridden by-nu note irukkum.
+
+111
+00:06:57,874 --> 00:06:59,850
+Mudhalla trust pannalaamaannu kekkum.
+
+112
+00:07:01,467 --> 00:07:05,409
+Default-aa Testmate window
+screenshots-layum screen share-layum
+
+113
+00:07:05,279 --> 00:07:06,135
+theriyaadhu.
+
+114
+00:07:06,345 --> 00:07:10,074
+Bar menu-la, indha run-kku mattum Show in
+screen shares-um irukku.
+
+115
+00:07:10,284 --> 00:07:12,400
+Demo pannumbodhu Settings-la off
+pannalaam.
+
+116
+00:07:13,033 --> 00:07:16,031
+Command line-na, terminal-la type panra
+commands.
+
+117
+00:07:16,241 --> 00:07:19,882
+CI-na, code maarumbodhu automatic-aa odura
+checks.
+
+118
+00:07:20,092 --> 00:07:23,495
+verify command, files maaralannaa exit
+code zero.
+
+119
+00:07:23,705 --> 00:07:29,833
+config check, team file-la typo irundhaa
+exit code one, endha line-nu sollum.
+
+120
+00:07:30,043 --> 00:07:31,798
+Fix pannaa marupadi zero.
+
+121
+00:07:32,433 --> 00:07:37,917
+Coming soon: MCP, adhaavadhu AI apps
+Testmate-a use panna oru standard vazhi.
+
+122
+00:07:38,127 --> 00:07:41,275
+Neenga allow pannaa mattum thaan,
+upload-kku privacy check kattaayam.
+
+123
+00:07:41,900 --> 00:07:44,264
+Recap: Setup, Run, Finish, Share.
+
+124
+00:07:44,474 --> 00:07:47,355
+Neram micham, audit-ready evidence, ellaam
+local.
+
+125
+00:07:47,967 --> 00:07:51,789
+Testmate free, open source, Mac-layum
+Windows-layum.
+
+126
+00:07:51,999 --> 00:07:56,831
+Releases page-la download panni, adutha
+test cycle-la try pannunga. Nandri!

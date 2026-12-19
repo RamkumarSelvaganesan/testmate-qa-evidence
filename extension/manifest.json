@@ -3,7 +3,7 @@
   "name": "Testmate QA Evidence",
   "short_name": "Testmate",
   "description": "Records the API calls and console errors of the tab under test while a Testmate QA Evidence run is active.",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "minimum_chrome_version": "125",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA071jk1ZMxEglo0V/UfqZeCfPMNJ/OkzI5s/w8GYw4bZgsmC4qe4UVNIlFSUuX6XsWxMxqM/Qpu/pVUiiv+a2B+ndgw5BNUH88/mrbbWPfhXIVokW0Upn4wGTVHIfbo5h7lOkIy2jZEBqe6/PFBr+gIjYn2EfDSU/Lk5DisbH/NrsXj9ex0DPHJ4OsKwrzdNoXF76fYOOIsC6LBMWWzME6xmipInlEa9oNGH6IymEfSU1w69Fgm7k4oLM7F/mPROQFi5/E0bQ4sq+njlJ0qOSQX99OtmpjZ+PGPEV0M8SKuf8Sv05p7orL2sDV0xq9PdQdbgvSOA7mAoqxKlePEQuUwIDAQAB",
   "permissions": ["debugger", "tabs", "nativeMessaging"],

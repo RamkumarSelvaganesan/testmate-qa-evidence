@@ -218,8 +218,13 @@ pub fn checks_for(platform: Platform) -> Vec<Check> {
             id: CheckId::DiskSpace,
             title: "At least 100 MB free for results",
             need: Need::Recommended,
-            fix: Fix::Help {
-                article: "free-disk-space",
+            // The OS storage page, where space can be freed (F01 P6).
+            fix: Fix::OpenSettings {
+                target: if platform == Platform::Windows {
+                    "ms-settings:storagesense"
+                } else {
+                    "x-apple.systempreferences:com.apple.settings.Storage"
+                },
             },
         });
         v.push(Check {
@@ -277,6 +282,15 @@ pub fn checks_for(platform: Platform) -> Vec<Check> {
         });
     }
     v
+}
+
+/// Only the checks that block a first capture, in screen order. Start-up
+/// uses these to decide whether the pre-check must open.
+pub fn required_checks(platform: Platform) -> Vec<Check> {
+    checks_for(platform)
+        .into_iter()
+        .filter(|c| c.need == Need::Required)
+        .collect()
 }
 
 /// Compare a dotted version such as `13.4.1` with a minimum `(major, minor)`.
@@ -402,6 +416,28 @@ mod tests {
             let c = checks_for(p).into_iter().find(|c| c.id == CheckId::DiskSpace).unwrap();
             assert_eq!(c.need, Need::Recommended);
             assert!(c.title.contains("100 MB"));
+            // P6: opens the OS storage page, not a help link that does not exist.
+            assert!(
+                matches!(c.fix, Fix::OpenSettings { target } if target.contains("torage")),
+                "{:?}",
+                c.fix
+            );
+        }
+    }
+
+    // P10: start-up probes only these, so no hotkey is registered and no
+    // browser is looked up just to open Home.
+    #[test]
+    fn required_checks_are_the_blocking_ones_only() {
+        for p in [Platform::MacOs, Platform::Windows] {
+            let req = required_checks(p);
+            assert!(req.iter().all(|c| c.need == Need::Required));
+            let ids: Vec<CheckId> = req.iter().map(|c| c.id).collect();
+            assert!(ids.contains(&CheckId::OsVersion) && ids.contains(&CheckId::OutputFolderWritable));
+            assert!(!ids.contains(&CheckId::HotkeysFree) && !ids.contains(&CheckId::DiskSpace));
+            let all = checks_for(p);
+            let blocking = summarize(&all, &[]).blocking;
+            assert_eq!(ids, blocking, "same set as the full report's blockers");
         }
     }
 

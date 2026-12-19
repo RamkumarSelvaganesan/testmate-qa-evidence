@@ -115,6 +115,15 @@ button {
   cursor: pointer;
 }
 
+.warning {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+#pick {
+  margin: 0 0 12px;
+}
+
 button.danger {
   color: var(--bad);
 }

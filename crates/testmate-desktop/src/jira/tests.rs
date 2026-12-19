@@ -1,7 +1,6 @@
 //! Jira contract tests against a local mock server (spec J2, J-R1, J-R2):
 //! 200, 401, 403, 404, 413, 429, 5xx, paging, and retry without duplicates.
 
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
@@ -209,8 +208,9 @@ async fn status_5xx_and_no_network_are_queued_failures() {
     let (_, st, c) = fake().await;
     script(&st, "GET", "/rest/api/3/myself", Resp::status(503));
     let e = c.myself().await.unwrap_err();
-    assert_eq!(e.failure, Failure::Network);
-    assert!(e.message.contains("503"));
+    // F18-5 ★: Jira was reached: a server problem, not "can't reach".
+    assert_eq!(e.failure, Failure::Server);
+    assert_eq!(e.message, "Jira had a problem (503). It tries again by itself.");
     // Nothing listens on this port.
     let gone = Client::for_test("http://127.0.0.1:9");
     assert_eq!(gone.myself().await.unwrap_err().failure, Failure::Network);
@@ -263,7 +263,7 @@ async fn push_then_retry_creates_no_duplicates() {
     let (m, st, c) = fake().await;
     let fs = files();
     let refs: Vec<&LocalFile> = fs.iter().collect();
-    let cancel = AtomicBool::new(false);
+    let cancel = Cancel::new();
     let first = push(&c, "QA-1", &refs, &comment(1), &cancel, &no_progress)
         .await
         .unwrap();
@@ -292,7 +292,7 @@ async fn a_dropped_upload_resumes_where_it_stopped() {
     let (m, st, c) = fake().await;
     let fs = files();
     let refs: Vec<&LocalFile> = fs.iter().collect();
-    let cancel = AtomicBool::new(false);
+    let cancel = Cancel::new();
     script(&st, "POST", "/rest/api/3/issue/QA-1/comment", Resp::status(502));
     let e = push(&c, "QA-1", &refs, &comment(1), &cancel, &no_progress)
         .await
@@ -333,7 +333,7 @@ async fn comment_marker_is_found_on_a_later_page() {
             json!({"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":a},{"type":"text","text":b}]}]}),
         ));
     }
-    let cancel = AtomicBool::new(false);
+    let cancel = Cancel::new();
     let r = push(&c, "QA-1", &[], &comment(1), &cancel, &no_progress).await.unwrap();
     assert_eq!(r.comment_id, "found");
     assert!(!r.comment_added);
@@ -345,12 +345,108 @@ async fn cancel_stops_before_the_next_request() {
     let (m, _, c) = fake().await;
     let fs = files();
     let refs: Vec<&LocalFile> = fs.iter().collect();
-    let cancel = AtomicBool::new(true);
+    let cancel = Cancel::new();
+    cancel.cancel();
     let e = push(&c, "QA-1", &refs, &comment(1), &cancel, &no_progress)
         .await
         .unwrap_err();
     assert_eq!(e.failure, Failure::Cancelled);
     assert_eq!(m.count("POST", "/"), 0);
+}
+
+/// F18-12 ★: Stop ends a slow attachment at once (the old flag was read only
+/// between requests), and the result says how many files are on the issue.
+#[tokio::test]
+async fn stop_interrupts_a_file_in_flight_and_counts_what_landed() {
+    let (_m, st, c) = fake().await;
+    let fs = files();
+    let refs: Vec<&LocalFile> = fs.iter().collect();
+    // The second file is slow: 5 s before Jira answers.
+    script(
+        &st,
+        "POST",
+        "/rest/api/3/issue/QA-1/attachments",
+        Resp::json(200, json!([{"id": "1"}])),
+    );
+    script(
+        &st,
+        "POST",
+        "/rest/api/3/issue/QA-1/attachments",
+        Resp::json(200, json!([{"id": "2"}])).with_delay(5_000),
+    );
+    let cancel = std::sync::Arc::new(Cancel::new());
+    let c2 = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        c2.cancel();
+    });
+    let t = std::time::Instant::now();
+    let e = push(&c, "QA-1", &refs, &comment(1), &cancel, &no_progress)
+        .await
+        .unwrap_err();
+    assert!(t.elapsed() < std::time::Duration::from_secs(3), "{:?}", t.elapsed());
+    assert_eq!(e.failure, Failure::Cancelled);
+    assert_eq!(e.sent_files, 1);
+    assert_eq!(
+        e.message,
+        "Upload stopped. 1 of 2 files is on QA-1; no comment was added. Retry now sends the rest."
+    );
+    assert!(st.lock().unwrap().comments.is_empty());
+}
+
+/// F18-12: a 429 wait is reported as "waiting" progress (total 0).
+#[tokio::test]
+async fn a_429_wait_is_reported() {
+    let (_m, st, c) = fake().await;
+    let fs = files();
+    let refs: Vec<&LocalFile> = fs[..1].iter().collect();
+    script(
+        &st,
+        "POST",
+        "/rest/api/3/issue/QA-1/attachments",
+        Resp::status(429).with_header("Retry-After", "1"),
+    );
+    let seen = std::sync::Mutex::new(Vec::new());
+    let progress = |f: &str, done: usize, total: usize| {
+        if total == 0 && done > 0 {
+            seen.lock().unwrap().push((f.to_string(), done));
+        }
+    };
+    push(&c, "QA-1", &refs, &comment(1), &Cancel::new(), &progress)
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.first().map(|s| s.1), Some(1), "{seen:?}");
+}
+
+/// F18-7 / F18-12: Retry-After in seconds or as an HTTP-date.
+#[test]
+fn retry_after_reads_seconds_and_http_dates() {
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-19T10:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    assert_eq!(client::retry_after_secs(" 120 ", now), Some(120));
+    assert_eq!(
+        client::retry_after_secs("Sat, 19 Dec 2026 10:02:00 GMT", now),
+        Some(120)
+    );
+    assert_eq!(client::retry_after_secs("Sat, 19 Dec 2026 09:00:00 GMT", now), Some(0));
+    assert_eq!(client::retry_after_secs("soon", now), None);
+}
+
+/// F18-15 ★: a 401 on an attachment while /myself also says 401 is a
+/// revoked token (reconnect), not "too large".
+#[tokio::test]
+async fn attach_401_with_a_revoked_token_is_auth_not_too_large() {
+    let (_m, st, c) = fake().await;
+    script(&st, "POST", "/rest/api/3/issue/QA-1/attachments", Resp::status(401));
+    script(&st, "GET", "/rest/api/3/myself", Resp::status(401));
+    let e = c.attach("QA-1", "a.pdf", &[1, 2]).await.unwrap_err();
+    assert_eq!(e.failure, Failure::Auth);
+    // Sign-in still works: the 401 is Jira's size quirk.
+    script(&st, "POST", "/rest/api/3/issue/QA-1/attachments", Resp::status(401));
+    let e = c.attach("QA-1", "a.pdf", &[1, 2]).await.unwrap_err();
+    assert_eq!(e.failure, Failure::TooLarge);
 }
 
 #[test]

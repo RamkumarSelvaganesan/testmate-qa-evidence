@@ -34,21 +34,27 @@ test.describe('A. capture bar', () => {
     await expect(page.locator('#btn-add-step')).toBeHidden();
   });
 
-  test('Quick run: Finish in row 1, disabled with a tooltip until the first capture', async ({ page }) => {
+  test('Quick run: Finish in row 1, disabled with a visible reason until the first capture (U12)', async ({ page }) => {
     await boot(page);
     await startQuick(page);
     const fin = page.locator('#bar .r1 #btn-finish');
     await expect(fin).toBeVisible();
     await expect(fin).toBeDisabled();
-    await expect(fin).toHaveAttribute('title', 'Capture at least one screenshot to finish');
+    await expect(fin).toHaveAttribute('title', 'Capture at least one screenshot first.');
+    // U12: the reason is visible text under the bar, not only a tooltip.
+    await expect(page.locator('#bar').getByText('Capture at least one screenshot first.')).toBeVisible();
     await expect(page.locator('#btn-add-step')).toBeVisible();
     await page.click('#btn-capture');
     await expect(fin).toBeEnabled();
+    await expect(page.locator('#bar').getByText('Capture at least one screenshot first.')).toBeHidden();
     await fin.click();
+    // F04-8: one captured step with no result: Finish asks first.
+    await expect(page.locator('#fin-q')).toHaveText('1 step has screenshots but no result.');
+    await page.click('#fin-leave');
     await expectOnly(page, 'review');
   });
 
-  test('⋯ menu order is Retry, Add step, Region, Review, separator, Stop; no Finish or ✕', async ({ page }) => {
+  test('⋯ menu order is Retry, Add step, Region, Review, Show in shares, separator, Stop; no Finish or ✕', async ({ page }) => {
     await boot(page);
     await startRun(page);
     await page.click('#btn-more');
@@ -58,7 +64,12 @@ test.describe('A. capture bar', () => {
     const items = await menu.locator(':scope > *').evaluateAll((els) =>
       els.filter((e) => e.offsetParent !== null || e.getAttribute('role') === 'separator').map((e) => e.id || e.getAttribute('role') || e.className),
     );
-    expect(items).toEqual(['m-retry', 'm-add', 'm-region', 'm-review', 'separator', 'm-stop']);
+    // F21-9: the run-only "Show Testmate in screen shares" item follows Review.
+    await expect(page.locator('#m-share')).toBeVisible();
+    expect(await menu.locator(':scope > *').evaluateAll((els) =>
+      els.filter((e) => e.offsetParent !== null || e.getAttribute('role') === 'separator').map((e) => e.id || e.getAttribute('role') || e.className),
+    )).toEqual(['m-retry', 'm-add', 'm-region', 'm-review', 'm-share', 'separator', 'm-stop']);
+    expect(items.filter((i) => i !== 'm-share')).toEqual(['m-retry', 'm-add', 'm-region', 'm-review', 'separator', 'm-stop']);
     const names = await menu.getByRole('menuitem').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
     expect(names).toEqual(['Retry step: start a new attempt', 'Add step after this', 'Capture region once', 'Review so far, without ending the run', 'Stop run']);
     await expect(menu).not.toContainText(/Finish/);
@@ -114,7 +125,8 @@ test.describe('A. capture bar', () => {
     await expectOnly(page, 'review');
     expect((await calls(page, 'run_stop')).map((c) => c.args)).toEqual([{ fromFailAt: null }]);
     await expect(banner(page)).toContainText(/Incomplete/);
-    await expect(page.locator('#review-back')).toBeHidden();
+    // U2 / K-R3 UX 7: an ended run offers "← Home", never "Back to run".
+    await expect(page.locator('#review-back')).toHaveText('← Home');
   });
 
   test('Review so far keeps the run active and offers a way back to the bar', async ({ page }) => {
@@ -124,10 +136,9 @@ test.describe('A. capture bar', () => {
     await page.click('#btn-more');
     await page.click('#m-review');
     await expectOnly(page, 'review');
-    // Spec E replaced "Back to run" with "Continue testing", which does the same while the run is active.
-    const back = page.locator('#review-back:visible, #review-continue:visible');
-    await expect(back).toHaveCount(1);
-    await expect(back).toHaveText(/Back to run|Continue testing/);
+    // U2 / K-R3 UX 7: while the run is active, review-back reads "← Back to run".
+    const back = page.locator('#review-back');
+    await expect(back).toHaveText('← Back to run');
     expect(await calls(page, 'run_stop')).toEqual([]);
     expect(await calls(page, 'run_finish')).toEqual([]);
     await back.click();
@@ -143,7 +154,7 @@ test.describe('A. capture bar', () => {
     const input = page.locator('#step-text-input');
     await expect(input).toBeVisible();
     await expect(input).toBeFocused();
-    await expect(input).toHaveAttribute('placeholder', 'What are you checking? (optional)');
+    await expect(input).toHaveAttribute('placeholder', 'Step 2: what are you checking? (optional)');
     await expect(page.locator('#bar-title')).toHaveText(/Step 2/);
     expect((await calls(page, 'run_add_step')).length).toBe(1);
   });
@@ -238,8 +249,15 @@ test.describe('B. edit in Review', () => {
       await page.keyboard.press('ArrowDown');
     }
     await page.keyboard.press('Enter');
+    // F13-2: Blocked → Pass asks why; the reason field has the focus.
+    const why = card(page, 3).locator('.edit-status textarea');
+    await expect(why).toBeFocused();
+    await page.keyboard.type('Unblocked: sandbox is back');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
     const last = (await calls(page, 'review_set_status')).pop();
-    expect(last.args).toMatchObject({ status: 'pass' });
+    expect(last.args).toMatchObject({ status: 'pass', reviewReason: 'Unblocked: sandbox is back' });
     await expect(btn).toBeFocused();
   });
 
@@ -252,15 +270,27 @@ test.describe('B. edit in Review', () => {
     expect(await calls(page, 'review_set_status')).toEqual([]);
   });
 
-  test('Pass saves at once and the overall result recalculates', async ({ page }) => {
+  // F13-2 (PO): Fail → Pass in Review needs a reason; with one the result recalculates.
+  test('Fail → Pass needs a reason; with one the overall result recalculates', async ({ page }) => {
     await failedRun(page);
     const c = await openStatus(page, 1);
     await menuItem(c, 'Pass').click();
-    expect((await calls(page, 'review_set_status')).pop().args).toMatchObject({ status: 'pass' });
-    // Steps 2–5 are still Blocked (by the failure), so the run is now Blocked.
+    expect(await calls(page, 'review_set_status')).toEqual([]);
+    const why = c.locator('.edit-status textarea');
+    await expect(why).toBeFocused();
+    await c.getByRole('button', { name: 'Save as Pass' }).click();
+    await expect(c.locator('.edit-status')).toContainText('Say why the result changed.');
+    await expect(why).toHaveAttribute('aria-invalid', 'true');
+    expect(await calls(page, 'review_set_status')).toEqual([]);
+    await why.fill('Retested by hand');
+    await c.getByRole('button', { name: 'Save as Pass' }).click();
     await expect(banner(page)).toContainText(/Blocked/);
-    await expect(c).toContainText('Edited in review');
-    await expect(c.locator('.status-menu')).toContainText(/Pass/);
+    const v = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('run_view'));
+    expect((await calls(page, 'review_set_status')).pop().args).toMatchObject({ status: 'pass', reviewReason: 'Retested by hand' });
+    await expect(card(page, 1)).toContainText(/Changed in review: Fail → Pass, .* \(was: Search shows no results; reason: Retested by hand\)\./);
+    // Steps 2–5 are still Blocked (by the failure), so the run is now Blocked.
+    expect(v.overall).toBe('blocked');
+    expect(v.steps[0].changes.pop()).toMatchObject({ from: 'fail', to: 'pass', source: 'review', was: 'Search shows no results.', reason: 'Retested by hand' });
   });
 
   test('Fail needs the actual result: empty shows the error inline, text saves', async ({ page }) => {
@@ -339,9 +369,12 @@ test.describe('B. edit in Review', () => {
     await failedRun(page);
     // Export behind the UI's back so this does not depend on a Done → Review path.
     await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('export_run', { confirmNotRun: true }));
-    const c = await openStatus(page, 1);
-    await menuItem(c, 'Pass').click();
-    await expect(page.locator('#review')).toContainText('You changed this run after exporting. Export again to make version 2.');
+    // A change that needs no extra reason (F13-2): Blocked → Skipped with its skip reason.
+    const c = await openStatus(page, 2);
+    await menuItem(c, 'Skipped').click();
+    await c.locator('textarea, input').last().fill('Covered elsewhere.');
+    await c.getByRole('button', { name: /^Save/ }).click();
+    await expect(page.locator('#review')).toContainText('Changed since the last export. Export again to update the report.');
     await expect(page.locator('#export')).toHaveText(/Export again/);
     await exportAll(page);
     await expect(page.locator('#done')).toContainText('_v2');

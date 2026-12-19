@@ -41,6 +41,8 @@ pub(crate) struct Verified {
     pub pdf_text_has_title: bool,
     pub manifest_files: usize,
     pub images: usize,
+    /// PDF/A-2b preflight information findings (never a failure).
+    pub pdfa_notes: Vec<String>,
 }
 
 /// Text of `word/document.xml` and the number of images in `word/media/`.
@@ -204,6 +206,18 @@ pub(crate) fn verify_export(v: &ExportView, title: &str, step_texts: &[String]) 
             return Err(format!("the manifest hash of {rel} does not match the file"));
         }
     }
+    // K1: the PDF is PDF/A-2b by printpdf's preflight. Errors and warnings
+    // fail; information (such as `check-limit-reached` on a report with
+    // many large images) is kept for the output.
+    let pre = crate::export::pdf::pdfa_check(&pdf);
+    if !pre.failures.is_empty() {
+        return Err(format!("PDF/A-2b preflight: {}", pre.failures.join("; ")));
+    }
+    // K3: Verify run finds every file unchanged.
+    let checked = crate::commands::verify::check(&folder, &mut |_, _| {}).map_err(e2s)?;
+    if checked.report.exit_code != 0 {
+        return Err(format!("Verify run after export: {}", checked.report.summary));
+    }
     let image_files = m.files.keys().filter(|k| k.starts_with("images/")).count();
     Ok(Verified {
         docx_bytes: std::fs::metadata(folder.join(&v.docx)).map(|m| m.len()).unwrap_or(0),
@@ -211,9 +225,28 @@ pub(crate) fn verify_export(v: &ExportView, title: &str, step_texts: &[String]) 
         pdf_bytes: pdf.len() as u64,
         pdf_pages: pages,
         pdf_text_has_title: text.contains(title),
+        pdfa_notes: pre.notes,
         manifest_files: m.files.len(),
         images: image_files,
     })
+}
+
+/// Export like the Done screen: an E3 trash prompt is answered "trash".
+fn export_now(eng: &mut Engine, confirm_not_run: bool) -> Result<ExportView, String> {
+    let v = done(eng.export(confirm_not_run).map_err(e2s)?)?;
+    match (&v.trash_prompt, v.export_id) {
+        (Some(_), Some(id)) => done(eng.export_trash_answer(&id.to_string(), "trash").map_err(e2s)?),
+        _ => Ok(v),
+    }
+}
+
+/// The selftest's "Trash": plain removal inside its temp folder.
+fn remove_path(p: &Path) -> Result<(), String> {
+    if p.is_dir() {
+        std::fs::remove_dir_all(p).map_err(e2s)
+    } else {
+        std::fs::remove_file(p).map_err(e2s)
+    }
 }
 
 fn done(r: ExportResult) -> Result<ExportView, String> {
@@ -261,7 +294,8 @@ pub(crate) fn synthetic(base: &Path) -> Result<Synthetic, String> {
         base.join("results"),
         Box::new(SystemClock::new()),
         "selftest".into(),
-    );
+    )
+    .with_trasher(remove_path);
 
     let imp = eng.import_bytes("TC-014.csv", SAMPLE_CSV.as_bytes()).map_err(e2s)?;
     if imp.cases.len() != 1 || imp.cases[0].steps != 5 || !imp.bad_rows.is_empty() {
@@ -278,6 +312,7 @@ pub(crate) fn synthetic(base: &Path) -> Result<Synthetic, String> {
                 build: "1.0.0".into(),
                 browser: "Chrome".into(),
                 test_account: String::new(),
+                ..Default::default()
             },
             ..Default::default()
         })
@@ -345,14 +380,23 @@ pub(crate) fn synthetic(base: &Path) -> Result<Synthetic, String> {
         "5 steps: Pass, Fail→retry→Pass, Blocked, Skipped, Pass; 5 captures; overall Blocked".into(),
     );
 
-    let first = done(eng.export(false).map_err(e2s)?)?;
+    let first = export_now(&mut eng, false)?;
     let title = "Place an order as a guest";
     let v1 = verify_export(&first, title, &step_texts)?;
     ok(
         "export",
         format!(
-            "{} + {} ({} pages), {} images, manifest of {} files verified",
-            first.docx, first.pdf, v1.pdf_pages, v1.images, v1.manifest_files
+            "{} + {} ({} pages), {} images, manifest of {} files verified{}",
+            first.docx,
+            first.pdf,
+            v1.pdf_pages,
+            v1.images,
+            v1.manifest_files,
+            if v1.pdfa_notes.is_empty() {
+                String::new()
+            } else {
+                format!("; PDF/A notes: {}", v1.pdfa_notes.join("; "))
+            }
         ),
     );
 
@@ -364,7 +408,12 @@ pub(crate) fn synthetic(base: &Path) -> Result<Synthetic, String> {
     eng.edit_step(&ids[1], renamed).map_err(e2s)?;
     step_texts[1] = renamed.to_string();
     let edited = eng
-        .correct_status(&ids[3], StepStatus::Pass, ResultInput::default())
+        .correct_status(
+            &ids[3],
+            StepStatus::Pass,
+            ResultInput::default(),
+            Some("Checked again".into()),
+        )
         .map_err(e2s)?;
     let st = &edited.steps[3];
     if !edited.changed_since_export
@@ -375,14 +424,32 @@ pub(crate) fn synthetic(base: &Path) -> Result<Synthetic, String> {
     {
         return Err("review edit: flags not set".into());
     }
-    let change_line = format!("Changed in review: Skipped → Pass, {}.", st.changes[0].at);
+    let change_line = format!("Changed in review: Skipped → Pass, {} (was: ", st.changes[0].at);
     ok(
         "reviewEdit",
         format!("step 2 renamed; step 4 {}; attempts unchanged", change_line),
     );
-    let second = done(eng.export(false).map_err(e2s)?)?;
+    // E3: v1 still shows the removed image, so the export offers it for the Trash.
+    let asked = done(eng.export(false).map_err(e2s)?)?;
+    let prompt = asked.trash_prompt.clone().ok_or("no trash prompt for v1")?;
+    let id = asked.export_id.ok_or("no export id")?.to_string();
+    let second = done(eng.export_trash_answer(&id, "trash").map_err(e2s)?)?;
+    let gone_original = !std::fs::read_dir(Path::new(&second.folder).join("images"))
+        .map_err(e2s)?
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().contains(&first.run.steps[0].id));
+    if prompt.count != 2 || Path::new(&first.folder).join(&first.docx).exists() || !gone_original {
+        return Err(format!(
+            "E3: prompt for {} reports; v1 still there or the removed original left in the folder",
+            prompt.count
+        ));
+    }
+    ok(
+        "removedGone",
+        "removed image's original left the export folder; v1 reports moved to the Trash; Verify exit 0".into(),
+    );
     let (xml, _) = read_docx(&Path::new(&second.folder).join(&second.docx))?;
-    for needle in ["Name edited in review.", change_line.as_str()] {
+    for needle in ["Name edited in review (was: ", change_line.as_str()] {
         if !xml.contains(needle) {
             return Err(format!("v2 DOCX lacks {needle:?}"));
         }
@@ -391,14 +458,10 @@ pub(crate) fn synthetic(base: &Path) -> Result<Synthetic, String> {
         return Err("still marked changed after export".into());
     }
     let v2 = verify_export(&second, title, &step_texts)?;
-    if second.version != 2
-        || !second.docx.ends_with("_v2.docx")
-        || second.folder != first.folder
-        || !Path::new(&first.folder).join(&first.docx).exists()
-    {
+    if second.version != 2 || !second.docx.ends_with("_v2.docx") || second.folder != first.folder {
         return Err(format!("re-export wrote {} in {}", second.docx, second.folder));
     }
-    ok("reexport", format!("{} written; version 1 kept", second.docx));
+    ok("reexport", format!("{} written in the same folder", second.docx));
 
     // Continue testing from Review: reopen, add a step, capture, finish, export v3.
     let re = eng.reopen().map_err(e2s)?;
@@ -412,6 +475,27 @@ pub(crate) fn synthetic(base: &Path) -> Result<Synthetic, String> {
         ));
     }
     let sid = re.steps[new_step].id.clone();
+    // U3-1: typed Fail text is kept as a draft (draft_save) and survives a
+    // crash: the engine is dropped without close(), then a new one reopens.
+    eng.save_draft(&sid, StepStatus::Fail, "Email never arrives", None)
+        .map_err(e2s)?;
+    drop(eng);
+    eng = Engine::new(
+        base.join("runs"),
+        base.join("results"),
+        Box::new(SystemClock::new()),
+        "selftest".into(),
+    )
+    .with_trasher(remove_path);
+    let back = eng.open(&re.run_id.to_string()).map_err(e2s)?;
+    let draft = back.steps[new_step].draft.as_ref().map(|d| (d.status, d.text.as_str()));
+    if draft != Some(("fail", "Email never arrives")) || back.steps[new_step].status != "notRun" {
+        return Err(format!("draft after restart: {draft:?}"));
+    }
+    ok(
+        "draft",
+        "draft_save text back after the engine was dropped without closing; status unchanged".into(),
+    );
     eng.edit_step(&sid, "Check the order email").map_err(e2s)?;
     eng.capture(&mut cap).map_err(e2s)?;
     eng.set_status(&sid, StepStatus::Pass, pass()).map_err(e2s)?;
@@ -419,7 +503,7 @@ pub(crate) fn synthetic(base: &Path) -> Result<Synthetic, String> {
     if !fin2.finished || fin2.reopened_at.len() != 1 || fin2.steps[new_step].images.len() != 1 {
         return Err("reopened run did not finish with the new capture".into());
     }
-    let third = done(eng.export(false).map_err(e2s)?)?;
+    let third = export_now(&mut eng, false)?;
     let (xml3, media3) = read_docx(&Path::new(&third.folder).join(&third.docx))?;
     let reopen_line = format!("Run reopened at {}.", fin2.reopened_at[0]);
     if third.version != 3 || !xml3.contains(&reopen_line) || !xml3.contains("Check the order email") {
@@ -439,11 +523,11 @@ pub(crate) fn synthetic(base: &Path) -> Result<Synthetic, String> {
     if del.steps.len() != new_step || !del.changed_since_export {
         return Err("delete step: the step is still there".into());
     }
-    let fourth = done(eng.export(false).map_err(e2s)?)?;
+    let fourth = export_now(&mut eng, false)?;
     let (xml4, _) = read_docx(&Path::new(&fourth.folder).join(&fourth.docx))?;
     if fourth.version != 4
-        || !(xml4.contains("Check the order email&quot; deleted at")
-            || xml4.contains("Check the order email\" deleted at"))
+        || !(xml4.contains("Check the order email&quot; (") || xml4.contains("Check the order email\" ("))
+        || !xml4.contains(") deleted at")
     {
         return Err("v4 DOCX lacks the deleted-step line".into());
     }
@@ -457,8 +541,11 @@ pub(crate) fn synthetic(base: &Path) -> Result<Synthetic, String> {
     }
     ok("deleteStep", format!("step 6 deleted; {} written", fourth.docx));
 
-    let retest = eng.retest().map_err(e2s)?;
-    if retest.retest_of != Some(first.run.run_id) || retest.steps.iter().any(|s| s.status != "notRun") {
+    let retest = eng.retest(Some("selftest-build-2".into())).map_err(e2s)?;
+    if retest.retest_of != Some(first.run.run_id)
+        || retest.steps.iter().any(|s| s.status != "notRun")
+        || retest.env.build != "selftest-build-2"
+    {
         return Err("the retest run is not linked or not reset".into());
     }
     ok(
@@ -482,14 +569,14 @@ pub(crate) fn synthetic(base: &Path) -> Result<Synthetic, String> {
     // G4: an empty placeholder step is dropped at Finish.
     eng.add_step_after("", None).map_err(e2s)?;
     let qf = eng.finish().map_err(e2s)?;
-    if qf.steps.len() != 1 || qf.notice.as_deref() != Some("Removed 1 empty step") {
+    if qf.steps.len() != 1 || qf.notice.as_deref() != Some("Removed 1 empty step. Restore it under Removed below.") {
         return Err(format!(
             "quick finish kept {} steps, notice {:?}",
             qf.steps.len(),
             qf.notice
         ));
     }
-    let qv = done(eng.export(true).map_err(e2s)?)?;
+    let qv = export_now(&mut eng, true)?;
     verify_export(&qv, &q.title, &[])?;
     // G5: "Quick run · <title>" in the report; the stem has a slug and one date.
     let (qxml, _) = read_docx(&Path::new(&qv.folder).join(&qv.docx))?;
@@ -945,7 +1032,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = synthetic(dir.path()).unwrap();
         assert_eq!(s.overall, "blocked");
-        assert_eq!(s.checks.len(), 9);
+        assert_eq!(s.checks.len(), 11, "with removedGone (E3) and draft (U3-1)");
         assert!(s.files.iter().any(|f| f.ends_with("_v2.pdf")));
         assert!(s.files.contains(&"manifest.json".to_string()));
         assert_eq!(s.captures, 7);

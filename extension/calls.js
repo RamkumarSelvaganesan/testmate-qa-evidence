@@ -37,15 +37,22 @@ export function toWireCall(recorded) {
   });
 }
 
-export function toWireConsoleEntry(entry) {
+/**
+ * `id` lets the app list entries for the tester to pick; `suggested` is true for errors and
+ * exceptions (shown ticked) and false for warnings (F11-7). Nothing here decides what is attached.
+ */
+export function toWireConsoleEntry(entry, id = null) {
   const message = maskText(entry.text);
   const url = maskUrl(entry.url ?? '');
   const { text, cut } = cutUtf8(message.value, MAX_CONSOLE_TEXT_BYTES);
   return {
     ...entry,
+    id,
+    suggested: entry.level === 'error',
     text,
     textTruncated: cut,
     url: url.value,
     _masked: [...message.masked.map((name) => `text:${name}`), ...url.masked.map((name) => `url:${name}`)],
+    _maskedReasons: [...new Set([...message.reasons, ...url.reasons])].sort(),
   };
 }

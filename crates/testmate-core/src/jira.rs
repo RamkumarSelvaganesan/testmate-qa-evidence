@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+/// Log bug and Link bug rules (spec K4).
+#[path = "jira_bug.rs"]
+pub mod bug;
+
 /// Most tries of one request when Jira answers 429 (spec J2).
 pub const MAX_TRIES: u32 = 3;
 /// A `Retry-After` longer than this is not waited for: the item is queued.
@@ -18,7 +22,7 @@ pub const MAX_JITTER_MS: u64 = 1_000;
 /// The scoped-token gateway (J-R1 item 3); the cloudId follows.
 pub const GATEWAY: &str = "https://api.atlassian.com/ex/jira/";
 /// The message queued when nothing fits.
-pub const TOO_LARGE: &str = "Too large for this Jira site";
+pub const TOO_LARGE: &str = "Too large for this Jira site.";
 
 // ---------------------------------------------------------------- site
 
@@ -139,10 +143,20 @@ pub struct CommentInput {
     pub overall: String,
     /// `("Pass", 3)`, in Glossary order.
     pub counts: Vec<(String, usize)>,
+    /// Failed steps per severity, most severe first, zero counts left out:
+    /// `("Critical", 1)` (F10-16).
+    pub severities: Vec<(String, usize)>,
     pub tester: String,
     pub date: String,
     pub os: String,
     pub app_version: String,
+    /// F16 P2-2: build under test, base URL and browser, when known.
+    pub build: String,
+    pub base_url: String,
+    pub browser: String,
+    /// F16-5: the readable earlier run this one retests ("the run of 18 Dec
+    /// 2026, 14:05 (Failed) · run ID …"); empty when it is not a retest.
+    pub retest_of: String,
     pub files: Vec<String>,
     pub manifest_sha256: String,
     /// The report version this upload replaces, if an earlier one was uploaded.
@@ -163,10 +177,22 @@ pub fn build_comment(c: &CommentInput) -> Value {
     let mut lines = vec![
         format!("Testmate QA Evidence: {} · {}", c.overall, c.title),
         format!("Steps: {}", counts.join(", ")),
-        format!("Tester: {} · {}", c.tester, c.date),
-        format!("Environment: {} · Testmate {}", c.os, c.app_version),
-        format!("Report version {}", c.version),
     ];
+    if !c.severities.is_empty() {
+        let sev: Vec<String> = c.severities.iter().map(|(s, n)| format!("{s} {n}")).collect();
+        lines.push(format!("Fail severity: {}", sev.join(", ")));
+    }
+    if !c.retest_of.trim().is_empty() {
+        lines.push(format!("Retest of {}", c.retest_of.trim()));
+    }
+    lines.push(format!("Tester: {} · {}", c.tester, c.date));
+    lines.push(format!("Environment: {} · Testmate {}", c.os, c.app_version));
+    for (label, v) in [("Build", &c.build), ("Base URL", &c.base_url), ("Browser", &c.browser)] {
+        if !v.trim().is_empty() {
+            lines.push(format!("{label}: {}", v.trim()));
+        }
+    }
+    lines.push(format!("Report version {}", c.version));
     if let Some(r) = c.replaces {
         lines.push(format!("Replaces report version {r} (earlier files are kept)."));
     }
@@ -219,8 +245,13 @@ pub fn existing_comment<'a>(comments: &'a [(String, String)], marker: &str) -> O
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Failure {
-    /// No connection, a timeout, a 5xx or another unexpected answer.
+    /// No connection, a timeout or another unexpected answer.
     Network,
+    /// F18-5: Jira answered 5xx (it was reached, but had a problem).
+    Server,
+    /// F18 P2-5: another 4xx (400, 409, 422…): Jira refused the request, so
+    /// sending it again unchanged can't help.
+    Rejected,
     RateLimited,
     /// 401 or an expired token.
     Auth,
@@ -240,6 +271,8 @@ impl Failure {
             404 => Failure::NotFound,
             413 => Failure::TooLarge,
             429 => Failure::RateLimited,
+            500..=599 => Failure::Server,
+            400..=499 => Failure::Rejected,
             _ => Failure::Network,
         }
     }
@@ -247,11 +280,14 @@ impl Failure {
     /// The queue state an item gets after this failure (J-R1 item 7, J-R2 item 4).
     pub fn queue_state(self) -> QueueState {
         match self {
-            Failure::Network | Failure::RateLimited | Failure::Cancelled => QueueState::Queued,
+            Failure::Network | Failure::Server | Failure::RateLimited => QueueState::Queued,
+            Failure::Cancelled => QueueState::Stopped,
             Failure::Auth => QueueState::Reconnect,
-            Failure::Forbidden | Failure::NotFound | Failure::TooLarge | Failure::AttachmentsOff => {
-                QueueState::NeedsAction
-            }
+            Failure::Forbidden
+            | Failure::NotFound
+            | Failure::TooLarge
+            | Failure::AttachmentsOff
+            | Failure::Rejected => QueueState::NeedsAction,
         }
     }
 }
@@ -268,6 +304,12 @@ pub enum QueueState {
     Reconnect,
     /// 403, 404, 413 or attachments off: Retry now, Change issue key, Remove.
     NeedsAction,
+    /// F18-4: the tester stopped an upload after some files were sent;
+    /// never retried by itself (Retry now sends the rest).
+    Stopped,
+    /// P2-1 (F17): checked for another Jira site or account than the one in
+    /// Settings now; never sent by itself. Computed, never stored.
+    OtherSite,
 }
 
 impl QueueState {
@@ -398,10 +440,15 @@ mod tests {
             title: "Checkout".into(),
             overall: "Failed".into(),
             counts: vec![("Pass".into(), 3), ("Fail".into(), 1)],
+            severities: vec![("Major".into(), 1)],
             tester: "Ana".into(),
             date: "19 Dec 2026".into(),
             os: "macOS 15".into(),
             app_version: "0.1.0".into(),
+            build: "2026.12.18-rc1".into(),
+            base_url: "https://demo.store.test".into(),
+            browser: "Chrome 131".into(),
+            retest_of: "the run of 18 Dec 2026, 14:05 (Failed) · run ID 1".into(),
             files: vec!["a_v2.pdf".into()],
             manifest_sha256: "ab".repeat(32),
             replaces: Some(1),
@@ -417,7 +464,24 @@ mod tests {
         }
         let text = adf_text(doc);
         assert!(text.contains("Pass 3, Fail 1"), "{text}");
+        // F10-16: the Fail severity line, and none when nothing has one.
+        assert!(text.contains("Fail severity: Major 1"), "{text}");
+        assert!(!adf_text(&build_comment(&CommentInput::default())).contains("severity"));
         assert!(text.contains("Replaces report version 1"), "{text}");
+        // F16 P2-2: build, base URL and browser lines.
+        for l in [
+            "Build: 2026.12.18-rc1",
+            "Base URL: https://demo.store.test",
+            "Browser: Chrome 131",
+        ] {
+            assert!(text.contains(l), "{l} in {text}");
+        }
+        // F16-5: the retest line, and none for a first run.
+        assert!(
+            text.contains("Retest of the run of 18 Dec 2026, 14:05 (Failed)"),
+            "{text}"
+        );
+        assert!(!adf_text(&build_comment(&CommentInput::default())).contains("Retest"));
         assert!(text.contains("1 image removed before upload"), "{text}");
         assert!(text.contains("a_v2.pdf") && text.contains(&"ab".repeat(32)));
         assert!(has_marker(&text, &marker(Uuid::nil(), 2)));
@@ -492,13 +556,39 @@ mod tests {
         }
         assert_eq!(Failure::AttachmentsOff.queue_state(), QueueState::NeedsAction);
         assert_eq!(Failure::from_status(429).queue_state(), QueueState::Queued);
+        assert_eq!(
+            Failure::from_status(503),
+            Failure::Server,
+            "F18-5: 5xx is not 'can't reach'"
+        );
         assert_eq!(Failure::from_status(503).queue_state(), QueueState::Queued);
+        assert_eq!(Failure::Cancelled.queue_state(), QueueState::Stopped, "F18-4");
+        assert!(
+            !Failure::Cancelled.queue_state().auto_retry(),
+            "F18 P2-1: a Stop is never re-sent by itself"
+        );
+        // F18 P2-5 ★: other 4xx answers are not retried forever as "can't reach".
+        for code in [400, 409, 415, 422] {
+            assert_eq!(Failure::from_status(code), Failure::Rejected, "{code}");
+            assert_eq!(
+                Failure::from_status(code).queue_state(),
+                QueueState::NeedsAction,
+                "{code}"
+            );
+        }
+        assert!(TOO_LARGE.ends_with('.'), "F18-5: a full stop");
         assert_eq!(
             serde_json::to_value(Failure::AttachmentsOff).unwrap(),
             json!("attachmentsOff")
         );
         assert!(QueueState::Queued.auto_retry());
-        for s in [QueueState::NeedsAction, QueueState::NeedsCheck, QueueState::Reconnect] {
+        for s in [
+            QueueState::NeedsAction,
+            QueueState::NeedsCheck,
+            QueueState::Reconnect,
+            QueueState::Stopped,
+            QueueState::OtherSite,
+        ] {
             assert!(!s.auto_retry());
         }
     }

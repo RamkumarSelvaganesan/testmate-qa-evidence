@@ -159,3 +159,11 @@ test('console entries are masked and capped', () => {
   assert.equal(entry.url, `https://a.test/app.js?secret=${MASK}`);
   assert.deepEqual(entry._masked, ['text:token', 'url:secret']);
 });
+
+test('★ F11-7: console entries carry an id and a suggested flag (errors ticked, warnings not); the extension never decides what is attached', () => {
+  const error = toWireConsoleEntry({ tabId: 1, level: 'error', source: 'console', text: 'boom', url: '', line: null, at: 1 }, 'run-1/console/1');
+  const warning = toWireConsoleEntry({ tabId: 1, level: 'warning', source: 'console', text: 'slow', url: '', line: null, at: 2 }, 'run-1/console/2');
+  assert.equal(error.id, 'run-1/console/1');
+  assert.equal(error.suggested, true);
+  assert.equal(warning.suggested, false);
+});

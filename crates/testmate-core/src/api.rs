@@ -166,6 +166,12 @@ pub struct ConsoleEntry {
     pub line: Option<i64>,
     /// Browser clock, ms since the Unix epoch.
     pub at: i64,
+    /// `{runId}/console/{n}`, unique within the run (extension 0.1.2, F11-7).
+    #[serde(default)]
+    pub id: Option<String>,
+    /// The extension's pre-tick for the include choice: errors yes, warnings no.
+    #[serde(default)]
+    pub suggested: Option<bool>,
 }
 
 /// A console entry with its app-clock time.
@@ -252,6 +258,13 @@ pub fn select<'a>(ring: &'a Ring<CallRecord>, query: &str, now_ms: i64) -> Vec<&
 }
 
 /// Console entries in `[from, to]` (app clock), oldest first.
+/// The entries the tester ticked in the Fail panel (F11-7), in buffer order.
+pub fn console_picked<'a>(ring: &'a Ring<ConsoleRecord>, ids: &[String]) -> Vec<&'a ConsoleRecord> {
+    ring.iter()
+        .filter(|c| c.entry.id.as_ref().is_some_and(|id| ids.contains(id)))
+        .collect()
+}
+
 pub fn console_window(ring: &Ring<ConsoleRecord>, from_ms: i64, to_ms: i64) -> Vec<&ConsoleRecord> {
     ring.iter().filter(|c| c.at_ms >= from_ms && c.at_ms <= to_ms).collect()
 }

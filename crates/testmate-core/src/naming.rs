@@ -181,6 +181,16 @@ pub fn image_name(step_id: &uuid::Uuid, k: u32) -> String {
     format!("images/step-{step_id}_{k}.png")
 }
 
+/// Image file name with a readable prefix (F14-16, owner decision):
+/// `images/step-03_fig-3.2_1a2b3c4d.png`. The step number and figure are
+/// the ones at capture (a later edit can renumber the report's figures; the
+/// checksum page maps each figure to its file); the 8 hex digits of the
+/// evidence ID keep it unique. Older runs keep their `step-<uuid>_K` names.
+pub fn image_file_name(step_number: usize, fig: usize, evidence_id: &uuid::Uuid) -> String {
+    let short: String = evidence_id.simple().to_string().chars().take(8).collect();
+    format!("images/step-{step_number:02}_fig-{step_number}.{fig}_{short}.png")
+}
+
 pub fn api_name(step_id: &uuid::Uuid, k: u32) -> String {
     format!("files/step-{step_id}_api-{k}.json")
 }
@@ -211,6 +221,15 @@ pub fn fit_title(prefix_len: usize, title: &str, longest_suffix_len: usize, budg
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// F14-16: a person can map an image file to its step and figure.
+    #[test]
+    fn image_files_have_a_readable_prefix() {
+        let id = uuid::Uuid::parse_str("1a2b3c4d-0000-4000-8000-000000000000").unwrap();
+        assert_eq!(image_file_name(3, 2, &id), "images/step-03_fig-3.2_1a2b3c4d.png");
+        assert_eq!(image_file_name(120, 1, &id), "images/step-120_fig-120.1_1a2b3c4d.png");
+        assert!(image_file_name(3, 2, &id).len() < image_name(&id, 2).len());
+    }
 
     fn tc014() -> Values {
         Values {

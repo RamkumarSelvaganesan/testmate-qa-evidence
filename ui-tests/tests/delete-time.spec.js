@@ -1,6 +1,6 @@
 // docs/dev/spec-bar-and-review-edit.md F: system time format (F1), delete a step (F2), delete a run (F3).
 const { test, expect } = require('@playwright/test');
-const { boot, calls, expectOnly, startRun, startQuick } = require('./helpers');
+const { boot, calls, expectOnly, startRun, startQuick, finish } = require('./helpers');
 
 const cards = (page) => page.locator('#review-steps > li:not(.add-slot)');
 const card = (page, n) => cards(page).nth(n - 1);
@@ -37,10 +37,22 @@ test.describe('F2. delete a step', () => {
 
   test('Cancel changes nothing', async ({ page }) => {
     await reviewWithImages(page);
-    await card(page, 3).locator('.del-step').click();
-    await card(page, 3).getByRole('button', { name: /^Cancel$/ }).click();
+    await card(page, 1).locator('.del-step').click();
+    await card(page, 1).getByRole('button', { name: /^Cancel$/ }).click();
     await expect(cards(page)).toHaveCount(5);
     expect(await calls(page, 'step_delete')).toEqual([]);
+  });
+
+  test('a step with no images or bugs is deleted without a confirm, with Undo (K-R3 UX 11)', async ({ page }) => {
+    await reviewWithImages(page);
+    const id = (await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('run_view'))).steps[2].id;
+    await card(page, 3).locator('.del-step').click();
+    await expect(page.locator('#review .del-confirm')).toHaveCount(0);
+    await expect(cards(page)).toHaveCount(4);
+    await page.locator('#toast').getByRole('button', { name: /Undo/ }).click();
+    expect((await calls(page, 'step_restore')).map((c) => c.args)).toEqual([{ stepId: id }]);
+    await expect(cards(page)).toHaveCount(5);
+    await expect(card(page, 3)).toContainText('3. Open the cart and click Proceed to checkout');
   });
 
   test('Delete removes the step and its images, and renumbers', async ({ page }) => {
@@ -59,11 +71,15 @@ test.describe('F2. delete a step', () => {
     await boot(page);
     await startQuick(page);
     await page.click('#btn-capture');
-    await page.click('#btn-finish');
-    await expectOnly(page, 'review');
+    await finish(page);
     const del = card(page, 1).locator('.del-step');
-    await expect(del).toBeDisabled();
-    await expect(del).toHaveAttribute('title', 'A run needs at least one step');
+    // F13-8: still focusable, with the reason as text tied to it.
+    await expect(del).toHaveAttribute('aria-disabled', 'true');
+    await expect(del).toHaveAccessibleDescription('A run needs at least one step.');
+    await del.focus();
+    await page.keyboard.press('Enter');
+    await expect(card(page, 1)).toBeVisible();
+    expect(await calls(page, 'step_delete')).toEqual([]);
   });
 
   test('every delete button has a name', async ({ page }) => {
@@ -78,9 +94,9 @@ test.describe('F2. delete a step', () => {
     await expectOnly(page, 'done');
     await page.click('#done-review');
     await expectOnly(page, 'review');
+    // Step 5 has no images or bugs: deleted at once, with Undo (K-R3 UX 11).
     await card(page, 5).locator('.del-step').click();
-    await card(page, 5).getByRole('button', { name: /^Delete$/ }).click();
-    await expect(page.locator('#review')).toContainText('You changed this run after exporting. Export again to make version 2.');
+    await expect(page.locator('#review')).toContainText('Changed since the last export. Export again to update the report.');
     await expect(page.locator('#export')).toHaveText(/Export again/);
   });
 });
@@ -104,8 +120,9 @@ test.describe('F3. delete a run from Recent runs', () => {
     await expect(dlg).toContainText('Delete this run?');
     await expect(dlg).toContainText('Sign up with email');
     await expect(dlg).toContainText('17 Dec 2026, 16:20 IST');
-    await expect(dlg).toContainText('4 steps, 6 screenshots, 1 report');
-    await expect(dlg).toContainText('It moves to the Trash (Recycle Bin on Windows), where you can restore it.');
+    await expect(dlg).toContainText('4 steps, 6 screenshots.');
+    await expect(dlg).toContainText('It moves to the Trash together with its report folder (2 report files):');
+    await expect(dlg).toContainText('/Users/demo/Testmate QA Evidence Results/2026-12-17/TC-010');
     await expect(dlg.getByRole('button', { name: /^Cancel$/ })).toBeFocused();
     await expect(dlg.getByRole('button', { name: /Move to Trash/ })).toBeVisible();
     expect(native).toBe(false);
@@ -138,7 +155,7 @@ test.describe('F3. delete a run from Recent runs', () => {
     await boot(page, { runDeleteFails: true });
     await row(page, 'Reset the password').locator('.del-run').click();
     await dialog(page).getByRole('button', { name: /Move to Trash/ }).click();
-    await expect(page.locator('#home')).toContainText('/Users/demo/Testmate QA Evidence Results/2026-12-17/TC-011');
+    await expect(dialog(page)).toContainText('Nothing was deleted. The run is still in /Users/demo/Testmate QA Evidence Results/runs/past-2. Close any app that uses the folder, then try again.');
     await expect(row(page, 'Reset the password')).toHaveCount(1);
     await expect(page.locator('#toast')).not.toContainText('Run moved to Trash');
   });

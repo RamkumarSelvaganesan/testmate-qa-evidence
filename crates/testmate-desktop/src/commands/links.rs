@@ -75,14 +75,23 @@ fn open_extensions_page(edge: bool) -> AppResult<Option<String>> {
     }))
 }
 
-/// `open_link {what, runId?}`: `licences`, `releases`, `extensionHelp`,
+/// `open_link {what, runId?, key?}`: `licences`, `releases`, `extensionHelp`,
 /// `chromeExtensions`, `edgeExtensions`, `jiraIssue` (the run's last upload,
-/// built from the stored site). Targets are fixed here; the UI passes only
-/// the name.
+/// built from the stored site), `jiraBug` (`key`, a bug on a step: U8 rule).
+/// Targets are fixed here; the UI passes only the name (and the key).
 #[tauri::command]
-pub(crate) fn open_link(app: AppHandle, what: String, run_id: Option<String>) -> AppResult<Option<String>> {
+pub(crate) fn open_link(
+    app: AppHandle,
+    what: String,
+    run_id: Option<String>,
+    key: Option<String>,
+) -> AppResult<Option<String>> {
     let url = match what.as_str() {
         "jiraIssue" => jira_issue_url(&app, run_id.as_deref().unwrap_or_default())?,
+        "jiraBug" => {
+            let site = lock(&app.state::<AppState>()).settings().jira_site.clone();
+            jira_bug_url(&site, key.as_deref().unwrap_or_default())?
+        }
         "releases" => RELEASES_URL.to_string(),
         "licences" => TERMS_URL.to_string(),
         "chromeExtensions" => return open_extensions_page(false),
@@ -120,6 +129,14 @@ fn jira_issue_url(app: &AppHandle, run_id: &str) -> AppResult<String> {
         .ok_or_else(|| AppError::Other("This run has not been uploaded to Jira yet.".into()))?;
     let site = lock(&state).settings().jira_site.clone();
     let site = testmate_core::jira::clean_site(&site).map_err(AppError::Other)?;
+    Ok(crate::jira::Client::issue_url(&site, &key))
+}
+
+/// `<site>/browse/<key>` for a bug key that follows the U8 rule (trimmed,
+/// capitals), on the stored site only.
+fn jira_bug_url(site: &str, key: &str) -> AppResult<String> {
+    let key = testmate_core::model::normalize_jira_key(key).ok_or(AppError::BadJiraKey)?;
+    let site = testmate_core::jira::clean_site(site).map_err(AppError::Other)?;
     Ok(crate::jira::Client::issue_url(&site, &key))
 }
 
@@ -252,5 +269,19 @@ mod tests {
                 "no escaping through links"
             );
         }
+    }
+
+    /// `open_link {what: "jiraBug", key}`: a U8 key on the stored site.
+    #[test]
+    fn jira_bug_links_follow_the_key_rule() {
+        let site = "https://acme.atlassian.net";
+        assert_eq!(
+            jira_bug_url(site, " qa-12 ").unwrap(),
+            "https://acme.atlassian.net/browse/QA-12"
+        );
+        for bad in ["", "QA-0", "QA 1", "qa-1/../x", "../QA-1"] {
+            assert!(matches!(jira_bug_url(site, bad), Err(AppError::BadJiraKey)), "{bad}");
+        }
+        assert!(jira_bug_url("", "QA-1").is_err(), "no site");
     }
 }

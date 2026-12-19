@@ -4,7 +4,7 @@
 
 use uuid::Uuid;
 
-use crate::model::{BlockedCategory, EvidenceKind, OverallResult, Stamp, Step, StepStatus};
+use crate::model::{BlockedCategory, ChangeSource, EvidenceKind, OverallResult, Severity, Stamp, Step, StepStatus};
 use crate::naming::{self, Pattern, PatternError, Values};
 use crate::run::Run;
 use crate::timefmt::{self, TimeStyle};
@@ -25,6 +25,10 @@ pub struct Report {
     pub duration: String,
     pub jira_key: Option<String>,
     pub retest_of: Option<Uuid>,
+    /// The readable "Retest of" line (F16-4), filled in by the app, which
+    /// can read the earlier run: "the run of 18 Dec 2026, 14:05 (Failed) ·
+    /// run ID …". `None` prints the bare run ID.
+    pub retest_label: Option<String>,
     pub quick: bool,
     /// Label and value; empty values read "Not recorded".
     /// Recorded environment fields only.
@@ -33,13 +37,20 @@ pub struct Report {
     pub not_recorded: Vec<String>,
     /// Count per step status, in Glossary order; zero counts included.
     pub counts: Vec<(StepStatus, usize)>,
+    /// Failed steps per severity, most severe first; zero counts included
+    /// (F10-16).
+    pub severity_counts: Vec<(Severity, usize)>,
     pub steps: Vec<ReportStep>,
     /// Images removed after capture (audit, EC-7.01).
     pub removed_images: Vec<RemovedImage>,
     /// "Run reopened at 2:32 PM IST." once per reopen, for the run summary.
     pub reopened: Vec<String>,
-    /// "Step "…" deleted at 2:40 PM IST." once per deleted step.
+    /// "Step 2 "Add to cart" (Fail: Coupon refused, 2 screenshots) deleted
+    /// at 2:40 PM IST." once per deleted step (F13-2, P2-9).
     pub deleted_steps: Vec<String>,
+    /// "Overall result changed in Review: Failed → Passed." and the
+    /// override line with its reason (F13 P2-6, EC-7.03), for the cover.
+    pub overall_notes: Vec<String>,
     /// `Time zone: IST (UTC+05:30)`.
     pub zone_line: String,
     pub generated: String,
@@ -56,6 +67,8 @@ pub struct ReportStep {
     pub status: StepStatus,
     /// Actual result or reason, ready to print.
     pub actual: String,
+    /// The Fail severity, when the tester chose one (F10-16).
+    pub severity: Option<Severity>,
     pub step_data: Vec<(String, String)>,
     pub added: bool,
     pub images: Vec<ReportImage>,
@@ -79,6 +92,8 @@ pub struct ReportApiCall {
     /// Time relative to the nearest figure (`+2.4 s from Fig 3.1`), else the clock time.
     pub when: String,
     pub file: String,
+    /// Left out at the privacy check (F17-4): the row reads [`LEFT_OUT`].
+    pub withheld: bool,
 }
 
 /// A step's console excerpt.
@@ -87,6 +102,8 @@ pub struct ReportConsole {
     pub evidence_id: Uuid,
     pub file: String,
     pub entries: u32,
+    /// Left out at the privacy check (F17-4): one [`LEFT_OUT`] line instead of the excerpt.
+    pub withheld: bool,
 }
 
 /// `+2.4 s from Fig 3.1` for a call at `at_ms` near the step's figures.
@@ -105,19 +122,93 @@ fn when_text(at_ms: i64, figs: &[(String, &Stamp)], zone: &Stamp, style: &TimeSt
     }
 }
 
-/// Audit lines for a step: "Name edited in review." and one
-/// "Changed in review: Fail → Pass, 14:32 +05:30." per status correction.
+/// Audit lines for a step: "Name edited in review.", one
+/// "Changed in review: Fail → Pass, 14:32 +05:30." per status correction,
+/// and one "Changed during run: Fail → Pass, 14:32 +05:30 (was: …)." per
+/// result changed on the bar (F09 P2-1), oldest first.
 pub fn review_notes(step: &Step, style: &TimeStyle) -> Vec<String> {
     let mut out = Vec::new();
     if step.name_edited {
-        out.push("Name edited in review.".to_string());
+        out.push(match step.original_text.as_deref() {
+            Some(o) => format!("Name edited in review (was: {o})."),
+            None => "Name edited in review.".to_string(),
+        });
     }
     for c in &step.changes {
+        // F13 P2-2: the earlier text and the reason stay in the history.
+        let extra: Vec<String> = [
+            c.was.as_deref().map(|w| format!("was: {w}")),
+            c.reason.as_deref().map(|r| format!("reason: {r}")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let extra = if extra.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", extra.join("; "))
+        };
+        let time = style.time(&c.at);
+        out.push(match c.source {
+            ChangeSource::Review if c.from == c.to => {
+                format!("{} actual result edited in review, {time}{extra}.", c.to.as_str())
+            }
+            ChangeSource::Review => format!(
+                "Changed in review: {} → {}, {time}{extra}.",
+                c.from.as_str(),
+                c.to.as_str()
+            ),
+            ChangeSource::Run => format!(
+                "Changed during run: {} → {}, {time}{extra}.",
+                c.from.as_str(),
+                c.to.as_str()
+            ),
+        });
+    }
+    out
+}
+
+/// The cover line of a deleted step (F13-2, P2-9): its number, name (or
+/// none), result, what failed and the screenshots that left with it.
+fn deleted_line(d: &crate::run::DeletedStep, style: &TimeStyle) -> String {
+    let n = d.index + 1;
+    let name = d.text.trim();
+    let name = if name.is_empty() {
+        String::new()
+    } else {
+        format!(" \"{name}\"")
+    };
+    let status = d.step.status();
+    let mut detail = status.as_str().to_string();
+    if matches!(status, StepStatus::Fail | StepStatus::Blocked | StepStatus::Skipped) {
+        detail = format!("{detail}: {}", step_actual(&d.step));
+    }
+    match d.images {
+        0 => {}
+        1 => detail.push_str(", 1 screenshot"),
+        k => detail.push_str(&format!(", {k} screenshots")),
+    }
+    format!("Step {n}{name} ({detail}) deleted at {}.", style.time(&d.at))
+}
+
+/// Cover lines about the overall result (F13 P2-6, EC-7.03).
+fn overall_notes(run: &Run, style: &TimeStyle) -> Vec<String> {
+    let mut out = Vec::new();
+    let now = run.overall();
+    if let Some(end) = run.overall_at_end.filter(|e| *e != now) {
         out.push(format!(
-            "Changed in review: {} → {}, {}.",
-            c.from.as_str(),
-            c.to.as_str(),
-            style.time(&c.at)
+            "Overall result changed in Review: {} → {}.",
+            end.as_str(),
+            now.as_str()
+        ));
+    }
+    if let Some(o) = run.override_in_force() {
+        out.push(format!(
+            "Overall result set to {} in review, {} (by the step results: {}). Reason: {}",
+            o.result.as_str(),
+            style.time(&o.at),
+            run.rule_overall().as_str(),
+            o.reason
         ));
     }
     out
@@ -138,6 +229,10 @@ pub struct ReportImage {
 
 /// The placeholder text of an image left out before upload (spec J3).
 pub const WITHHELD: &str = "Removed before upload";
+
+/// The placeholder of an API call or console excerpt the tester left out
+/// of the copy of the report that is uploaded (F17-4).
+pub const LEFT_OUT: &str = "Left out by the tester";
 
 /// One attempt line.
 #[derive(Debug, Clone, PartialEq)]
@@ -204,9 +299,29 @@ impl Report {
             ("Test account", or_not_recorded(&env.test_account)),
         ];
         let (recorded, empty): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, v)| v != NOT_RECORDED);
-        let environment = recorded.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        let mut environment: Vec<(String, String)> = recorded.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        // Filled in by the app (F05-13), so listed only when known: runs
+        // from before 0.9 have neither and print as they did.
+        let auto = [("Screen", &env.screen), ("Locale", &env.locale)];
+        let at = environment.iter().position(|(k, _)| k == "OS").map_or(0, |i| i + 1);
+        for (n, (k, v)) in auto
+            .into_iter()
+            .filter_map(|(k, v)| Some((k, v.as_deref()?.trim())))
+            .filter(|(_, v)| !v.is_empty())
+            .enumerate()
+        {
+            environment.insert(at + n, (k.to_string(), v.to_string()));
+        }
+        // F05-14: the environment's name, listed only when recorded.
+        if let Some(v) = env.name.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            let at = environment
+                .iter()
+                .position(|(k, _)| k == "App base URL")
+                .unwrap_or(environment.len());
+            environment.insert(at, ("Environment".to_string(), v.to_string()));
+        }
         let not_recorded = empty.into_iter().map(|(k, _)| k.to_string()).collect();
-        let steps = run
+        let steps: Vec<ReportStep> = run
             .steps
             .iter()
             .enumerate()
@@ -256,6 +371,7 @@ impl Report {
                         },
                         when: when_text(a.at_ms, &figs, &e.captured_at, style),
                         file: e.file.clone(),
+                        withheld: false,
                     })
                     .collect();
                 let console = attached
@@ -264,6 +380,7 @@ impl Report {
                         evidence_id: e.id,
                         file: e.file.clone(),
                         entries: e.console_entries.unwrap_or(0),
+                        withheld: false,
                     });
                 ReportStep {
                     api_calls,
@@ -278,6 +395,10 @@ impl Report {
                     test_data: s.test_data.clone().filter(|t| !t.trim().is_empty()),
                     status: s.status(),
                     actual: step_actual(s),
+                    severity: s
+                        .current_attempt()
+                        .filter(|a| a.status == StepStatus::Fail)
+                        .and_then(|a| a.severity),
                     step_data: s.step_data.clone(),
                     added: s.added,
                     images,
@@ -315,10 +436,15 @@ impl Report {
             }),
             jira_key: h.case.jira_key.clone().filter(|k| !k.trim().is_empty()),
             retest_of: h.retest_of,
+            retest_label: None,
             quick: h.quick,
             environment,
             not_recorded,
             counts: StepStatus::ALL.iter().map(|s| (*s, run.count(*s))).collect(),
+            severity_counts: Severity::ALL
+                .iter()
+                .map(|v| (*v, steps.iter().filter(|s| s.severity == Some(*v)).count()))
+                .collect(),
             steps,
             removed_images,
             reopened: run
@@ -326,11 +452,8 @@ impl Report {
                 .iter()
                 .map(|t| format!("Run reopened at {}.", style.time(t)))
                 .collect(),
-            deleted_steps: run
-                .deleted_steps
-                .iter()
-                .map(|d| format!("Step \"{}\" deleted at {}.", d.text, style.time(&d.at)))
-                .collect(),
+            deleted_steps: run.deleted_steps.iter().map(|d| deleted_line(d, style)).collect(),
+            overall_notes: overall_notes(run, style),
             zone_line: style.zone_line(&run.started_at),
             generated: style.date_time(&generated),
             version,
@@ -340,15 +463,25 @@ impl Report {
     /// Page title: `Quick run · <title>` or `<case> · <title>` (G5).
     /// Leave images (by evidence ID) and API or console files (by path) out
     /// of this report version (spec J3, J-R1 item 5). Images keep their
-    /// figure number with a "Removed before upload" placeholder.
+    /// figure number with a "Removed before upload" placeholder; an API
+    /// call or console excerpt keeps its place with a "Left out by the
+    /// tester" line, and its URL and text are not printed (F17-4).
     pub fn withhold(&mut self, images: &std::collections::HashSet<Uuid>, files: &std::collections::HashSet<String>) {
         for s in &mut self.steps {
             for img in &mut s.images {
                 img.withheld |= images.contains(&img.evidence_id);
             }
-            s.api_calls.retain(|c| !files.contains(&c.file));
-            if s.console.as_ref().is_some_and(|c| files.contains(&c.file)) {
-                s.console = None;
+            for c in &mut s.api_calls {
+                if files.contains(&c.file) {
+                    c.withheld = true;
+                    c.method.clear();
+                    c.url = LEFT_OUT.into();
+                    c.status.clear();
+                    c.when.clear();
+                }
+            }
+            if let Some(c) = s.console.as_mut().filter(|c| files.contains(&c.file)) {
+                c.withheld = true;
             }
         }
     }
@@ -364,6 +497,18 @@ impl Report {
     /// `Not recorded: Build, Browser` (G6), or `None` when every field is filled.
     pub fn not_recorded_line(&self) -> Option<String> {
         (!self.not_recorded.is_empty()).then(|| format!("Not recorded: {}", self.not_recorded.join(", ")))
+    }
+
+    /// `Fail severity: 1 critical · 2 major` (F10-16), or `None` when no
+    /// failed step has a severity.
+    pub fn severity_line(&self) -> Option<String> {
+        let parts: Vec<String> = self
+            .severity_counts
+            .iter()
+            .filter(|(_, n)| *n > 0)
+            .map(|(s, n)| format!("{n} {}", s.as_str().to_lowercase()))
+            .collect();
+        (!parts.is_empty()).then(|| format!("Fail severity: {}", parts.join(" · ")))
     }
 
     /// Total kept images.
@@ -596,6 +741,45 @@ mod tests {
         }
     }
 
+    /// F10-16 ★: a failed step's severity reaches the step block and the
+    /// summary counts; none chosen prints nothing.
+    #[test]
+    fn report_shows_fail_severity_f10_16() {
+        let mut d = D::new(&["Search", "Add to cart", "Pay"]);
+        for (i, sev) in [(0, Some(Severity::Major)), (1, None), (2, Some(Severity::Major))] {
+            let e = d
+                .run
+                .set_status_with(
+                    d.run.steps[i].step_id,
+                    StepStatus::Fail,
+                    ResultInput {
+                        actual: Some("Cart count stays 0".into()),
+                        ..Default::default()
+                    },
+                    sev,
+                )
+                .unwrap();
+            d.exec(e);
+        }
+        let r = Report::from_run(&d.run, at(999), 1, &TimeStyle::default());
+        assert_eq!(r.steps[0].severity, Some(Severity::Major));
+        assert_eq!(r.steps[1].severity, None);
+        assert_eq!(r.severity_line().as_deref(), Some("Fail severity: 2 major"));
+        let mut d = D::new(&["Search"]);
+        let e = d
+            .run
+            .set_status_with(
+                d.run.steps[0].step_id,
+                StepStatus::Pass,
+                ResultInput::default(),
+                Some(Severity::Minor),
+            )
+            .unwrap();
+        d.exec(e);
+        let r = Report::from_run(&d.run, at(999), 1, &TimeStyle::default());
+        assert_eq!(r.severity_line(), None);
+    }
+
     #[test]
     fn report_follows_the_run_ac_m08_1() {
         let mut d = D::new(&["Search", "Add to cart", "Pay"]);
@@ -801,5 +985,44 @@ mod tests {
         let step = run.evidence[0].step_id;
         assert_eq!(run.images_of(step).count(), 1, "unknown evidence is not a figure");
         assert_eq!(run.image_count(), 1);
+    }
+
+    /// F09 P2-1 ★: a result changed on the bar prints "Changed during run"
+    /// with the earlier text, and no "Attempts" list (the old code printed
+    /// Attempt 1 Fail / Attempt 2 Pass).
+    #[test]
+    fn a_change_during_the_run_is_a_history_line_not_an_attempt_f09_p2_1() {
+        let mut d = D::new(&["Search"]);
+        let id = d.run.steps[0].step_id;
+        let fail = ResultInput {
+            actual: Some("Cart stays 0".into()),
+            ..Default::default()
+        };
+        let e = d.run.set_status(id, StepStatus::Fail, fail).unwrap();
+        d.exec(e);
+        let e = d.run.set_status(id, StepStatus::Pass, ResultInput::default()).unwrap();
+        d.exec(e);
+        let r = Report::from_run(&d.run, at(999), 1, &TimeStyle::default());
+        assert!(r.steps[0].attempts.is_empty());
+        assert_eq!(r.steps[0].review_notes.len(), 1);
+        let note = &r.steps[0].review_notes[0];
+        assert!(note.starts_with("Changed during run: Fail → Pass, "), "{note}");
+        assert!(note.ends_with(" (was: Cart stays 0)."), "{note}");
+    }
+
+    /// F05-13: screen and locale print after the OS when recorded, and are
+    /// not listed as "Not recorded" for older runs.
+    #[test]
+    fn screen_and_locale_print_when_recorded_f05_13() {
+        let mut d = D::new(&["Search"]);
+        let r = Report::from_run(&d.run, at(999), 1, &TimeStyle::default());
+        assert!(!r.environment.iter().any(|(k, _)| k == "Screen" || k == "Locale"));
+        assert!(!r.not_recorded.iter().any(|k| k == "Screen" || k == "Locale"));
+        d.run.header.environment.os = Some("macOS 15.2".into());
+        d.run.header.environment.screen = Some("1512×982 @2x".into());
+        d.run.header.environment.locale = Some("en-IN".into());
+        let r = Report::from_run(&d.run, at(999), 1, &TimeStyle::default());
+        let keys: Vec<&str> = r.environment.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["OS", "Screen", "Locale", "App base URL"]);
     }
 }

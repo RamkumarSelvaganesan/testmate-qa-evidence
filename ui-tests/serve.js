@@ -3,7 +3,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 
-const root = path.resolve(__dirname, '..', 'ui');
+const root = process.env.UI_DIR ? path.resolve(process.env.UI_DIR) : path.resolve(__dirname, '..', 'ui'); // UI_DIR: an old ui/ copy for ★ checks
 const port = Number(process.env.PORT || 4317);
 const types = {
   '.html': 'text/html; charset=utf-8',

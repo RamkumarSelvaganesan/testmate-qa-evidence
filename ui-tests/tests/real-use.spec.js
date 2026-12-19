@@ -1,6 +1,6 @@
 // docs/dev/spec-bar-and-review-edit.md G: improvements from real-use review.
 const { test, expect } = require('@playwright/test');
-const { boot, calls, expectOnly, startRun, startQuick } = require('./helpers');
+const { boot, calls, expectOnly, startRun, startQuick, leaveUnmarked } = require('./helpers');
 
 const toast = (page) => page.locator('#toast');
 const cards = (page) => page.locator('#review-steps > li:not(.add-slot)');
@@ -33,7 +33,9 @@ test.describe('G1. capture toast', () => {
     await expect(toast(page)).toContainText('Saved Fig 1.1');
     await page.click('#btn-pass');
     await expect(page.locator('#bar-title')).toHaveText(/Step 2/);
-    await expect(toast(page)).toBeHidden({ timeout: 300 });
+    // F09-1: the mark's own toast (with Undo) replaces the capture toast.
+    await expect(toast(page)).not.toContainText('Saved Fig 1.1', { timeout: 300 });
+    await expect(toast(page)).toContainText('Step 1 Pass');
   });
 
   test('hides at once on Next', async ({ page }) => {
@@ -174,6 +176,7 @@ test('G4: Finish drops empty Quick-run steps and Review says so', async ({ page 
   await page.click('#btn-add-step');
   await expect(page.locator('#bar-title')).toHaveText(/Step 2/);
   await page.click('#btn-finish');
+  await leaveUnmarked(page);
   await expectOnly(page, 'review');
   await expect(page.locator('#review')).toContainText('Removed 1 empty step');
   await expect(cards(page)).toHaveCount(1);

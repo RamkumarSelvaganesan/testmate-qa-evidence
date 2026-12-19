@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde::Serialize;
 use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Size, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{Shortcut, ShortcutState};
@@ -25,8 +25,8 @@ use crate::clock::SystemClock;
 use crate::probes;
 use crate::selftest::{SAMPLE_CSV, SAMPLE_TXT};
 use crate::session::{
-    parse_category, parse_status, AppError, AppResult, CaptureOutcome, Engine, EnvView, ExportResult, ImportView,
-    RecentRun, RunView, StartRequest,
+    parse_category, parse_status, trash_word, AppError, AppResult, CaptureOutcome, DeleteError, Engine, EnvView,
+    ExportResult, ImportView, RecentRun, RunView, StartRequest,
 };
 use crate::settings::{CaptureChoice, RegionMode, SavedRegion};
 use crate::storage::write_file_atomic;
@@ -137,6 +137,14 @@ pub(crate) fn precheck_report(app: &AppHandle) -> Report {
                     },
                 });
             }
+            // A folder that cannot be created or written: the probe already
+            // tried to create it, so the one useful action is to pick
+            // another folder (P18, N1).
+            if check.id == CheckId::OutputFolderWritable && !status.passed() {
+                check.fix = precheck::Fix::AppAction {
+                    action: "chooseOutputFolder",
+                };
+            }
             Row {
                 check,
                 status,
@@ -146,10 +154,19 @@ pub(crate) fn precheck_report(app: &AppHandle) -> Report {
         .collect();
     Report {
         platform,
-        os: os_info::get().to_string(),
+        os: probes::os_label(),
         rows,
         summary,
     }
+}
+
+/// True when every Required check passes. Start-up (`app_state`) probes
+/// only these, so it registers no hotkeys and reads no browsers (P10).
+pub(crate) fn required_ready(app: &AppHandle) -> bool {
+    let checks = precheck::required_checks(current_platform());
+    let ctx = probes::Context::new(app);
+    let results: Vec<(CheckId, Status)> = checks.iter().map(|c| (c.id, ctx.probe(c.id))).collect();
+    precheck::summarize(&checks, &results).ready
 }
 
 /// Run every check for this machine.
@@ -198,13 +215,19 @@ pub(crate) struct AppStateView {
     required_failing: bool,
     tester: String,
     recent_runs: Vec<RecentRun>,
+    /// Every run on disk; more than `recent_runs` when older runs exist,
+    /// so Home can offer "Show all runs" (F02-4).
+    total_runs: usize,
+    /// "Trash" or "Recycle Bin" (F02-P2-5), for the delete dialog and toast.
+    trash_name: &'static str,
 }
 
 /// Mark runs waiting in the Jira queue as `queued` (the "Not uploaded" chip).
 pub(crate) fn with_jira_state(state: &AppState, mut runs: Vec<RecentRun>) -> Vec<RecentRun> {
     let q = state.jira.queue();
     for r in &mut runs {
-        if let Some(item) = q.get(&r.run_id.to_string()) {
+        // An upload in flight shows as busy, not as "Not uploaded".
+        if let Some(item) = q.get(&r.run_id.to_string()).filter(|i| !i.in_flight) {
             r.jira.issue_key = item.issue_key.clone();
             r.jira.state = "queued";
         }
@@ -224,9 +247,10 @@ pub(crate) fn os_user() -> String {
 pub(crate) async fn app_state(app: AppHandle) -> AppResult<AppStateView> {
     let a = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let required_failing = !precheck_report(&a).summary.ready;
+        let required_failing = !required_ready(&a);
         let state = a.state::<AppState>();
         let mut recent_runs = lock(&state).list_runs();
+        let total_runs = recent_runs.len();
         recent_runs.truncate(10);
         let recent_runs = with_jira_state(&state, recent_runs);
         AppStateView {
@@ -241,6 +265,8 @@ pub(crate) async fn app_state(app: AppHandle) -> AppResult<AppStateView> {
                 }
             },
             recent_runs,
+            total_runs,
+            trash_name: trash_word(),
         }
     })
     .await
@@ -258,52 +284,16 @@ pub(crate) enum WindowMode {
     Panel,
 }
 
-const BAR_W: f64 = 480.0;
-const BAR_H: f64 = 120.0;
-const PANEL_H: f64 = 360.0;
-
-/// Place the window bottom-centre of its monitor's work area.
-fn place_bottom(w: &WebviewWindow, height: f64) -> tauri::Result<()> {
-    w.set_size(LogicalSize::new(BAR_W, height))?;
-    if let Some(m) = w.current_monitor()? {
-        let s = m.scale_factor();
-        let area = m.work_area();
-        let (ax, ay) = (f64::from(area.position.x) / s, f64::from(area.position.y) / s);
-        let (aw, ah) = (f64::from(area.size.width) / s, f64::from(area.size.height) / s);
-        w.set_position(LogicalPosition::new(ax + (aw - BAR_W) / 2.0, ay + ah - height - 24.0))?;
-    }
-    Ok(())
-}
-
-/// Switch the main window layout.
+/// Switch the main window layout: the full window, the bar, or the bar
+/// with the Fail panel open. The bar is non-activating and keeps its place
+/// (see [`crate::bar_window`]). Protection follows at once, so a run-only
+/// "Show Testmate in screen shares" ends with its run.
 pub(crate) fn set_window_mode(app: &AppHandle, mode: WindowMode) -> tauri::Result<()> {
     let Some(w) = main_window(app) else {
         return Ok(());
     };
-    match mode {
-        WindowMode::Bar | WindowMode::Panel => {
-            w.set_min_size(None::<Size>)?;
-            w.set_decorations(false)?;
-            w.set_resizable(false)?;
-            w.set_always_on_top(true)?;
-            place_bottom(&w, if mode == WindowMode::Bar { BAR_H } else { PANEL_H })?;
-            w.show()?;
-            if mode == WindowMode::Panel {
-                // The Fail panel and reason prompts take keyboard focus (Capture bar: focus rule).
-                w.set_focus()?;
-            }
-        }
-        WindowMode::Full => {
-            w.set_always_on_top(false)?;
-            w.set_decorations(true)?;
-            w.set_resizable(true)?;
-            w.set_size(LogicalSize::new(920.0, 680.0))?;
-            w.set_min_size(Some(Size::Logical(LogicalSize::new(720.0, 520.0))))?;
-            w.center()?;
-            w.show()?;
-            w.set_focus()?;
-        }
-    }
+    crate::bar_window::switch(app, &w, mode)?;
+    capture::apply_effective(app);
     Ok(())
 }
 
@@ -338,12 +328,13 @@ fn leave_run_mode(app: &AppHandle) {
     let _ = set_window_mode(app, WindowMode::Full);
 }
 
+/// Show or hide bar: shown again without taking the keyboard (F06-N2).
 fn toggle_bar(app: &AppHandle) {
     if let Some(w) = main_window(app) {
         if w.is_visible().unwrap_or(false) {
             let _ = w.hide();
         } else {
-            let _ = w.show();
+            crate::bar_window::reshow(app, &w);
         }
     }
 }
@@ -351,50 +342,52 @@ fn toggle_bar(app: &AppHandle) {
 /// Show the bar with keyboard focus (Result menu, Focus bar), remembering
 /// the window that had focus so Esc can give it back.
 fn focus_bar(app: &AppHandle) {
-    let state = app.state::<AppState>();
-    crate::prefs::keys(&state).previous = crate::hotkeys::focus::remember();
     if let Some(w) = main_window(app) {
-        let _ = w.show();
-        let _ = w.set_focus();
+        crate::bar_window::take_focus(app, &w);
     }
 }
 
-/// Capture in a thread and tell the UI (`capture-result`).
-fn capture_in_background(app: &AppHandle, region: bool) {
-    let app = app.clone();
-    std::thread::spawn(move || {
-        let out = if region {
-            region_by_setting(&app)
-        } else {
-            do_capture(&app, None)
-        };
-        let payload = match out {
-            Ok(None) => return, // region selection cancelled
-            Ok(Some(o)) => serde_json::json!({ "ok": true, "outcome": o }),
-            Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
-        };
-        let _ = app.emit(CAPTURE_EVENT, payload);
-    });
+/// `bar_take_focus`: a text field in the bar (the Quick-run step name, Add
+/// step) needs the keyboard. The bar never takes it on a plain click; it is
+/// given back with `bar_release_focus`.
+#[tauri::command]
+pub(crate) fn bar_take_focus(app: AppHandle) {
+    focus_bar(&app);
+}
+
+/// Event: the Capture or Region key with no run open (PRD EC-4.01). The UI
+/// asks "Start a quick run?"; nothing is captured until the tester says Start.
+pub(crate) const CAPTURE_NO_RUN_EVENT: &str = "capture-no-run";
+
+/// Show the window with focus (remembering the app under test, so the
+/// answer can give focus back) and ask to start a quick run.
+fn ask_quick_run(app: &AppHandle, action: &str) {
+    focus_bar(app);
+    let _ = app.emit(CAPTURE_NO_RUN_EVENT, serde_json::json!({ "action": action }));
 }
 
 /// Called by the global-shortcut plugin for every key event (spec J4).
 /// Capture, Region and Show or hide bar act here; the other actions go to
-/// the UI as `hotkey {action}`.
+/// the UI as `hotkey {action}`. A key held down acts once (EC-4.18).
 pub(crate) fn on_shortcut(app: &AppHandle, sc: &Shortcut, state: ShortcutState) {
-    if state != ShortcutState::Pressed {
-        return;
-    }
     let st = app.state::<AppState>();
     let hk = crate::prefs::prefs(&st).merged.settings.hotkeys.clone();
     let Some(action) = crate::hotkeys::action_for(&hk, sc) else {
         return;
     };
+    if state != ShortcutState::Pressed {
+        queue::keys().release(action);
+        return;
+    }
+    if !queue::keys().press(action, std::time::Instant::now()) {
+        return; // auto-repeat of a key still held
+    }
     let in_run = lock(&st).recording_run().is_some();
     match action {
         "capture" if crate::prefs::key_check_pending(&st) => crate::prefs::emit_key_check(app),
-        "capture" | "region" if !in_run => {}
-        "capture" => capture_in_background(app, false),
-        "region" => capture_in_background(app, true),
+        "capture" | "region" if !in_run => ask_quick_run(app, action),
+        "capture" => queue::hotkey(app, false),
+        "region" => queue::hotkey(app, true),
         "showHideBar" => toggle_bar(app),
         "resultMenu" | "focusBar" => {
             focus_bar(app);
@@ -404,20 +397,42 @@ pub(crate) fn on_shortcut(app: &AppHandle, sc: &Shortcut, state: ShortcutState) 
     }
 }
 
+/// Add a one-time warning (a hotkey in use) to the view's notice: both are
+/// shown, the restore notice first (F12-8).
 fn with_notice(mut v: RunView, notice: Option<String>) -> RunView {
-    if v.notice.is_none() {
-        v.notice = notice;
-    }
+    v.notice = join_notices(v.notice.take(), notice);
     v
+}
+
+fn join_notices(first: Option<String>, second: Option<String>) -> Option<String> {
+    match (first, second) {
+        (Some(a), Some(b)) => Some(format!("{a} {b}")),
+        (a, b) => a.or(b),
+    }
+}
+
+#[cfg(test)]
+mod notice_tests {
+    /// ★ F12-8: a hotkey warning no longer replaces the restore notice.
+    #[test]
+    fn restore_notice_and_hotkey_warning_are_both_kept_f12_8() {
+        let j = super::join_notices(Some("Run restored.".into()), Some("Hotkey in use.".into()));
+        assert_eq!(j.as_deref(), Some("Run restored. Hotkey in use."));
+        assert_eq!(super::join_notices(None, Some("b".into())).as_deref(), Some("b"));
+        assert_eq!(super::join_notices(None, None), None);
+    }
 }
 
 pub(crate) mod api;
 pub(crate) mod capture;
+pub(crate) mod cli;
 pub(crate) mod links;
+pub(crate) mod queue;
 pub(crate) mod region;
 pub(crate) mod review;
 pub(crate) mod run;
 pub(crate) mod settings;
+pub(crate) mod verify;
 
 pub(crate) use api::{bundled_extension, extension_dir};
 use capture::{do_capture, hide_main, screen_capturer, show_main};

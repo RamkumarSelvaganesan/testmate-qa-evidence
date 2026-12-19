@@ -29,9 +29,10 @@ running. You do not need to type a code: the extension and the app connect on th
 
 ## 3. After an app update
 
-When the app updates the extension, Settings shows **Extension updated — click Reload on
-chrome://extensions**. Open the extensions page and click the **Reload** arrow on the
-Testmate QA Evidence card. Your settings and the connection stay as they were.
+When the app updates the extension, Settings → API evidence shows **Extension updated — click
+Reload on chrome://extensions (or edge://extensions)**. Open the extensions page and click the
+**Reload** arrow on the Testmate QA Evidence card. Your settings and the connection stay as they
+were. The card shows the version; this app bundles version **0.1.2**.
 
 ## If it says "not running or not installed"
 
@@ -49,5 +50,6 @@ Testmate QA Evidence card. Your settings and the connection stay as they were.
   `cbjepbfkmfpmphabpaohheklpgohmlfa` to `ExtensionInstallAllowlist`. You can also force-install it
   by policy (`ExtensionSettings`) from the folder above.
 - The extension talks only to the Testmate QA Evidence app on the same computer, through the
-  browser's native messaging. It sends nothing to the internet. Passwords, tokens, cookies and
-  card fields are masked inside the browser before anything reaches the app.
+  browser's native messaging. It sends nothing to the internet. Passwords, tokens, cookies,
+  card numbers and personal data (emails, phones, addresses, UPI IDs, IBANs, account numbers,
+  PAN, Aadhaar) are masked inside the browser before anything reaches the app.

@@ -4,6 +4,7 @@
 //! a window, so the whole flow runs in tests and `--selftest`.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize, Serializer};
@@ -14,7 +15,7 @@ use testmate_core::model::*;
 use testmate_core::naming;
 use testmate_core::precheck::{space_verdict, Space, DISK_FULL_MESSAGE};
 use testmate_core::report::{self, Report};
-use testmate_core::run::{ResultInput, RunError, RunState};
+use testmate_core::run::{Removed, ResultInput, RunError, RunState};
 use testmate_core::timefmt::TimeStyle;
 
 use crate::settings::{ReportImages, Settings, StampClock};
@@ -22,17 +23,20 @@ use testmate_core::Run;
 use uuid::Uuid;
 
 use crate::capture::CaptureError;
-use crate::export::{self, ExportError, Renditions};
-use crate::storage::{create_private_dir, sha256_hex, write_file_atomic, FsStorage, StorageError};
+use crate::export::{self, ExportError};
+use crate::storage::{create_private_dir, write_file_atomic, FsStorage, StorageError};
 
 /// Anything an action can fail with. The UI shows the message as is.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AppError {
     #[error("{}", run_message(.0))]
     Run(#[from] RunError),
+    /// Any other file error (disk full becomes [`AppError::DiskFull`]).
     #[error(transparent)]
-    Storage(#[from] StorageError),
-    #[error("The step could not be saved, so it was not applied: {0}")]
+    Storage(StorageError),
+    /// A save that failed for another reason than a full disk (F12-4):
+    /// the whole tester-facing sentence, no path or OS text.
+    #[error("{0}")]
     Log(String),
     #[error(transparent)]
     Import(#[from] ImportError),
@@ -48,7 +52,13 @@ pub(crate) enum AppError {
     NoCase(String),
     #[error("{DISK_FULL_MESSAGE}")]
     DiskFull,
-    #[error("Use the format ABC-123 for the Jira key: project key, dash, number.")]
+    /// Disk full on a status, note or draft save (F12-5): not the capture text.
+    #[error("{SAVE_DISK_FULL}")]
+    SaveDiskFull,
+    /// F12-1: the run's save file can't be read or doesn't start a run.
+    #[error("{DAMAGED_RUN}")]
+    Damaged,
+    #[error("{JIRA_KEY_FORMAT}")]
     BadJiraKey,
     #[error("That run was not found.")]
     UnknownRun,
@@ -56,10 +66,158 @@ pub(crate) enum AppError {
     NoImage,
     #[error("Nothing failed or was blocked, so there is nothing to retest.")]
     NothingToRetest,
+    /// F16 P2-3: a retest is made only from an ended run.
+    #[error("Finish this run before you retest it.")]
+    RetestActive,
     #[error("This run has not been exported yet.")]
     NotExported,
+    /// E14 (K-R3 copy `busy`).
+    #[error("{BUSY}")]
+    Busy,
+    /// `run_delete` refused or failed (F02): `<code>: <text>`, see [`DeleteError`].
+    #[error("{0}")]
+    Delete(DeleteError),
     #[error("{0}")]
     Other(String),
+}
+
+/// The U8 key rule's message (the mock copies it).
+pub(crate) const JIRA_KEY_FORMAT: &str = "Use the format ABC-123: project key in capitals, dash, number.";
+/// E11.
+pub(crate) const API_ALREADY_ATTACHED: &str = "That call is already attached to this step.";
+/// U11.
+pub(crate) const TESTER_EMPTY: &str = "Tester can't be empty.";
+
+/// F09-2: a mark sent from a view that no longer matches the step.
+pub(crate) const STALE_MARK: &str = "The step changed; nothing was marked.";
+
+/// F05 P2-3: a case's Jira cell becomes a clean key (from a browse link,
+/// `QA 1423` or lower case), or is dropped with an import note.
+fn clean_jira_keys(report: &mut ImportReport) {
+    for c in &mut report.cases {
+        let Some(raw) = c.jira_key.take() else {
+            continue;
+        };
+        c.jira_key = jira_key_from_cell(&raw);
+        if c.jira_key.is_none() && !raw.trim().is_empty() {
+            report.notes.push(import::Note {
+                row: 0,
+                text: format!(
+                    "{}: Jira key \"{}\" is not in the ABC-123 format; ignored.",
+                    c.case_id,
+                    raw.trim()
+                ),
+            });
+        }
+    }
+}
+
+/// K-R3 copy `busy`: an edit or a second upload while a run is uploading.
+pub(crate) const BUSY: &str = "This run is uploading. Try again when it's done.";
+
+/// The OS name of the Trash, for every delete text (F02-P2-5): "Recycle Bin"
+/// on Windows, "Trash" elsewhere.
+pub(crate) fn trash_word() -> &'static str {
+    if cfg!(windows) {
+        "Recycle Bin"
+    } else {
+        "Trash"
+    }
+}
+
+/// Why `run_delete` refused or stopped (F02-1, F02-3, P2-7). The error string
+/// is `<code>: <text>`; the UI shows the text after the first `": "`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DeleteError {
+    /// `open`: the run is open in the app.
+    Open,
+    /// `busy`: an upload, an export or a bug create of the run is in flight.
+    Busy,
+    /// `queued`: the run (or one of its bugs) waits in the Jira queue.
+    Queued,
+    /// `trash`: the first move (the run's own folder) failed; nothing changed.
+    Trash { folder: PathBuf, reason: String },
+    /// `partial`: the run went to the Trash, its report folder did not and
+    /// is still at `folder`. The run is no longer listed.
+    Partial { folder: PathBuf, reason: String },
+}
+
+impl DeleteError {
+    /// The stable code the UI can branch on.
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            DeleteError::Open => "open",
+            DeleteError::Busy => "busy",
+            DeleteError::Queued => "queued",
+            DeleteError::Trash { .. } => "trash",
+            DeleteError::Partial { .. } => "partial",
+        }
+    }
+
+    /// The tester-facing sentence (no code).
+    pub(crate) fn text(&self) -> String {
+        let t = trash_word();
+        match self {
+            DeleteError::Open => "Finish or close this run first.".into(),
+            DeleteError::Busy => "This run is uploading or exporting. Try again when it's done.".into(),
+            DeleteError::Queued => {
+                "Cancel the upload first: this run is waiting to upload to Jira. Remove it from the queue, then delete the run."
+                    .into()
+            }
+            DeleteError::Trash { folder, reason } => format!(
+                "Could not move the run to the {t}: {reason}. Nothing was deleted. The run is still in {}.",
+                folder.display()
+            ),
+            DeleteError::Partial { folder, reason } => format!(
+                "The run was moved to the {t}, but its report folder could not be: {reason}. The reports are still in {}.",
+                folder.display()
+            ),
+        }
+    }
+}
+
+impl std::fmt::Display for DeleteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code(), self.text())
+    }
+}
+
+impl From<StorageError> for AppError {
+    /// Disk full gets the friendly message, not the OS text (F10-21).
+    fn from(e: StorageError) -> Self {
+        if e.is_disk_full() {
+            AppError::DiskFull
+        } else {
+            AppError::Storage(e)
+        }
+    }
+}
+
+/// F12-5: disk full on a save that is not a capture.
+pub(crate) const SAVE_DISK_FULL: &str = "Disk almost full: free some space, then try again. Nothing was lost.";
+/// F12-1: a run whose save file is damaged or unreadable (Resume, Review).
+pub(crate) const DAMAGED_RUN: &str =
+    "This run can't be opened: its save file is damaged. Use Show folder to see its screenshots.";
+
+/// A failed log append in tester words: disk full gets the neutral
+/// disk-full text (F10-21, F12-5); anything else says what went wrong
+/// without the path or the OS text (F12-4), which go to the app log.
+fn log_error(e: testmate_core::eventlog::LogError<StorageError>) -> AppError {
+    match e {
+        testmate_core::eventlog::LogError::Storage(se) if se.is_disk_full() => AppError::SaveDiskFull,
+        e => {
+            eprintln!("save failed: {e}");
+            let reason = match &e {
+                testmate_core::eventlog::LogError::Storage(StorageError::Io { source, .. }) => {
+                    crate::storage::save_failure_reason(source)
+                }
+                _ => "the change could not be written",
+            };
+            AppError::Log(format!(
+                "Couldn't save that change: {reason}. Nothing before it was lost. Try again."
+            ))
+        }
+    }
 }
 
 fn run_message(e: &RunError) -> String {
@@ -67,6 +225,7 @@ fn run_message(e: &RunError) -> String {
     let s = e.to_string();
     let mut c = s.chars();
     match c.next() {
+        Some(f) if s.ends_with('.') => format!("{}{}", f.to_uppercase(), c.as_str()),
         Some(f) => format!("{}{}.", f.to_uppercase(), c.as_str()),
         None => s,
     }
@@ -74,7 +233,19 @@ fn run_message(e: &RunError) -> String {
 
 impl Serialize for AppError {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&self.to_string())
+        match self {
+            // Import errors are structured so the UI can act on them (column
+            // mapping); `message` is the same sentence as the plain string.
+            AppError::Import(e) => {
+                use serde::ser::SerializeStruct;
+                let mut st = s.serialize_struct("ImportError", 3)?;
+                st.serialize_field("code", e.code())?;
+                st.serialize_field("message", &e.to_string())?;
+                st.serialize_field("details", &e.details())?;
+                st.end()
+            }
+            other => s.serialize_str(&other.to_string()),
+        }
     }
 }
 
@@ -114,6 +285,28 @@ const CATEGORIES: [(BlockedCategory, &str); 5] = [
     (BlockedCategory::Other, "other"),
 ];
 
+/// Contract word for a Fail severity (F10-16): `critical`, `major`, `minor`, `trivial`.
+pub(crate) fn severity_word(s: Severity) -> &'static str {
+    match s {
+        Severity::Critical => "critical",
+        Severity::Major => "major",
+        Severity::Minor => "minor",
+        Severity::Trivial => "trivial",
+    }
+}
+
+/// Parse a Fail severity word from the UI; "" is none, anything unknown an error.
+pub(crate) fn parse_severity(s: Option<&str>) -> AppResult<Option<Severity>> {
+    match s.map(str::trim).filter(|w| !w.is_empty()) {
+        None => Ok(None),
+        Some(w) => Severity::ALL
+            .into_iter()
+            .find(|v| severity_word(*v) == w)
+            .map(Some)
+            .ok_or_else(|| AppError::Other(format!("unknown severity {w}"))),
+    }
+}
+
 /// Contract word for a Blocked category (`None` for the core-only "Blocked by failure").
 pub(crate) fn category_word(c: BlockedCategory) -> Option<&'static str> {
     CATEGORIES.iter().find(|(k, _)| *k == c).map(|(_, w)| *w)
@@ -144,17 +337,64 @@ pub(crate) struct StepView {
     pub actual: String,
     pub reason: String,
     pub blocked_category: Option<&'static str>,
+    /// The Fail severity (F10-16), `null` when none was chosen.
+    pub severity: Option<&'static str>,
     pub attempts: usize,
     pub images: Vec<ImageView>,
     /// The name or the status was corrected in Review.
     pub edited_in_review: bool,
     pub name_edited: bool,
+    /// The wording before the first Review rename (F13 P2-3), else "".
+    pub original_text: String,
     /// Status corrections, oldest first.
     pub changes: Vec<ChangeView>,
     /// Attached API calls (spec I4).
     pub api_calls: Vec<ApiCallView>,
     /// The attached console excerpt, relative to the run folder.
     pub console_file: Option<String>,
+    /// Logged or linked Jira bugs, plus queued ones (K4).
+    pub bugs: Vec<BugView>,
+    /// Unsaved Fail/Blocked/Skip text (U3).
+    pub draft: Option<DraftView>,
+}
+
+/// One bug on a step (contract K: `{key, summary, status, created, at, queued}`).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BugView {
+    /// Empty for a queued bug that is not created yet.
+    pub key: String,
+    pub summary: String,
+    /// Jira status at link time.
+    pub status: String,
+    pub created: bool,
+    pub at: String,
+    /// "Bug queued (not created)".
+    pub queued: bool,
+    /// The draft's uuid for a queued bug.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bug_uuid: Option<Uuid>,
+}
+
+/// A step's unsaved panel text.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DraftView {
+    pub status: &'static str,
+    pub text: String,
+    pub category: Option<&'static str>,
+}
+
+/// Something removed in Review that Restore brings back (E6).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RemovedView {
+    /// `image` or `step`.
+    pub kind: &'static str,
+    /// Evidence ID or step ID.
+    pub id: Uuid,
+    pub label: String,
+    pub at: String,
 }
 
 /// An attached API call on a step.
@@ -162,6 +402,9 @@ pub(crate) struct StepView {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ApiCallView {
     pub evidence_id: Uuid,
+    /// The extension's call ID, so the API calls tab can mark the row
+    /// "Attached" (F10-8). `null` for calls attached before 0.9.
+    pub call_id: Option<String>,
     pub method: String,
     pub url: String,
     /// HTTP status, 0 when there was no response.
@@ -178,7 +421,8 @@ pub(crate) struct NoEvidenceView {
     pub status: &'static str,
 }
 
-/// One status correction made in Review.
+/// One status change: a Review correction or a change on the bar during
+/// the run (F09 P2-1).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ChangeView {
@@ -186,6 +430,25 @@ pub(crate) struct ChangeView {
     pub at: String,
     pub from: &'static str,
     pub to: &'static str,
+    /// `review` or `run`.
+    pub source: &'static str,
+    /// The earlier actual result or reason, else "".
+    pub was: String,
+    /// Why it was changed in Review (F13-2), else "".
+    pub reason: String,
+}
+
+/// The mark Undo can take back (F09-1).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LastMarkView {
+    pub step_id: String,
+    /// 1-based step number.
+    pub number: usize,
+    /// The status the mark set (UI word: `pass`, `fail`, …).
+    pub status: &'static str,
+    /// Log sequence number of the mark: newer marks have higher numbers.
+    pub seq: u64,
 }
 
 /// Environment fields of Run setup.
@@ -196,6 +459,14 @@ pub(crate) struct EnvView {
     pub build: String,
     pub browser: String,
     pub test_account: String,
+    /// Filled in by the app (F05-13): `1512×982 @2x`. `run_start` takes the
+    /// UI's value, else the window's monitor.
+    pub screen: String,
+    /// Filled in by the app (F05-13): BCP 47 such as `en-IN`. `run_start`
+    /// takes the UI's value (`navigator.language`), else the OS setting.
+    pub locale: String,
+    /// The environment's name, such as `staging` (F05-14, F20).
+    pub environment: String,
 }
 
 /// The open run.
@@ -229,6 +500,32 @@ pub(crate) struct RunView {
     pub steps_without_evidence: Vec<NoEvidenceView>,
     #[serde(skip)]
     pub finished: bool,
+    /// Removed images and deleted steps, with Restore (E6).
+    pub removed: Vec<RemovedView>,
+    /// Changed since the last export (e6.edited).
+    pub edited_since_export: bool,
+    /// An upload or export of this run is running (E14).
+    pub busy: bool,
+    /// The mark Undo can take back now, if any (F09-1).
+    pub last_mark: Option<LastMarkView>,
+    /// Steps with a kept image and no result (F04-8): when > 0, Finish asks
+    /// "Mark captured steps Passed / Leave as Not run".
+    pub captured_unmarked: usize,
+    /// The overall result by the step results alone (EC-7.03: differs
+    /// from `overall` while an override is in force).
+    pub overall_rule: &'static str,
+    /// The overall result when the run last ended (F13 P2-6), if it did.
+    pub overall_at_end: Option<&'static str>,
+    /// The Review override in force: result word and reason (EC-7.03).
+    pub override_result: Option<&'static str>,
+    pub override_reason: String,
+    /// "The override to Passed no longer applies: step 2 is Fail." when a
+    /// stored override is not in force.
+    pub override_notice: Option<String>,
+    /// `run_set_status` / `review_set_status` recorded nothing: the step
+    /// already had exactly that result (F09-2, F13 P2-1). Only sent when true.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mark_unchanged: bool,
 }
 
 fn s(v: &Option<String>) -> String {
@@ -253,9 +550,14 @@ pub(crate) fn view(run: &Run, style: &TimeStyle) -> RunView {
                 actual: a.map(|a| s(&a.actual)).unwrap_or_default(),
                 reason: a.map(|a| s(&a.reason)).unwrap_or_default(),
                 blocked_category: a.and_then(|a| a.blocked_category).and_then(category_word),
+                severity: a
+                    .filter(|a| a.status == StepStatus::Fail)
+                    .and_then(|a| a.severity)
+                    .map(severity_word),
                 attempts: st.attempts.len(),
-                edited_in_review: st.name_edited || !st.changes.is_empty(),
+                edited_in_review: st.name_edited || st.changes.iter().any(|c| c.source == ChangeSource::Review),
                 name_edited: st.name_edited,
+                original_text: s(&st.original_text),
                 changes: st
                     .changes
                     .iter()
@@ -263,6 +565,12 @@ pub(crate) fn view(run: &Run, style: &TimeStyle) -> RunView {
                         at: style.time(&c.at),
                         from: status_word(c.from),
                         to: status_word(c.to),
+                        source: match c.source {
+                            ChangeSource::Review => "review",
+                            ChangeSource::Run => "run",
+                        },
+                        was: s(&c.was),
+                        reason: s(&c.reason),
                     })
                     .collect(),
                 api_calls: run
@@ -273,6 +581,7 @@ pub(crate) fn view(run: &Run, style: &TimeStyle) -> RunView {
                         let a = e.api.as_ref()?;
                         Some(ApiCallView {
                             evidence_id: e.id,
+                            call_id: a.call_id.clone(),
                             method: a.method.clone(),
                             url: a.url.clone(),
                             status: a.status,
@@ -294,10 +603,29 @@ pub(crate) fn view(run: &Run, style: &TimeStyle) -> RunView {
                         caption: format!("Fig {}.{} · {}", i + 1, k + 1, style.time_s(&e.captured_at)),
                     })
                     .collect(),
+                bugs: st
+                    .bugs
+                    .iter()
+                    .map(|b| BugView {
+                        key: b.key.clone(),
+                        summary: b.summary.clone(),
+                        status: b.status.clone(),
+                        created: b.created,
+                        at: style.time(&b.at),
+                        queued: false,
+                        bug_uuid: None,
+                    })
+                    .collect(),
+                draft: st.draft.as_ref().map(|d| DraftView {
+                    status: status_word(d.status),
+                    text: d.text.clone(),
+                    category: d.category.and_then(category_word),
+                }),
             }
         })
         .collect();
     let env = &run.header.environment;
+    // F04 P2-2: the Quick-run slot is the cursor at `steps.len()`.
     let cursor = if run.header.quick && run.is_active() && run.needs_step_for_capture() {
         run.steps.len()
     } else {
@@ -314,6 +642,9 @@ pub(crate) fn view(run: &Run, style: &TimeStyle) -> RunView {
             build: s(&env.build),
             browser: s(&env.browser),
             test_account: s(&env.test_account),
+            screen: s(&env.screen),
+            locale: s(&env.locale),
+            environment: s(&env.name),
         },
         jira_key: s(&run.header.case.jira_key),
         retest_of: run.header.retest_of,
@@ -345,6 +676,58 @@ pub(crate) fn view(run: &Run, style: &TimeStyle) -> RunView {
             })
             .collect(),
         finished: run.state == RunState::Finished,
+        removed: run
+            .removed()
+            .into_iter()
+            .map(|r| match r {
+                Removed::Image { evidence, at } => {
+                    let n = run
+                        .steps
+                        .iter()
+                        .position(|s| s.step_id == evidence.step_id)
+                        .map_or(0, |i| i + 1);
+                    RemovedView {
+                        kind: "image",
+                        id: evidence.id,
+                        label: format!("Step {n} image · {}", style.time_s(&evidence.captured_at)),
+                        at: style.time(&at),
+                    }
+                }
+                // F13-13: named, not numbered: the number at delete time goes
+                // stale as soon as another step is deleted or restored.
+                Removed::Step(d) => RemovedView {
+                    kind: "step",
+                    id: d.step.step_id,
+                    label: removed_step_label(&d.text),
+                    at: style.time(&d.at),
+                },
+            })
+            .collect(),
+        edited_since_export: run.report_version > 0 && run.changed_since_export,
+        busy: false,
+        last_mark: run.last_mark.as_ref().filter(|_| run.is_active()).and_then(|m| {
+            let i = run.steps.iter().position(|s| s.step_id == m.step_id)?;
+            Some(LastMarkView {
+                step_id: m.step_id.to_string(),
+                number: i + 1,
+                status: status_word(m.status),
+                seq: m.seq,
+            })
+        }),
+        captured_unmarked: run.captured_unmarked().len(),
+        overall_rule: overall_word(run.rule_overall()),
+        overall_at_end: run.overall_at_end.map(overall_word),
+        override_result: run.override_in_force().map(|o| overall_word(o.result)),
+        override_reason: run.override_in_force().map(|o| o.reason.clone()).unwrap_or_default(),
+        override_notice: match (&run.overall_override, run.override_in_force()) {
+            (Some(o), None) => Some(format!(
+                "The override to {} no longer applies: step {} is Fail.",
+                o.result.as_str(),
+                run.first_failed().unwrap_or(0)
+            )),
+            _ => None,
+        },
+        mark_unchanged: false,
     }
 }
 
@@ -355,6 +738,9 @@ pub(crate) struct CaseView {
     pub case_id: String,
     pub title: String,
     pub steps: usize,
+    /// The case's Jira key from the file, cleaned (F05-5, P2-3): Run setup
+    /// fills the field on pick with no IPC. "" when there is none.
+    pub jira_key: String,
 }
 
 /// A row that could not be imported.
@@ -365,6 +751,14 @@ pub(crate) struct BadRowView {
     pub reason: String,
 }
 
+/// Something to know about a loaded file that dropped no row (EC-2.05 duplicate IDs).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ImportNoteView {
+    pub row: usize,
+    pub text: String,
+}
+
 /// The import report for Run setup (AC-M01.N1).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -372,6 +766,9 @@ pub(crate) struct ImportView {
     pub file_name: String,
     pub cases: Vec<CaseView>,
     pub bad_rows: Vec<BadRowView>,
+    pub notes: Vec<ImportNoteView>,
+    /// `.txt`/`.md` prose lines skipped on purpose (not bad rows).
+    pub ignored_lines: usize,
 }
 
 /// `run_start` arguments. Paths never come from the UI; a case is picked by
@@ -407,6 +804,105 @@ pub(crate) struct CaptureOutcome {
     pub fig: String,
 }
 
+/// `run_setup_defaults` answer (U1, F05-2 precedence).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SetupDefaults {
+    pub title: String,
+    pub jira_key: String,
+    pub tester: String,
+    /// Base URL and browser (build and account are always ""), plus the
+    /// app's own `screen` and `locale` (F05-13).
+    pub env: EnvView,
+    /// Where each prefilled value came from: key (`tester`, `baseUrl`,
+    /// `browser`, `environment`) → `settings`, `lastRun`, `project`
+    /// (trusted testmate.yml) or `config` (`--config`). Keys with no value
+    /// are left out.
+    pub sources: std::collections::BTreeMap<&'static str, &'static str>,
+    /// For each field filled from a file (`project` or `config` source):
+    /// the label Run setup shows beside it, "From testmate.yml" (F20).
+    pub source_labels: std::collections::BTreeMap<&'static str, String>,
+    /// The OS line the report will carry (F05-13).
+    pub os: String,
+    /// Echo of the request, so the UI drops an answer for an older pick (F05-6).
+    pub case_id: Option<String>,
+    pub request_id: Option<u64>,
+}
+
+/// Run defaults from a `run:` block (F05-14, F20): in a trusted project
+/// `testmate.yml` or a `--config` file. Not a Settings key.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ProjectRun {
+    pub base_url: Option<String>,
+    pub browser: Option<String>,
+    pub environment: Option<String>,
+    /// The file's name (`testmate.yml`, `team.yml`), for the Run setup
+    /// label "From testmate.yml" (F20).
+    pub file: Option<String>,
+}
+
+/// `run_finish {capturedUnmarked}` (F04-8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum CapturedUnmarked {
+    /// Leave them Not run (the default).
+    #[default]
+    Leave,
+    /// Mark each Pass before finishing.
+    Pass,
+}
+
+/// What a mark from the bar carries besides the result (F09-2).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MarkOptions {
+    /// The status the UI showed for the step when the tester clicked. A
+    /// different status now means the view was stale: nothing is marked.
+    pub expect_status: Option<StepStatus>,
+    /// Move to the next Not run step after a mark that was recorded.
+    pub advance: bool,
+}
+
+/// The F05-6/F05-13 extras of `run_setup_defaults`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DefaultsRequest {
+    pub case_id: Option<String>,
+    /// `Some(true)` for the Quick-run setup; `None` = the loaded file, if any.
+    pub quick: Option<bool>,
+    pub request_id: Option<u64>,
+    /// The window's monitor, from the command (`1512×982 @2x`).
+    pub screen: Option<String>,
+}
+
+/// A Quick-run step name the app wrote before 0.9 ("Step 3"): treated as
+/// unnamed (F04-1, F04-7).
+pub(crate) fn is_default_step_name(text: &str) -> bool {
+    let t = text.trim();
+    t.is_empty()
+        || t.strip_prefix("Step ")
+            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// `1512×982 @2x` from a monitor's physical size and scale (F05-13).
+pub(crate) fn screen_text(width: u32, height: u32, scale: f64) -> String {
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let w = (f64::from(width) / scale).round();
+    let h = (f64::from(height) / scale).round();
+    let x = format!("{scale:.2}");
+    let x = x.trim_end_matches('0').trim_end_matches('.');
+    format!("{w}×{h} @{x}x")
+}
+
+/// The OS locale as BCP 47 (`en_IN.UTF-8` → `en-IN`) from the usual
+/// environment variables; "" when none is set (F05-13). The UI sends
+/// `navigator.language`, which is preferred.
+pub(crate) fn env_locale() -> String {
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .map(|v| v.split(['.', '@']).next().unwrap_or("").replace('_', "-"))
+        .find(|v| !v.is_empty() && v != "C" && v != "POSIX")
+        .unwrap_or_default()
+}
+
 /// Files written by an export.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -419,9 +915,21 @@ pub(crate) struct ExportView {
     pub files: usize,
     /// Low-disk warning (addition to the contract).
     pub warning: Option<String>,
-    #[serde(skip)]
+    /// E3: older reports that still show a removed image; the UI asks, then
+    /// calls `export_trash_answer`. The manifest is written after that.
+    pub trash_prompt: Option<TrashPrompt>,
+    pub export_id: Option<Uuid>,
+    /// Fields the PDF shows with "?" (K1).
+    pub glyph_notice: Vec<export::pdf::GlyphNotice>,
+    /// One plain line when the PDF can't show some characters (P2-5), else null.
+    pub glyph_warning: Option<String>,
+    /// The Done screen's file labels (U5).
+    pub labels: ExportLabels,
+    /// File names of this version's Word and PDF reports ("" when that
+    /// format is off), for Done's Open Word / Open PDF (F14-7).
+    #[serde(rename = "docxName")]
     pub docx: String,
-    #[serde(skip)]
+    #[serde(rename = "pdfName")]
     pub pdf: String,
     #[serde(skip)]
     pub run: RunView,
@@ -445,6 +953,32 @@ pub(crate) enum ExportResult {
     Done(Box<ExportView>),
 }
 
+/// What the open retest repeats (`retest_info`, F16-3, P2-1).
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RetestInfo {
+    pub run_id: Uuid,
+    /// False when the earlier run is no longer on this computer.
+    pub found: bool,
+    /// `18 Dec 2026, 14:05 IST`
+    pub started_at: String,
+    pub overall: Option<&'static str>,
+    pub quick: bool,
+    /// The earlier run's steps with their images ("Earlier run" references,
+    /// never copied into the new run's evidence).
+    pub steps: Vec<EarlierStep>,
+}
+
+/// One step of the earlier run (F16 P2-1).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct EarlierStep {
+    pub number: usize,
+    pub text: String,
+    pub status: &'static str,
+    pub images: Vec<ImageView>,
+}
+
 /// One row of Recent runs.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -461,8 +995,24 @@ pub(crate) struct RecentRun {
     pub screenshots: usize,
     /// Report versions exported (each is a Word and a PDF file).
     pub reports: u32,
+    /// The report folder that moves to the Trash with the run (F02-2): the
+    /// run's last export folder, only when it exists and its manifest names
+    /// the run. `None` when there is nothing to move.
+    pub export_folder: Option<String>,
+    /// Word and PDF files in `export_folder` now (F02-2: the real count;
+    /// older versions may have gone to the Trash at E3).
+    pub report_files: u32,
     /// Jira state for the "Not uploaded" chip (spec J2).
     pub jira: RecentJira,
+    /// Uploading or exporting now (E14): Home disables its actions.
+    pub busy: bool,
+    /// The earlier run this one retests (F16-3), else null.
+    pub retest_of: Option<Uuid>,
+    /// The current step index (F12-7: "Step 3 of 5" on an active row).
+    pub cursor: usize,
+    /// When the last change was saved (F12-7): `8:47 AM IST` today, else
+    /// with the date. Empty for a damaged run.
+    pub last_saved_at: String,
     #[serde(skip)]
     pub started_ms: i64,
 }
@@ -519,9 +1069,135 @@ pub(crate) fn free_space_of(path: &Path) -> Option<u64> {
     None
 }
 
-/// The app's state behind a mutex in `tauri::State`.
-/// Moves a folder to the OS Trash.
-type Trasher = Box<dyn Fn(&Path) -> Result<(), String> + Send>;
+/// In-flight guards (E14, K-R1 item 18): one per run ID (uploads and
+/// exports) and one per bug uuid (`bug:<uuid>`). Shared by clones, so a
+/// guard can be held after the engine lock is released.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Busy(std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>);
+
+impl Busy {
+    fn set(&self) -> std::sync::MutexGuard<'_, std::collections::HashSet<String>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Take the guard for `key`, or `None` while someone else holds it.
+    pub(crate) fn try_take(&self, key: &str) -> Option<BusyGuard> {
+        self.set().insert(key.to_string()).then(|| BusyGuard {
+            busy: self.clone(),
+            key: key.to_string(),
+        })
+    }
+
+    pub(crate) fn is_busy(&self, key: &str) -> bool {
+        self.set().contains(key)
+    }
+}
+
+/// Held from prepare to the end of an upload; released on drop, also on an
+/// error or a panic.
+#[derive(Debug)]
+pub(crate) struct BusyGuard {
+    busy: Busy,
+    key: String,
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        self.busy.set().remove(&self.key);
+    }
+}
+
+/// The busy key of a bug draft.
+pub(crate) fn bug_busy_key(bug_uuid: Uuid) -> String {
+    format!("bug:{bug_uuid}")
+}
+
+/// A bug to link to a step (K4): logged by Testmate (`created`) or existing.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct BugLink {
+    pub key: String,
+    pub summary: String,
+    /// Jira status name now.
+    pub status: String,
+    pub created: bool,
+    pub bug_uuid: Option<Uuid>,
+}
+
+/// Moves a folder to the OS Trash. Shared, so a delete can run it after the
+/// engine lock is released (F02-13).
+type Trasher = Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
+
+/// The real OS Trash. On macOS it uses `NSFileManager` (`trashItemAtURL`),
+/// not the crate's default Finder/AppleScript route, so there is no "wants to
+/// control Finder" prompt (F02-P2-2). Windows keeps the Recycle Bin
+/// (`RecycleItem`).
+pub(crate) fn os_trash(p: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        let mut ctx = trash::TrashContext::default();
+        ctx.set_delete_method(DeleteMethod::NsFileManager);
+        ctx.delete(p).map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        trash::delete(p).map_err(|e| e.to_string())
+    }
+}
+
+/// The run's report folder, if it exists and its manifest names the run.
+/// Only such a folder is ever moved with the run.
+fn export_folder_of(run: &Run, run_id: &str) -> Option<PathBuf> {
+    run.last_export.as_ref().map(|e| PathBuf::from(&e.folder)).filter(|f| {
+        std::fs::read_to_string(f.join(testmate_core::manifest::MANIFEST_FILE)).is_ok_and(|m| m.contains(run_id))
+    })
+}
+
+/// Word and PDF files directly in `folder`.
+fn report_file_count(folder: &Path) -> u32 {
+    std::fs::read_dir(folder).map_or(0, |rd| {
+        rd.flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .filter(|e| {
+                Path::new(&e.file_name())
+                    .extension()
+                    .and_then(|x| x.to_str())
+                    .is_some_and(|x| x.eq_ignore_ascii_case("docx") || x.eq_ignore_ascii_case("pdf"))
+            })
+            .count() as u32
+    })
+}
+
+/// A checked delete (F02): the run's busy guard is held, so no upload or
+/// export of it can start, and [`DeletePlan::run`] needs no engine lock.
+pub(crate) struct DeletePlan {
+    /// The run ID in canonical form (as the queue and busy keys use it).
+    pub(crate) run_id: String,
+    live: PathBuf,
+    export: Option<PathBuf>,
+    trasher: Trasher,
+    _guard: BusyGuard,
+}
+
+impl DeletePlan {
+    /// The run's own folder first: if that fails nothing has changed and the
+    /// run stays listed. Then its report folder: if that fails the run is
+    /// gone but the reports are still whole, and the error names where
+    /// (F02-3).
+    pub(crate) fn run(self) -> Result<(), DeleteError> {
+        (self.trasher)(&self.live).map_err(|reason| DeleteError::Trash {
+            folder: self.live.clone(),
+            reason,
+        })?;
+        if let Some(export) = &self.export {
+            (self.trasher)(export).map_err(|reason| DeleteError::Partial {
+                folder: export.clone(),
+                reason,
+            })?;
+        }
+        Ok(())
+    }
+}
 
 pub(crate) struct Engine {
     runs_dir: PathBuf,
@@ -536,6 +1212,19 @@ pub(crate) struct Engine {
     settings: Settings,
     /// A run shown in the Jira privacy check that is not the open one.
     peek: Option<String>,
+    /// In-flight uploads and exports (E14).
+    busy: Busy,
+    /// Bug drafts that sit in the Jira queue (set by the Jira side).
+    queued_bugs: std::collections::HashSet<Uuid>,
+    /// An export waiting for the trash answer (E3).
+    pending_export: Option<PendingExport>,
+    /// `run:` defaults of a trusted testmate.yml (F05-14).
+    project_run: Option<ProjectRun>,
+    /// `run:` defaults of the `--config` file (F20).
+    cli_run: Option<ProjectRun>,
+    /// Restore notices by run ID (F12-3, P2-3): every view of that run
+    /// carries its notice until the tester dismisses it.
+    notices: std::collections::HashMap<String, String>,
 }
 
 impl Engine {
@@ -550,10 +1239,127 @@ impl Engine {
             imported: None,
             active: None,
             time_style: Box::new(TimeStyle::default),
-            trasher: Box::new(|p| trash::delete(p).map_err(|e| e.to_string())),
+            trasher: Arc::new(os_trash),
             settings: Settings::default(),
             peek: None,
+            busy: Busy::default(),
+            queued_bugs: std::collections::HashSet::new(),
+            pending_export: None,
+            project_run: None,
+            cli_run: None,
+            notices: std::collections::HashMap::new(),
         }
+    }
+
+    /// The `run:` defaults of the trusted project file and of `--config`
+    /// (F05-14, F20). An untrusted project file gives `None`.
+    pub(crate) fn set_run_defaults(&mut self, project: Option<ProjectRun>, cli: Option<ProjectRun>) {
+        self.project_run = project;
+        self.cli_run = cli;
+    }
+
+    // ---- views, busy guard and the bug API (spec K4, E14) ----
+
+    /// The view of a run with the engine's state: busy and queued bugs.
+    pub(crate) fn view_of(&self, run: &Run) -> RunView {
+        let style = (self.time_style)();
+        let mut v = view(run, &style);
+        v.busy = self.busy.is_busy(&run.header.id.to_string());
+        v.notice = self.notices.get(&run.header.id.to_string()).cloned();
+        for d in run
+            .bug_drafts
+            .iter()
+            .filter(|d| !d.resolved && self.queued_bugs.contains(&d.bug_uuid))
+        {
+            if let Some(sv) = v.steps.iter_mut().find(|s| s.id == d.step_id.to_string()) {
+                sv.bugs.push(BugView {
+                    key: String::new(),
+                    summary: d
+                        .fields
+                        .get("summary")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    status: String::new(),
+                    created: false,
+                    at: style.time(&d.at),
+                    queued: true,
+                    bug_uuid: Some(d.bug_uuid),
+                });
+            }
+        }
+        v
+    }
+
+    fn open_view(&self) -> AppResult<RunView> {
+        Ok(self.view_of(self.run()?))
+    }
+
+    /// The shared busy registry (clone it to hold a guard without the engine lock).
+    pub(crate) fn busy(&self) -> Busy {
+        self.busy.clone()
+    }
+
+    /// E14: take the in-flight guard of a run. A second upload or export of
+    /// the same run is refused with [`BUSY`] while it is held.
+    pub(crate) fn busy_guard(&self, run_id: &str) -> AppResult<BusyGuard> {
+        self.busy.try_take(run_id).ok_or(AppError::Busy)
+    }
+
+    /// E14: the guard of one bug draft (Bug queue items).
+    pub(crate) fn bug_busy_guard(&self, bug_uuid: Uuid) -> AppResult<BusyGuard> {
+        self.busy.try_take(&bug_busy_key(bug_uuid)).ok_or(AppError::Busy)
+    }
+
+    /// Refuse an edit of the open run while it is uploading (K-R2 item 18).
+    fn ensure_not_busy(&self) -> AppResult<()> {
+        match &self.active {
+            Some(l) if self.busy.is_busy(&l.run.header.id.to_string()) => Err(AppError::Busy),
+            _ => Ok(()),
+        }
+    }
+
+    /// The Jira side tells which bug drafts are in its queue, so the bar,
+    /// Review and the report show "Bug queued (not created)".
+    pub(crate) fn set_queued_bugs(&mut self, uuids: impl IntoIterator<Item = Uuid>) {
+        self.queued_bugs = uuids.into_iter().collect();
+    }
+
+    /// Log a `BugDraft` in a run (open or not) before a Jira create
+    /// (K-R1 item 1). Log it again with `post_sent: true` right before the POST.
+    pub(crate) fn bug_draft(
+        &mut self,
+        run_id: &str,
+        step_id: Uuid,
+        bug_uuid: Uuid,
+        fields: serde_json::Value,
+        post_sent: bool,
+    ) -> AppResult<()> {
+        self.with_run(run_id, |e| {
+            let kind = e.run()?.bug_draft(step_id, bug_uuid, fields, post_sent)?;
+            e.commit(kind)
+        })
+    }
+
+    /// Record a logged or linked bug on a step. Refused: an invalid key
+    /// (U8) or the same bug twice on the step (b.dup).
+    pub(crate) fn bug_linked(&mut self, run_id: &str, step_id: Uuid, bug: &BugLink) -> AppResult<RunView> {
+        self.with_run(run_id, |e| {
+            let kind = e
+                .run()?
+                .link_bug(step_id, &bug.key, &bug.summary, &bug.status, bug.created, bug.bug_uuid)?;
+            e.commit(kind)?;
+            e.open_view()
+        })
+    }
+
+    /// "Remove from this step": local only; the Jira link stays (b.unlink).
+    pub(crate) fn bug_unlink(&mut self, run_id: &str, step_id: Uuid, key: &str) -> AppResult<RunView> {
+        self.with_run(run_id, |e| {
+            let kind = e.run()?.unlink_bug(step_id, key)?;
+            e.commit(kind)?;
+            e.open_view()
+        })
     }
 
     /// The computer's time style now.
@@ -672,43 +1478,63 @@ impl Engine {
         self
     }
 
-    /// Replace "move to Trash" (tests use a temp folder and plain removal).
-    #[cfg(test)]
-    pub(crate) fn with_trasher(mut self, f: impl Fn(&Path) -> Result<(), String> + Send + 'static) -> Self {
-        self.trasher = Box::new(f);
+    /// Replace "move to Trash" (tests and the selftest use a temp folder
+    /// and plain removal).
+    pub(crate) fn with_trasher(mut self, f: impl Fn(&Path) -> Result<(), String> + Send + Sync + 'static) -> Self {
+        self.trasher = Arc::new(f);
         self
     }
 
-    /// Delete a run from Recent runs (F3): its export folder and its live
-    /// folder go to the OS Trash. The open run is refused. Returns the new list.
+    /// Delete a run from Recent runs (F3) in one go: [`Self::prepare_delete`]
+    /// then [`DeletePlan::run`]. `run_delete` splits the two so the Trash
+    /// moves run without the engine lock. Returns the new list. Tests only.
+    #[cfg(test)]
     pub(crate) fn delete_run(&mut self, run_id: &str) -> AppResult<Vec<RecentRun>> {
+        self.prepare_delete(run_id)?.run().map_err(AppError::Delete)?;
+        Ok(self.list_runs())
+    }
+
+    /// Check a delete and take the run's busy guard (F02-1). Refused for the
+    /// open run, and while an upload, an export or a bug create of the run is
+    /// in flight. The Jira queue check (P2-7) is the caller's: the engine
+    /// doesn't see the queue.
+    pub(crate) fn prepare_delete(&mut self, run_id: &str) -> AppResult<DeletePlan> {
         if self
             .active
             .as_ref()
             .is_some_and(|l| l.run.header.id.to_string() == run_id)
         {
-            return Err(AppError::Other("Finish or close this run first.".into()));
+            return Err(AppError::Delete(DeleteError::Open));
         }
         let dir = self.run_dir(run_id)?;
         if !dir.is_dir() {
             return Err(AppError::UnknownRun);
         }
-        let export = std::fs::read_to_string(dir.join(LOG_FILE))
+        let run = crate::storage::read_run_log(&dir)
             .ok()
-            .and_then(|t| Run::replay(&read_log(&t).events).ok())
-            .and_then(|r| r.last_export)
-            .map(|e| PathBuf::from(e.folder))
-            // Only a folder this run exported to: its manifest names the run.
-            .filter(|f| {
-                std::fs::read_to_string(f.join(testmate_core::manifest::MANIFEST_FILE))
-                    .is_ok_and(|m| m.contains(run_id))
-            });
-        // Export folder first: if it fails, the run stays in the list.
-        for folder in export.iter().chain(std::iter::once(&dir)) {
-            (self.trasher)(folder)
-                .map_err(|e| AppError::Other(format!("Could not move {} to the Trash: {e}", folder.display())))?;
+            .flatten()
+            .and_then(|t| Run::replay(&read_log(&t).events).ok());
+        // Canonical form, as the busy keys and the queue use it.
+        let key = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let guard = self.busy.try_take(&key).ok_or(AppError::Delete(DeleteError::Busy))?;
+        let bug_busy = run.as_ref().is_some_and(|r| {
+            r.bug_drafts
+                .iter()
+                .any(|d| self.busy.is_busy(&bug_busy_key(d.bug_uuid)))
+        });
+        if bug_busy {
+            return Err(AppError::Delete(DeleteError::Busy));
         }
-        Ok(self.list_runs())
+        Ok(DeletePlan {
+            export: run.as_ref().and_then(|r| export_folder_of(r, &key)),
+            run_id: key,
+            live: dir,
+            trasher: self.trasher.clone(),
+            _guard: guard,
+        })
     }
 
     /// Replace the free-space probe (tests mock it).
@@ -723,7 +1549,8 @@ impl Engine {
         &self.results_dir
     }
 
-    /// A default quick-run title, `untitled_<date>_<time>` (AC-M02.1).
+    /// A default quick-run title, `Quick run 14:05` in the tester's clock
+    /// style (AC-M02.1, spec G5: file names add the date and time).
     pub(crate) fn quick_title(&self) -> String {
         let now = self.clock.now();
         format!("Quick run {}", (self.time_style)().clock(&now, false))
@@ -739,14 +1566,14 @@ impl Engine {
 
     /// The open run, if any.
     pub(crate) fn current(&self) -> Option<RunView> {
-        self.active.as_ref().map(|l| view(&l.run, &(self.time_style)()))
+        self.active.as_ref().map(|l| self.view_of(&l.run))
     }
 
     /// Log an event, then apply it (check → append → apply).
     fn commit(&mut self, kind: EventKind) -> AppResult<()> {
         let at = self.clock.now();
         let l = self.active.as_mut().ok_or(AppError::NoRun)?;
-        let ev = l.writer.append(at, kind).map_err(|e| AppError::Log(e.to_string()))?;
+        let ev = l.writer.append(at, kind).map_err(log_error)?;
         l.run.apply(&ev);
         Ok(())
     }
@@ -761,21 +1588,38 @@ impl Engine {
 
     // ---- import and start ----
 
-    /// Import a test case file the app opened (M1).
-    pub(crate) fn import_file(&mut self, path: &Path) -> AppResult<ImportView> {
+    /// Read and parse a test case file the app opened (M1). Needs no engine,
+    /// so callers run it before taking the app state lock (F03-9).
+    #[cfg(test)]
+    pub(crate) fn parse_file(path: &Path) -> AppResult<(String, ImportReport)> {
+        Self::parse_file_mapped(path, None)
+    }
+
+    /// [`Engine::parse_file`] with the column-mapping dialog's choice (EC-2.04).
+    pub(crate) fn parse_file_mapped(
+        path: &Path,
+        mapping: Option<&import::ColumnMapping>,
+    ) -> AppResult<(String, ImportReport)> {
         let bytes = std::fs::read(path).map_err(|e| ImportError::Read(format!("{}: {e}", path.display())))?;
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        self.import_bytes(&name, &bytes)
+        let report = import::import_bytes_mapped(&name, &bytes, mapping)?;
+        Ok((name, report))
     }
 
     /// Import from bytes (tests, samples).
     pub(crate) fn import_bytes(&mut self, name: &str, bytes: &[u8]) -> AppResult<ImportView> {
         let report = import::import_bytes(name, bytes)?;
+        Ok(self.set_import(name.to_string(), report))
+    }
+
+    /// Keep a parsed file as the one Run setup starts from; return its view.
+    pub(crate) fn set_import(&mut self, name: String, mut report: ImportReport) -> ImportView {
+        clean_jira_keys(&mut report);
         let v = ImportView {
-            file_name: name.to_string(),
+            file_name: name.clone(),
             cases: report
                 .cases
                 .iter()
@@ -783,6 +1627,7 @@ impl Engine {
                     case_id: c.case_id.clone(),
                     title: c.title.clone(),
                     steps: c.steps.len(),
+                    jira_key: c.jira_key.clone().unwrap_or_default(),
                 })
                 .collect(),
             bad_rows: report
@@ -793,18 +1638,45 @@ impl Engine {
                     reason: b.reason.clone(),
                 })
                 .collect(),
+            notes: report
+                .notes
+                .iter()
+                .map(|n| ImportNoteView {
+                    row: n.row,
+                    text: n.text.clone(),
+                })
+                .collect(),
+            ignored_lines: report.ignored_lines,
         };
-        self.imported = Some((name.to_string(), report));
-        Ok(v)
+        self.imported = Some((name, report));
+        v
     }
 
     /// Start a run from Run setup.
     pub(crate) fn start(&mut self, req: StartRequest) -> AppResult<RunView> {
+        use testmate_core::limits::{check, clean as limit, Field};
         let clean = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-        let jira = clean(req.jira_key);
-        if jira.as_deref().is_some_and(|k| !is_jira_key(k)) {
-            return Err(AppError::BadJiraKey);
+        for v in [
+            &req.env.base_url,
+            &req.env.build,
+            &req.env.browser,
+            &req.env.test_account,
+            &req.env.screen,
+            &req.env.locale,
+            &req.env.environment,
+        ] {
+            check(Field::Env, v).map_err(|e| AppError::Other(e.to_string()))?;
         }
+        if let Some(t) = &req.title {
+            check(Field::Title, t).map_err(|e| AppError::Other(e.to_string()))?;
+        }
+        // U8: trim, capitals, then the core rule. The field is the truth
+        // (F05 P2-1): a sent key replaces the file's, and "" means no key.
+        let jira_sent = req.jira_key.is_some();
+        let jira = match clean(req.jira_key) {
+            Some(k) => Some(normalize_jira_key(&k).ok_or(AppError::BadJiraKey)?),
+            None => None,
+        };
         let quick = req.case_id.is_none();
         let (mut case, source) = if quick {
             let title = clean(req.title).unwrap_or_else(|| self.quick_title());
@@ -827,9 +1699,13 @@ impl Engine {
                 .ok_or(AppError::NoCase(id))?;
             (c, Some(name.clone()))
         };
-        if jira.is_some() {
+        if jira_sent {
             case.jira_key = jira;
         }
+        // E8/U11: every typed value is trimmed and checked; nothing is cut.
+        let tester = limit(Field::Tester, &req.tester)
+            .map_err(|e| AppError::Other(e.to_string()))?
+            .ok_or_else(|| AppError::Other(TESTER_EMPTY.into()))?;
         let header = RunHeader {
             id: Uuid::new_v4(),
             schema_version: SCHEMA_VERSION,
@@ -837,18 +1713,179 @@ impl Engine {
             retest_of: None,
             quick,
             case,
-            tester: req.tester.trim().to_string(),
+            tester,
             environment: Environment {
                 os: Some(self.os.clone()).filter(|s| !s.is_empty()),
                 base_url: clean(Some(req.env.base_url)),
                 build: clean(Some(req.env.build)),
                 browser: clean(Some(req.env.browser)),
                 test_account: clean(Some(req.env.test_account)),
+                // F05-13: filled in by the app.
+                screen: clean(Some(req.env.screen)),
+                locale: clean(Some(req.env.locale)).or_else(|| clean(Some(env_locale()))),
+                name: clean(Some(req.env.environment)),
                 ..Default::default()
             },
             source_file: source,
         };
         self.begin(header)
+    }
+
+    /// `run_setup_defaults` (U1) with the F05-2 / F20 precedence: the case's
+    /// own title and Jira key; tester = Settings, else the newest run; base
+    /// URL, browser and environment = the newest run of the same test file
+    /// (Quick runs: of a Quick run), else a trusted testmate.yml `run:`
+    /// block, else the `--config` `run:` block, else empty.
+    /// Reads only the first line of each run's log (F05-5).
+    #[cfg(test)]
+    pub(crate) fn setup_defaults(&self, case_id: Option<&str>) -> AppResult<SetupDefaults> {
+        self.setup_defaults_for(&DefaultsRequest {
+            case_id: case_id.map(str::to_string),
+            ..Default::default()
+        })
+    }
+
+    /// `run_setup_defaults` with the request extras (F05-6, F05-13).
+    pub(crate) fn setup_defaults_for(&self, req: &DefaultsRequest) -> AppResult<SetupDefaults> {
+        let case = match req.case_id.as_deref() {
+            Some(id) => {
+                let (_, rep) = self.imported.as_ref().ok_or(AppError::NoImport)?;
+                Some(
+                    rep.cases
+                        .iter()
+                        .find(|c| c.case_id == id)
+                        .cloned()
+                        .ok_or_else(|| AppError::NoCase(id.to_string()))?,
+                )
+            }
+            None => None,
+        };
+        let headers = self.run_headers();
+        let mut sources = std::collections::BTreeMap::new();
+        let settings_tester = self.settings.tester.trim().to_string();
+        let tester = if !settings_tester.is_empty() {
+            sources.insert("tester", "settings");
+            settings_tester
+        } else if let Some(h) = headers.first().filter(|h| !h.tester.trim().is_empty()) {
+            sources.insert("tester", "lastRun");
+            h.tester.clone()
+        } else {
+            String::new()
+        };
+        let quick = req.quick.unwrap_or(req.case_id.is_none() && self.imported.is_none());
+        let file = if quick {
+            None
+        } else {
+            self.imported.as_ref().map(|(n, _)| n.as_str())
+        };
+        let same = headers.iter().find(|h| {
+            if quick {
+                h.quick
+            } else {
+                !h.quick && h.source_file.as_deref() == file
+            }
+        });
+        // F20-5: a Quick run uses no project file, so it never takes the
+        // loaded (or another) project's `run:` defaults; `--config` still counts.
+        let project = if quick {
+            ProjectRun::default()
+        } else {
+            self.project_run.clone().unwrap_or_default()
+        };
+        let cli = self.cli_run.clone().unwrap_or_default();
+        let label = |r: &ProjectRun, fallback: &str| format!("From {}", r.file.as_deref().unwrap_or(fallback));
+        let (project_label, cli_label) = (label(&project, "testmate.yml"), label(&cli, "--config"));
+        let mut pick =
+            |key: &'static str, last: Option<&Option<String>>, proj: &Option<String>, conf: &Option<String>| {
+                let nonempty = |v: &Option<String>| {
+                    v.as_deref()
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                        .map(str::to_string)
+                };
+                if let Some(v) = last.and_then(nonempty) {
+                    sources.insert(key, "lastRun");
+                    v
+                } else if let Some(v) = nonempty(proj) {
+                    sources.insert(key, "project");
+                    v
+                } else if let Some(v) = nonempty(conf) {
+                    sources.insert(key, "config");
+                    v
+                } else {
+                    String::new()
+                }
+            };
+        let base_url = pick(
+            "baseUrl",
+            same.map(|h| &h.environment.base_url),
+            &project.base_url,
+            &cli.base_url,
+        );
+        let browser = pick(
+            "browser",
+            same.map(|h| &h.environment.browser),
+            &project.browser,
+            &cli.browser,
+        );
+        let environment = pick(
+            "environment",
+            same.map(|h| &h.environment.name),
+            &project.environment,
+            &cli.environment,
+        );
+        Ok(SetupDefaults {
+            title: case.as_ref().map(|c| c.title.clone()).unwrap_or_default(),
+            jira_key: case.and_then(|c| c.jira_key).unwrap_or_default(),
+            tester,
+            env: EnvView {
+                base_url,
+                browser,
+                // U1: account and build are cleared for each run.
+                build: String::new(),
+                test_account: String::new(),
+                screen: req.screen.clone().unwrap_or_default(),
+                locale: env_locale(),
+                environment,
+            },
+            source_labels: sources
+                .iter()
+                .filter_map(|(k, s)| match *s {
+                    "project" => Some((*k, project_label.clone())),
+                    "config" => Some((*k, cli_label.clone())),
+                    _ => None,
+                })
+                .collect(),
+            sources,
+            os: self.os.clone(),
+            case_id: req.case_id.clone(),
+            request_id: req.request_id,
+        })
+    }
+
+    /// Every run's header, newest first, from the first line of its log
+    /// only (no replay: F05-5).
+    fn run_headers(&self) -> Vec<RunHeader> {
+        use std::io::BufRead;
+        let Ok(rd) = std::fs::read_dir(&self.runs_dir) else {
+            return Vec::new();
+        };
+        let mut out: Vec<(i64, RunHeader)> = rd
+            .flatten()
+            .filter(|e| Uuid::parse_str(&e.file_name().to_string_lossy()).is_ok())
+            .filter_map(|e| {
+                let f = std::fs::File::open(e.path().join(LOG_FILE)).ok()?;
+                let mut line = String::new();
+                std::io::BufReader::new(f).read_line(&mut line).ok()?;
+                let ev: testmate_core::eventlog::Event = serde_json::from_str(line.trim_end()).ok()?;
+                match ev.kind {
+                    EventKind::RunStarted { header, .. } => Some((ev.at.utc_ms, *header)),
+                    _ => None,
+                }
+            })
+            .collect();
+        out.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
+        out.into_iter().map(|(_, h)| h).collect()
     }
 
     fn begin(&mut self, header: RunHeader) -> AppResult<RunView> {
@@ -864,12 +1901,10 @@ impl Engine {
         let mut storage = FsStorage::new(&dir);
         storage.create_dir_new("images")?;
         let mut writer = EventWriter::new(storage, 0);
-        let first = writer
-            .append(self.clock.now(), Run::start(header))
-            .map_err(|e| AppError::Log(e.to_string()))?;
+        let first = writer.append(self.clock.now(), Run::start(header)).map_err(log_error)?;
         let run = Run::replay(std::slice::from_ref(&first))?;
         self.active = Some(Loaded { run, writer });
-        Ok(view(&self.loaded()?.run, &(self.time_style)()))
+        Ok(self.view_of(&self.loaded()?.run))
     }
 
     // ---- resume, recent runs ----
@@ -880,78 +1915,93 @@ impl Engine {
     }
 
     /// Open a run from disk (Resume or Review). A damaged line is dropped,
-    /// the log is repaired so new lines append cleanly, and the tester is
-    /// told what was recovered (AC-M07.N1).
+    /// the log is repaired so new lines append cleanly (an event glued to
+    /// a torn line is kept, F12 P2-2), and the tester is told what was
+    /// recovered (AC-M07.N1) until they dismiss it (F12-3, P2-3). A log
+    /// that can't be read or doesn't start a run says so in tester words
+    /// (F12-1).
     pub(crate) fn open(&mut self, run_id: &str) -> AppResult<RunView> {
         if let Some(l) = &self.active {
             if l.run.header.id.to_string() == run_id {
-                return Ok(view(&l.run, &(self.time_style)()));
+                return Ok(self.view_of(&l.run));
             }
         }
         let dir = self.run_dir(run_id)?;
-        let mut storage = FsStorage::new(&dir);
-        let text = storage.read_to_string(LOG_FILE)?.ok_or(AppError::UnknownRun)?;
+        if !dir.is_dir() {
+            return Err(AppError::UnknownRun);
+        }
+        let text = match crate::storage::read_run_log(&dir) {
+            Ok(Some(t)) => t,
+            Ok(None) => return Err(AppError::Damaged),
+            Err(e) => {
+                eprintln!("run {run_id} could not be read: {e}");
+                return Err(AppError::Damaged);
+            }
+        };
         let rec = read_log(&text);
-        let run = Run::replay(&rec.events)?;
-        let mut recovered = None;
-        if !rec.dropped_lines.is_empty() || !text.ends_with('\n') {
-            let good: String = text
-                .lines()
-                .enumerate()
-                .filter(|(i, l)| !l.trim().is_empty() && !rec.dropped_lines.contains(&(i + 1)))
-                .map(|(_, l)| format!("{l}\n"))
-                .collect();
-            storage.write_atomic(LOG_FILE, good.as_bytes())?;
+        let run = Run::replay(&rec.events).map_err(|_| AppError::Damaged)?;
+        let mut storage = FsStorage::new(&dir);
+        if testmate_core::eventlog::needs_repair(&text, &rec) {
+            storage.write_atomic(LOG_FILE, testmate_core::eventlog::repaired(&text, &rec).as_bytes())?;
         }
-        if !rec.dropped_lines.is_empty() {
-            let lines: Vec<String> = rec.dropped_lines.iter().map(ToString::to_string).collect();
-            let n = rec.dropped_lines.len();
-            recovered = Some(format!(
-                "{n} damaged line{} {} dropped when the run was restored (line {}); {} saved actions before it are back.",
-                if n == 1 { "" } else { "s" },
-                if n == 1 { "was" } else { "were" },
-                lines.join(", "),
-                rec.events.len()
-            ));
-        }
-        if rec.unknown_events > 0 {
-            let n = rec.unknown_events;
-            let note = format!(
-                "{n} saved action{} from a newer version of the app {} skipped. Update the app to see everything in this run.",
-                if n == 1 { "" } else { "s" },
-                if n == 1 { "was" } else { "were" },
-            );
-            recovered = Some(match recovered {
-                Some(r) => format!("{r} {note}"),
-                None => note,
-            });
+        if let Some(n) = restore_notice(&rec, &run) {
+            self.notices.insert(run.header.id.to_string(), n);
         }
         let writer = EventWriter::new(storage, run.last_seq + 1);
         self.active = Some(Loaded { run, writer });
-        let mut v = view(&self.loaded()?.run, &(self.time_style)());
-        v.notice = recovered;
-        Ok(v)
+        Ok(self.view_of(&self.loaded()?.run))
     }
 
-    /// Every run in the live-runs folder, newest first.
+    /// `run_notice_dismiss`: the tester read the restore notice (F12-3).
+    pub(crate) fn dismiss_notice(&mut self, run_id: &str) {
+        let key = Uuid::parse_str(run_id).map_or_else(|_| run_id.to_string(), |u| u.to_string());
+        self.notices.remove(&key);
+    }
+
+    /// The live folder of a run, for Show folder on a damaged row (F12-1).
+    pub(crate) fn run_folder(&self, run_id: &str) -> AppResult<PathBuf> {
+        let dir = self.run_dir(run_id)?;
+        if dir.is_dir() {
+            Ok(dir)
+        } else {
+            Err(AppError::UnknownRun)
+        }
+    }
+
+    /// Every run in the live-runs folder: active runs first, then newest
+    /// first (F12-7). A run whose log can't be read or doesn't start a run
+    /// is still listed, as `damaged` (F12-1): never hidden.
     pub(crate) fn list_runs(&self) -> Vec<RecentRun> {
         let Ok(rd) = std::fs::read_dir(&self.runs_dir) else {
             return Vec::new();
         };
         let style = (self.time_style)();
+        let now = self.clock.now();
         let mut out: Vec<RecentRun> = rd
             .flatten()
             .filter_map(|e| {
                 let name = e.file_name().to_string_lossy().into_owned();
-                Uuid::parse_str(&name).ok()?;
-                let text = std::fs::read_to_string(e.path().join(LOG_FILE)).ok()?;
-                let run = Run::replay(&read_log(&text).events).ok()?;
+                let id = Uuid::parse_str(&name).ok()?;
+                if !e.path().is_dir() {
+                    return None;
+                }
+                let text = crate::storage::read_run_log(&e.path()).ok().flatten();
+                let rec = text.as_deref().map(read_log);
+                let Some((run, rec)) = rec.and_then(|rec| Run::replay(&rec.events).ok().map(|r| (r, rec))) else {
+                    return Some(self.damaged_row(id, &e.path(), &style));
+                };
                 let state = if run.last_export.is_some() {
                     "exported"
                 } else if run.is_active() {
                     "active"
                 } else {
                     "ended"
+                };
+                let last = rec.events.last().map_or(run.started_at, |ev| ev.at);
+                let last_saved_at = if testmate_core::timefmt::date(&last) == testmate_core::timefmt::date(&now) {
+                    style.time(&last)
+                } else {
+                    style.date_time(&last)
                 };
                 Some(RecentRun {
                     run_id: run.header.id,
@@ -961,15 +2011,72 @@ impl Engine {
                     steps: run.steps.len(),
                     screenshots: run.image_count(),
                     reports: run.report_version,
+                    report_files: 0,
+                    export_folder: export_folder_of(&run, &run.header.id.to_string()).map(|f| f.display().to_string()),
                     jira: RecentJira::of(&run),
+                    busy: self.busy.is_busy(&run.header.id.to_string()),
+                    retest_of: run.header.retest_of,
                     state,
                     overall: (!run.is_active()).then(|| overall_word(run.overall())),
+                    cursor: run.cursor,
+                    last_saved_at,
                     started_ms: run.started_at.utc_ms,
                 })
             })
             .collect();
-        out.sort_by_key(|r| std::cmp::Reverse(r.started_ms));
+        out.sort_by_key(|r| (r.state != "active", std::cmp::Reverse(r.started_ms)));
+        for r in &mut out {
+            r.report_files = r
+                .export_folder
+                .as_deref()
+                .map_or(0, |f| report_file_count(Path::new(f)));
+        }
         out
+    }
+
+    /// A Home row for a run that can't be restored (F12-1): the date the
+    /// folder was made and its screenshots on disk, so the tester can find
+    /// the files (Show folder) or delete it.
+    fn damaged_row(&self, id: Uuid, dir: &Path, style: &TimeStyle) -> RecentRun {
+        let made = std::fs::metadata(dir)
+            .and_then(|m| m.created().or_else(|_| m.modified()))
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        let at = Stamp {
+            utc_ms: made,
+            ..self.clock.now()
+        };
+        let screenshots = std::fs::read_dir(dir.join("images")).map_or(0, |rd| {
+            rd.flatten()
+                .filter(|e| {
+                    let n = e.file_name().to_string_lossy().to_ascii_lowercase();
+                    !n.starts_with('.') && (n.ends_with(".png") || n.ends_with(".jpg"))
+                })
+                .count()
+        });
+        RecentRun {
+            run_id: id,
+            case_id: String::new(),
+            title: String::new(),
+            started_at: style.date_time(&at),
+            state: "damaged",
+            overall: None,
+            steps: 0,
+            screenshots,
+            reports: 0,
+            export_folder: None,
+            report_files: 0,
+            jira: RecentJira {
+                issue_key: String::new(),
+                state: "none",
+            },
+            busy: self.busy.is_busy(&id.to_string()),
+            retest_of: None,
+            cursor: 0,
+            last_saved_at: String::new(),
+            started_ms: made,
+        }
     }
 
     /// A run by ID: the open one, else read from disk.
@@ -980,7 +2087,10 @@ impl Engine {
             }
         }
         let dir = self.run_dir(run_id)?;
-        let text = std::fs::read_to_string(dir.join(LOG_FILE)).map_err(|_| AppError::UnknownRun)?;
+        let text = crate::storage::read_run_log(&dir)
+            .ok()
+            .flatten()
+            .ok_or(AppError::UnknownRun)?;
         Ok(Run::replay(&read_log(&text).events)?)
     }
 
@@ -1000,6 +2110,24 @@ impl Engine {
         out
     }
 
+    /// EC-4.21: write a failed capture to the open run's log, with the
+    /// reason the tester was shown. Nothing when no active run is open.
+    pub(crate) fn log_capture_failed(&mut self, reason: &str, region: bool) -> AppResult<()> {
+        if !self.active.as_ref().is_some_and(|l| l.run.is_active()) {
+            return Ok(());
+        }
+        self.commit(EventKind::CaptureFailed {
+            reason: reason.to_string(),
+            region,
+        })
+    }
+
+    /// Log that a saved region box no longer fits the displays (AC-M05.4,
+    /// EC-4.05). The auditor sees why the region was drawn again.
+    pub(crate) fn log_display_changed(&mut self) -> AppResult<()> {
+        self.commit(EventKind::DisplayChanged)
+    }
+
     /// Log a Jira upload in a run's session.jsonl (spec J2 step 5).
     pub(crate) fn log_jira_upload(&mut self, run_id: &str, kind: EventKind) -> AppResult<()> {
         self.with_run(run_id, |e| e.commit(kind))
@@ -1011,9 +2139,96 @@ impl Engine {
         self.peek = run_id;
     }
 
-    /// Drop the open run from memory (Home); its files stay.
+    /// Drop the open run from memory (Home); its files stay. An unanswered
+    /// trash prompt keeps the older reports.
     pub(crate) fn close(&mut self) {
+        self.settle_pending();
         self.active = None;
+    }
+
+    /// Finish an export whose trash prompt was never answered: the older
+    /// reports are kept and the manifest is written.
+    fn settle_pending(&mut self) {
+        if let Some(p) = self.pending_export.take() {
+            let run_id = p.run_id.to_string();
+            if let Err(e) = self.with_run(&run_id, move |e| e.finish_export(p.finish)) {
+                eprintln!("export of {run_id} could not be finished: {e}");
+            }
+        }
+    }
+
+    /// At start: finish exports whose trash moves were interrupted (K-R2
+    /// item 10): the moves are completed, then the manifest is written.
+    /// Also an export that crashed after `exportDone` but before the
+    /// manifest (F12 P2-4): its folder still has the in-progress marker.
+    pub(crate) fn recover_exports(&mut self) {
+        for r in self.list_runs() {
+            let id = r.run_id.to_string();
+            if self.pending_export.as_ref().is_some_and(|p| p.run_id == r.run_id) || self.busy.is_busy(&id) {
+                continue;
+            }
+            let Ok(run) = self.load_run(&id) else { continue };
+            let Some(info) = run.last_export.clone() else { continue };
+            let folder = PathBuf::from(&info.folder);
+            if !folder.join(export::TRASH_PENDING).exists() && !folder.join(export::IN_PROGRESS).exists() {
+                continue;
+            }
+            if folder.join(export::IN_PROGRESS).exists() {
+                let stems = self.result_stems(&run, std::slice::from_ref(&info.stem));
+                export::remove_unrecorded_reports(&folder, &stems, run.report_version);
+            }
+            export::recover_folder(&folder, &*self.trasher);
+            let finish = FinishExport {
+                folder: folder.clone(),
+                version: run.report_version,
+                excluded: std::collections::HashSet::new(),
+                docx_name: String::new(),
+                pdf_name: String::new(),
+                warning: None,
+                glyphs: Vec::new(),
+            };
+            if let Err(e) = self.with_run(&id, move |e| e.finish_export(finish)) {
+                eprintln!("export of {id} could not be finished: {e}");
+            }
+        }
+    }
+
+    /// One report file of the open run's last export (F14-7): `what` is
+    /// "docx" or "pdf". Refused when that file was not written.
+    pub(crate) fn output_file_of_current(&self, what: &str) -> AppResult<PathBuf> {
+        let run = self.run()?;
+        let info = run.last_export.as_ref().ok_or(AppError::NotExported)?;
+        let (ext, name) = match what {
+            "docx" => ("docx", "Word"),
+            "pdf" => ("pdf", "PDF"),
+            other => return Err(AppError::Other(format!("unknown output {other}"))),
+        };
+        let path = PathBuf::from(&info.folder).join(naming::versioned(&info.stem, run.report_version, ext));
+        if !path.exists() {
+            return Err(AppError::Other(format!(
+                "This export has no {name} report. Turn on {name} in Settings → Output and reports, then export again."
+            )));
+        }
+        Ok(path)
+    }
+
+    /// Every stem this run's reports can have: `known` plus the name for
+    /// each overall result (F12 P2-4 cleanup after a crashed export).
+    fn result_stems(&self, run: &Run, known: &[String]) -> Vec<String> {
+        let mut out = known.to_vec();
+        for r in [
+            OverallResult::Passed,
+            OverallResult::Failed,
+            OverallResult::Blocked,
+            OverallResult::Incomplete,
+        ] {
+            if let Ok((_, st)) = self.run_names(run, r) {
+                if !out.contains(&st) {
+                    out.push(st);
+                }
+            }
+        }
+        out
     }
 
     /// Output folder and latest PDF of the open run.
@@ -1028,7 +2243,10 @@ impl Engine {
             Some(l) if l.run.header.id.to_string() == run_id => l.run.clone(),
             _ => {
                 let dir = self.run_dir(run_id)?;
-                let text = std::fs::read_to_string(dir.join(LOG_FILE)).map_err(|_| AppError::UnknownRun)?;
+                let text = crate::storage::read_run_log(&dir)
+                    .ok()
+                    .flatten()
+                    .ok_or(AppError::UnknownRun)?;
                 Run::replay(&read_log(&text).events)?
             }
         };
@@ -1092,10 +2310,11 @@ impl Engine {
             return Err(CaptureError::NoMonitor.into());
         }
         if quick && self.run()?.needs_step_for_capture() {
+            // F04-1 / P2-2: on the empty slot a capture adds an unnamed step
+            // at the end; "Step N" is only a display fallback.
             let run = self.run()?;
-            let n = run.steps.len() + 1;
-            let after = run.current_step().map(|s| s.step_id);
-            let kind = run.add_step(after, format!("Step {n}"))?;
+            let after = run.steps.last().map(|s| s.step_id);
+            let kind = run.add_step(after, String::new())?;
             self.commit(kind)?;
         }
         let step_id = self.run()?.current_step().ok_or(RunError::NoSuchStep)?.step_id;
@@ -1104,13 +2323,21 @@ impl Engine {
         let mut figs = Vec::new();
         let mut mostly_black = false;
         for img in images {
-            let (attempt, k) = self.run()?.next_image(step_id)?;
-            let rel = naming::image_name(&step_id, k);
+            let (attempt, _) = self.run()?.next_image(step_id)?;
+            // F14-16: `images/step-03_fig-3.2_<id>.png`, numbered as now.
+            let id = Uuid::new_v4();
+            let number = self
+                .run()?
+                .steps
+                .iter()
+                .position(|s| s.step_id == step_id)
+                .map_or(0, |i| i + 1);
+            let fig = self.run()?.images_of(step_id).count() + 1;
+            let rel = naming::image_file_name(number, fig, &id);
             let prev_id = self.run()?.images_of(step_id).last().map(|e| e.id);
             let l = self.active.as_mut().ok_or(AppError::NoRun)?;
             mostly_black |= img.mostly_black;
             let sha256 = l.writer.storage_mut().write_new_hashed(&rel, &img.png)?;
-            let id = Uuid::new_v4();
             let duplicate_of = prev_id.filter(|_| previous.as_deref() == Some(sha256.as_str()));
             previous = Some(sha256.clone());
             let kind = l.run.add_evidence(Evidence {
@@ -1144,7 +2371,7 @@ impl Engine {
         let fig = figs.first().cloned().unwrap_or_default();
         let run = self.run()?;
         Ok(CaptureOutcome {
-            run: view(run, &(self.time_style)()),
+            run: self.view_of(run),
             toast: if mostly_black {
                 crate::capture::MOSTLY_BLACK_MESSAGE.to_string()
             } else if duplicate_of.is_some() {
@@ -1177,13 +2404,40 @@ impl Engine {
         calls: &[testmate_core::api::CallRecord],
         console: Option<&testmate_core::api::Ring<testmate_core::api::ConsoleRecord>>,
     ) -> AppResult<RunView> {
+        self.attach_api_picked(step_id, calls, console, None)
+    }
+
+    /// [`Engine::attach_api`]; with `console_ids` the console file holds
+    /// exactly the entries the tester ticked (F11-7), not the time window.
+    pub(crate) fn attach_api_picked(
+        &mut self,
+        step_id: &str,
+        calls: &[testmate_core::api::CallRecord],
+        console: Option<&testmate_core::api::Ring<testmate_core::api::ConsoleRecord>>,
+        console_ids: Option<&[String]>,
+    ) -> AppResult<RunView> {
         let id = Self::step_uuid(step_id)?;
         if calls.is_empty() && console.is_none() {
             return Err(AppError::Other("Choose at least one call to attach.".into()));
         }
+        // E11: a call already on this step is refused; the same call twice
+        // in one request counts once.
+        let mut seen = std::collections::HashSet::new();
+        let calls: Vec<&testmate_core::api::CallRecord> = calls.iter().filter(|c| seen.insert(&c.head.id)).collect();
+        let attached = self.run()?.evidence.iter().any(|e| {
+            e.step_id == id
+                && !e.removed
+                && e.api
+                    .as_ref()
+                    .and_then(|a| a.call_id.as_ref())
+                    .is_some_and(|c| seen.contains(c))
+        });
+        if attached {
+            return Err(AppError::Other(API_ALREADY_ATTACHED.into()));
+        }
         let style = (self.time_style)();
         let now = self.clock.now();
-        for c in calls {
+        for c in &calls {
             let (attempt, _) = self.run()?.next_image(id)?;
             let k = self
                 .run()?
@@ -1202,6 +2456,7 @@ impl Engine {
                 status: c.head.status,
                 error: c.head.error.clone(),
                 at_ms: c.at_ms,
+                call_id: Some(c.head.id.clone()),
             };
             self.add_file_evidence(
                 id,
@@ -1217,7 +2472,10 @@ impl Engine {
         if let Some(ring) = console {
             let to = calls.iter().map(|c| c.at_ms).max().unwrap_or(now.utc_ms) + 5_000;
             let from = calls.iter().map(|c| c.at_ms).min().unwrap_or(now.utc_ms) - 30_000;
-            let entries = testmate_core::api::console_window(ring, from, to);
+            let entries = match console_ids {
+                Some(ids) => testmate_core::api::console_picked(ring, ids),
+                None => testmate_core::api::console_window(ring, from, to),
+            };
             let mut text = String::new();
             for e in &entries {
                 let at = Stamp {
@@ -1265,7 +2523,7 @@ impl Engine {
                 now,
             )?;
         }
-        Ok(view(self.run()?, &style))
+        self.open_view()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1310,42 +2568,117 @@ impl Engine {
 
     /// Pass / Fail / Blocked / Skip (AC-M06.1). Errors come from the core.
     /// `step_edit`: set a step name (Quick-run bar or Review). Empty text
-    /// falls back to "Step N" in a Quick run and is refused otherwise.
+    /// leaves a Quick-run step unnamed (the UI shows "Step N", F04-1) and is
+    /// refused otherwise.
     pub(crate) fn edit_step(&mut self, step_id: &str, text: &str) -> AppResult<RunView> {
+        self.ensure_not_busy()?;
         let id = Self::step_uuid(step_id)?;
         let run = self.run()?;
-        let mut text = text.trim().to_string();
-        if text.is_empty() && run.header.quick {
-            let n = run
-                .steps
-                .iter()
-                .position(|s| s.step_id == id)
-                .ok_or(RunError::NoSuchStep)?;
-            text = format!("Step {}", n + 1);
+        let text = text.trim().to_string();
+        if run.step(id).is_some_and(|s| s.text == text) {
+            return self.open_view();
         }
         let kind = run.set_step_text(id, text)?;
         self.commit(kind)?;
-        Ok(view(self.run()?, &(self.time_style)()))
+        self.open_view()
     }
 
-    /// `review_set_status`: correct a status in Review (same rules as Pass/Fail/…).
+    /// `review_set_status`: correct a status in Review (same rules as
+    /// Pass/Fail/…, plus the F13-2 reason rule). The same status and text
+    /// again records nothing (`markUnchanged`, P2-1).
     pub(crate) fn correct_status(
         &mut self,
         step_id: &str,
         status: StepStatus,
         input: ResultInput,
+        review_reason: Option<String>,
     ) -> AppResult<RunView> {
+        self.ensure_not_busy()?;
         let id = Self::step_uuid(step_id)?;
-        let kind = self.run()?.correct_status(id, status, input)?;
+        if self.run()?.status_unchanged(id, status, &input) {
+            let mut v = self.open_view()?;
+            v.mark_unchanged = true;
+            return Ok(v);
+        }
+        let kind = self.run()?.correct_status(id, status, input, review_reason)?;
         self.commit(kind)?;
-        Ok(view(self.run()?, &(self.time_style)()))
+        self.open_view()
     }
 
     pub(crate) fn set_status(&mut self, step_id: &str, status: StepStatus, input: ResultInput) -> AppResult<RunView> {
+        self.mark(step_id, status, input, &MarkOptions::default())
+    }
+
+    /// `run_set_status` with the F09-2 guard: the same result again records
+    /// nothing (`markUnchanged`), and a stale view (`expectStatus` differs
+    /// from the step's status now) marks nothing. With `advance`, a recorded
+    /// mark moves to the next Not run step in the same call.
+    pub(crate) fn mark(
+        &mut self,
+        step_id: &str,
+        status: StepStatus,
+        input: ResultInput,
+        opts: &MarkOptions,
+    ) -> AppResult<RunView> {
+        self.mark_with(step_id, status, input, None, opts)
+    }
+
+    /// [`Engine::mark`] with the Fail severity (F10-16; dropped for any
+    /// other status). A change of severity alone is recorded.
+    pub(crate) fn mark_with(
+        &mut self,
+        step_id: &str,
+        status: StepStatus,
+        input: ResultInput,
+        severity: Option<Severity>,
+        opts: &MarkOptions,
+    ) -> AppResult<RunView> {
         let id = Self::step_uuid(step_id)?;
-        let kind = self.run()?.set_status(id, status, input)?;
+        let run = self.run()?;
+        if !run.is_active() {
+            return Err(RunError::Ended.into());
+        }
+        let current = run.step(id).ok_or(RunError::NoSuchStep)?.status();
+        if run.status_unchanged_with(id, status, &input, severity) {
+            let mut v = self.open_view()?;
+            v.mark_unchanged = true;
+            return Ok(v);
+        }
+        if opts.expect_status.is_some_and(|e| e != current) {
+            return Err(AppError::Other(STALE_MARK.into()));
+        }
+        let kind = run.set_status_with(id, status, input, severity)?;
         self.commit(kind)?;
-        Ok(view(self.run()?, &(self.time_style)()))
+        if opts.advance {
+            let run = self.run()?;
+            if let Some(i) = run.steps.iter().position(|s| s.step_id == id) {
+                if run.cursor == i {
+                    if let Some(t) = run.advance_target(i) {
+                        let kind = run.navigate(t)?;
+                        self.commit(kind)?;
+                    }
+                }
+            }
+        }
+        self.open_view()
+    }
+
+    /// `run_override {result, reason}`: set the overall result by hand in
+    /// Review (EC-7.03); `result: None` clears it.
+    pub(crate) fn override_overall(&mut self, result: Option<OverallResult>, reason: &str) -> AppResult<RunView> {
+        self.ensure_not_busy()?;
+        let kind = self.run()?.override_overall(result, reason)?;
+        self.commit(kind)?;
+        self.open_view()
+    }
+
+    /// `run_undo_mark {stepId}`: take back the last mark of this step
+    /// (F09-1). The cursor goes back to the step.
+    pub(crate) fn undo_mark(&mut self, step_id: &str) -> AppResult<RunView> {
+        let id = Self::step_uuid(step_id)?;
+        let kind = self.run()?.undo_mark(id)?;
+        self.commit(kind)?;
+        self.open_view()
     }
 
     /// Retry step (AC-M06.3).
@@ -1353,12 +2686,13 @@ impl Engine {
         let id = self.run()?.current_step().ok_or(RunError::NoSuchStep)?.step_id;
         let kind = self.run()?.retry_step(id)?;
         self.commit(kind)?;
-        Ok(view(self.run()?, &(self.time_style)()))
+        self.open_view()
     }
 
     /// `run_add_step` with an optional `afterStepId` (Review "＋ Add a step
     /// here"). An ended run is reopened first.
     pub(crate) fn add_step_after(&mut self, text: &str, after_step_id: Option<&str>) -> AppResult<RunView> {
+        self.ensure_not_busy()?;
         let text = text.trim();
         let run = self.run()?;
         if text.is_empty() && !run.header.quick {
@@ -1381,14 +2715,14 @@ impl Engine {
         let after = after.or_else(|| run.current_step().map(|s| s.step_id));
         let kind = run.add_step(after, text.to_string())?;
         self.commit(kind)?;
-        Ok(view(self.run()?, &(self.time_style)()))
+        self.open_view()
     }
 
     /// ‹ › navigation.
     pub(crate) fn navigate(&mut self, index: usize) -> AppResult<RunView> {
         let kind = self.run()?.navigate(index)?;
         self.commit(kind)?;
-        Ok(view(self.run()?, &(self.time_style)()))
+        self.open_view()
     }
 
     /// Stop run, from the bar (None) or from the Fail panel (the failed
@@ -1406,7 +2740,7 @@ impl Engine {
         };
         let kind = self.run()?.stop(from)?;
         self.commit(kind)?;
-        Ok(view(self.run()?, &(self.time_style)()))
+        self.open_view()
     }
 
     /// Finish run (before the last step it works as Stop run).
@@ -1414,6 +2748,7 @@ impl Engine {
     /// first Not run step; when there is none, an empty step is added after
     /// the last one.
     pub(crate) fn reopen(&mut self) -> AppResult<RunView> {
+        self.ensure_not_busy()?;
         let kind = self.run()?.reopen()?;
         self.commit(kind)?;
         let run = self.run()?;
@@ -1422,31 +2757,53 @@ impl Engine {
             None => run.add_step(run.steps.last().map(|s| s.step_id), String::new())?,
         };
         self.commit(kind)?;
-        Ok(view(self.run()?, &(self.time_style)()))
+        self.open_view()
     }
 
     /// `step_delete`: delete a step in Review (F2); its images leave the run.
     pub(crate) fn delete_step(&mut self, step_id: &str) -> AppResult<RunView> {
+        self.ensure_not_busy()?;
         let id = Self::step_uuid(step_id)?;
         let kind = self.run()?.delete_step(id)?;
         self.commit(kind)?;
-        Ok(view(self.run()?, &(self.time_style)()))
+        self.open_view()
     }
 
     pub(crate) fn finish(&mut self) -> AppResult<RunView> {
+        self.finish_with(CapturedUnmarked::Leave)
+    }
+
+    /// `run_finish {capturedUnmarked}`: steps with a screenshot and no
+    /// result are marked Pass or left Not run (F04-8).
+    pub(crate) fn finish_with(&mut self, captured: CapturedUnmarked) -> AppResult<RunView> {
         // Check first, so a refused Finish deletes nothing.
         self.run()?.finish()?;
-        // G4: a Quick run drops empty placeholder steps (Not run, no images).
+        if captured == CapturedUnmarked::Pass {
+            for id in self.run()?.captured_unmarked() {
+                let kind = self.run()?.set_status(id, StepStatus::Pass, ResultInput::default())?;
+                self.commit(kind)?;
+            }
+        }
+        // G4: a Quick run drops empty placeholder steps: Not run, no images
+        // and no name. A step the tester named is kept as Not run (F04-7).
+        // F13-1: in a case run, the empty step Continue testing added is
+        // dropped the same way while it is still unnamed and empty.
         let run = self.run()?;
-        let empty: Vec<Uuid> = if run.header.quick {
-            run.steps
-                .iter()
-                .filter(|s| s.status() == StepStatus::NotRun && run.images_of(s.step_id).next().is_none())
-                .map(|s| s.step_id)
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let quick = run.header.quick;
+        let empty: Vec<Uuid> = run
+            .steps
+            .iter()
+            .filter(|s| {
+                s.status() == StepStatus::NotRun
+                    && run.images_of(s.step_id).next().is_none()
+                    && if quick {
+                        is_default_step_name(&s.text)
+                    } else {
+                        s.added && s.text.trim().is_empty()
+                    }
+            })
+            .map(|s| s.step_id)
+            .collect();
         let mut removed = 0;
         for id in empty {
             if let Ok(kind) = self.run()?.delete_step(id) {
@@ -1457,22 +2814,64 @@ impl Engine {
         let kind = self.run()?.finish()?;
         self.commit(kind)?;
         if removed > 0 {
-            let mut v = view(self.run()?, &(self.time_style)());
-            v.notice = Some(format!(
-                "Removed {removed} empty step{}",
-                if removed == 1 { "" } else { "s" }
-            ));
+            let mut v = self.view_of(self.run()?);
+            v.notice = Some(if removed == 1 {
+                "Removed 1 empty step. Restore it under Removed below.".to_string()
+            } else {
+                format!("Removed {removed} empty steps. Restore them under Removed below.")
+            });
             return Ok(v);
         }
-        Ok(view(self.run()?, &(self.time_style)()))
+        self.open_view()
     }
 
     /// Remove an image in Review; the file stays (EC-7.01).
     pub(crate) fn remove_image(&mut self, evidence_id: &str) -> AppResult<RunView> {
+        self.ensure_not_busy()?;
         let id = Uuid::parse_str(evidence_id).map_err(|_| AppError::NoImage)?;
         let kind = self.run()?.remove_evidence(id)?;
         self.commit(kind)?;
-        Ok(view(self.run()?, &(self.time_style)()))
+        self.open_view()
+    }
+
+    /// `evidence_restore`: put a removed image back (E6). Refused while busy.
+    pub(crate) fn restore_image(&mut self, evidence_id: &str) -> AppResult<RunView> {
+        self.ensure_not_busy()?;
+        let id = Uuid::parse_str(evidence_id).map_err(|_| AppError::NoImage)?;
+        let kind = self.run()?.restore_evidence(id)?;
+        self.commit(kind)?;
+        self.open_view()
+    }
+
+    /// `step_restore`: put a deleted step back with its images, bugs and
+    /// draft (E6). Refused while busy.
+    pub(crate) fn restore_step(&mut self, step_id: &str) -> AppResult<RunView> {
+        self.ensure_not_busy()?;
+        let id = Self::step_uuid(step_id)?;
+        let kind = self.run()?.restore_step(id)?;
+        self.commit(kind)?;
+        self.open_view()
+    }
+
+    /// `draft_save`: keep panel text for a step (U3). The status is not changed.
+    pub(crate) fn save_draft(
+        &mut self,
+        step_id: &str,
+        status: StepStatus,
+        text: &str,
+        category: Option<BlockedCategory>,
+    ) -> AppResult<()> {
+        let id = Self::step_uuid(step_id)?;
+        let run = self.run()?;
+        let unchanged = run.step(id).is_some_and(|s| match &s.draft {
+            Some(d) => d.status == status && d.text == text && d.category == category,
+            None => text.trim().is_empty() && category.is_none(),
+        });
+        if unchanged {
+            return Ok(());
+        }
+        let kind = run.save_draft(id, status, text, category)?;
+        self.commit(kind)
     }
 
     /// A small PNG data URL of an image, for Review (CSP allows `data:`).
@@ -1491,21 +2890,102 @@ impl Engine {
         Ok(match in_open {
             Some(p) => p?,
             None => {
-                let run_id = self.peek.as_deref().ok_or(AppError::NoImage)?;
-                let run = self.load_run(run_id)?;
+                // The peeked run, else the run the open retest repeats (its
+                // "Earlier run" reference images, F16 P2-1; read only).
+                let earlier = self
+                    .active
+                    .as_ref()
+                    .and_then(|l| l.run.header.retest_of)
+                    .map(|u| u.to_string());
+                let run_id = self.peek.clone().or(earlier).ok_or(AppError::NoImage)?;
+                let run = self.load_run(&run_id)?;
                 let e = run.evidence.iter().find(|e| e.id == id).ok_or(AppError::NoImage)?;
-                FsStorage::new(self.run_dir(run_id)?).resolve(&e.file)?
+                FsStorage::new(self.run_dir(&run_id)?).resolve(&e.file)?
             }
         })
     }
 
-    /// Retest failed cases: a new run linked to this one (Glossary: Retest).
-    pub(crate) fn retest(&mut self) -> AppResult<RunView> {
-        let header = self
-            .run()?
-            .retest_header(Uuid::new_v4())
-            .ok_or(AppError::NothingToRetest)?;
+    /// Retest this case: a new run linked to this one (Glossary: Retest).
+    /// Only from an ended run (F16 P2-3). The header is fresh (F16-1, F16-2):
+    /// the build typed in the Build sheet (empty = cleared, P2-4), the tester
+    /// from Settings (else the earlier run's), and the app version, schema
+    /// version and OS of now. The case, Jira key, base URL, browser, test
+    /// account and step names (also of a Quick run, P2-1) carry over; no
+    /// image does.
+    pub(crate) fn retest(&mut self, build: Option<String>) -> AppResult<RunView> {
+        use testmate_core::limits::{check, Field};
+        let build = build.map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
+        if let Some(b) = &build {
+            check(Field::Env, b).map_err(|e| AppError::Other(e.to_string()))?;
+        }
+        let run = self.run()?;
+        if run.is_active() {
+            return Err(AppError::RetestActive);
+        }
+        let mut header = run.retest_header(Uuid::new_v4()).ok_or(AppError::NothingToRetest)?;
+        let tester = self.settings.tester.trim();
+        if !tester.is_empty() {
+            header.tester = tester.to_string();
+        }
+        header.schema_version = SCHEMA_VERSION;
+        header.app_version = env!("CARGO_PKG_VERSION").to_string();
+        header.environment.os = Some(self.os.clone()).filter(|s| !s.is_empty());
+        header.environment.locale = Some(env_locale()).filter(|s| !s.trim().is_empty());
+        header.environment.build = build;
         self.begin(header)
+    }
+
+    /// `retest_info`: what the open run retests (F16-3, P2-1), for the bar,
+    /// Review, Done and the "Earlier run" references. `None` when the open
+    /// run is no retest. A deleted earlier run gives `found: false`.
+    pub(crate) fn retest_info(&self) -> AppResult<Option<RetestInfo>> {
+        let Some(earlier) = self.run()?.header.retest_of else {
+            return Ok(None);
+        };
+        let Ok(run) = self.load_run(&earlier.to_string()) else {
+            return Ok(Some(RetestInfo {
+                run_id: earlier,
+                found: false,
+                ..RetestInfo::default()
+            }));
+        };
+        let v = self.view_of(&run);
+        Ok(Some(RetestInfo {
+            run_id: earlier,
+            found: true,
+            started_at: (self.time_style)().date_time(&run.started_at),
+            overall: Some(overall_word(run.overall())),
+            quick: run.header.quick,
+            steps: v
+                .steps
+                .into_iter()
+                .map(|s| EarlierStep {
+                    number: s.number,
+                    text: s.text,
+                    status: s.status,
+                    images: s.images,
+                })
+                .collect(),
+        }))
+    }
+
+    /// The report's readable "Retest of" line (F16-4).
+    pub(crate) fn retest_label(&self, earlier: Uuid) -> String {
+        match self.load_run(&earlier.to_string()) {
+            Ok(run) => {
+                let word = overall_word(run.overall());
+                let mut cap = word.chars();
+                let result = cap
+                    .next()
+                    .map(|c| c.to_uppercase().chain(cap).collect::<String>())
+                    .unwrap_or_default();
+                format!(
+                    "the run of {} ({result}) · run ID {earlier}",
+                    (self.time_style)().date_time(&run.started_at)
+                )
+            }
+            Err(_) => format!("run ID {earlier} (earlier run not on this computer)"),
+        }
     }
 
     // ---- export ----
@@ -1514,12 +2994,52 @@ impl Engine {
     /// first (AC-M08.N1). A re-export is a new report version (`_v2`) in the
     /// same folder with the same stem (AC-M13.R5).
     pub(crate) fn export(&mut self, confirm_not_run: bool) -> AppResult<ExportResult> {
-        self.export_with(confirm_not_run, &ExportOptions::default())
+        self.export_with(
+            confirm_not_run,
+            &ExportOptions {
+                prompt_trash: true,
+                ..ExportOptions::default()
+            },
+        )
     }
 
     /// Export with Jira options: images and API/console files left out
     /// (placeholders, `excludedFromUpload`), or report images as JPEG (413 fallback).
+    ///
+    /// The export folder holds `.export-in-progress` until the manifest is
+    /// written (K-R2 item 15). Originals of removed images leave the export
+    /// folder (E3). With `opts.prompt_trash`, older report versions that
+    /// still show a removed image are offered for the Trash before the
+    /// manifest is hashed (`trashPrompt`, answered by [`Self::export_trash_answer`]).
     pub(crate) fn export_with(&mut self, confirm_not_run: bool, opts: &ExportOptions) -> AppResult<ExportResult> {
+        let root = self.output_root();
+        let need_mb = self.export_need_mb();
+        self.export_inner(confirm_not_run, opts, need_mb)
+            .map_err(|e| export_error(e, &root, need_mb))
+    }
+
+    /// Megabytes an export of the open run needs free (F14-20): the
+    /// originals once, plus once per report format (each report embeds
+    /// every image), plus the space every write keeps free.
+    fn export_need_mb(&self) -> u64 {
+        let Ok(l) = self.loaded() else {
+            return 0;
+        };
+        let images: u64 = l
+            .run
+            .evidence
+            .iter()
+            .filter(|e| !e.removed)
+            .filter_map(|e| std::fs::metadata(l.dir().join(&e.file)).ok())
+            .map(|m| m.len())
+            .sum();
+        let formats = u64::from(self.settings.format_docx) + u64::from(self.settings.format_pdf);
+        (images * (1 + formats)).div_ceil(1024 * 1024) + testmate_core::precheck::MIN_FREE_TO_WRITE_MB
+    }
+
+    fn export_inner(&mut self, confirm_not_run: bool, opts: &ExportOptions, need_mb: u64) -> AppResult<ExportResult> {
+        // An unanswered prompt from an earlier export keeps the reports.
+        self.settle_pending();
         let not_run = self.run()?.count(StepStatus::NotRun);
         if not_run > 0 && !confirm_not_run {
             return Ok(ExportResult::NeedsConfirm {
@@ -1527,54 +3047,144 @@ impl Engine {
             });
         }
         let root = self.output_root();
-        std::fs::create_dir_all(&root).map_err(|e| ExportError::Io {
+        // Owner-only, like the pre-check (PRD Security: data at rest, F01 N6).
+        crate::storage::create_private_dir_all(&root).map_err(|e| ExportError::Io {
             path: root.clone(),
             source: e,
         })?;
-        let warning = self.check_space(&root)?;
+        // Refused before anything is written when this export would not fit (F14-20).
+        let warning = match (self.free_space)(&root) {
+            Some(free) => {
+                let free_mb = free / (1024 * 1024);
+                if free_mb < need_mb {
+                    return Err(ExportError::NoSpace {
+                        need_mb: need_mb - free_mb,
+                    }
+                    .into());
+                }
+                space_verdict(free).warning()
+            }
+            None => None,
+        };
         let (want_docx, want_pdf) = (self.settings.format_docx, self.settings.format_pdf);
         let jpeg = opts.jpeg || self.settings.report_image_format == ReportImages::Jpeg90;
         let l = self.loaded()?;
         let run = l.run.clone();
         let live = l.dir().to_path_buf();
+        let paper = export::layout::Paper::resolve(
+            self.settings.paper_size,
+            run.header
+                .environment
+                .locale
+                .clone()
+                .unwrap_or_else(env_locale)
+                .as_str(),
+        );
+        let report_opts = export::ReportOptions { jpeg, paper };
 
-        // Folder and stem: fixed at the first export.
+        // Folder: fixed at the first export. Stem: the first one, with the
+        // result as it is now (F13 P2-4), unless the pattern changed since.
         let overall = run.overall();
+        let mut stems: Vec<String> = Vec::new();
         let (folder, stem) = match &run.last_export {
             Some(info) => {
                 let f = PathBuf::from(&info.folder);
                 std::fs::create_dir_all(&f).map_err(export::io_at(&f))?;
-                (f, info.stem.clone())
+                stems.push(info.stem.clone());
+                let first = run.first_export_result.unwrap_or(overall);
+                let same_pattern = self.run_names(&run, first).is_ok_and(|(_, st)| st == info.stem);
+                for r in [
+                    OverallResult::Passed,
+                    OverallResult::Failed,
+                    OverallResult::Blocked,
+                    OverallResult::Incomplete,
+                ] {
+                    if let Ok((_, st)) = self.run_names(&run, r) {
+                        if same_pattern && !stems.contains(&st) {
+                            stems.push(st);
+                        }
+                    }
+                }
+                let stem = if same_pattern {
+                    self.run_names(&run, overall)?.1
+                } else {
+                    info.stem.clone()
+                };
+                (f, stem)
             }
             None => {
                 let (rel, stem) = self.run_names(&run, overall)?;
-                (export::create_run_folder(&root, &rel)?, stem)
+                // F12 P2-4: a crash during the first export left a half
+                // folder of this run: reuse it, never a second `_2` folder.
+                let folder = match export::half_export_folder(&root, &rel, &run.header.id.to_string()) {
+                    Some(f) => f,
+                    None => export::create_run_folder(&root, &rel)?,
+                };
+                (folder, stem)
             }
         };
+        export::recover_folder(&folder, &*self.trasher);
+        // A marker left by an export that failed, crashed or was quit at
+        // the Trash prompt is stale: this export replaces it (it would
+        // otherwise block every later export). Report files the crashed
+        // attempt left (never logged) go first, so the version is reused.
+        if folder.join(export::IN_PROGRESS).exists() {
+            export::remove_unrecorded_reports(&folder, &self.result_stems(&run, &stems), run.report_version);
+        }
+        write_file_atomic(
+            &folder.join(export::IN_PROGRESS),
+            export::in_progress_body(&run.header.id.to_string()).as_bytes(),
+            true,
+        )?;
         // Report version; an existing file (for example open in Word) moves to the next one (EC-8.02).
+        if !stems.contains(&stem) {
+            stems.push(stem.clone());
+        }
         let mut version = run.report_version + 1;
-        while folder.join(naming::versioned(&stem, version, "docx")).exists()
-            || folder.join(naming::versioned(&stem, version, "pdf")).exists()
-        {
+        while stems.iter().any(|st| {
+            folder.join(naming::versioned(st, version, "docx")).exists()
+                || folder.join(naming::versioned(st, version, "pdf")).exists()
+        }) {
             version += 1;
         }
 
         // Originals: verified against the capture checksum, copied byte for byte.
         let out = FsStorage::new(&folder);
+        let src_root = FsStorage::new(&live);
+        let mut kept = Vec::new();
+        for e in &run.evidence {
+            let dst = out.resolve(&e.file)?;
+            if e.removed {
+                // E3: removed means gone from everything shareable. The
+                // original stays in the app-data run folder for Restore.
+                if dst.is_file() {
+                    std::fs::remove_file(&dst).map_err(export::io_at(&dst))?;
+                }
+                continue;
+            }
+            kept.push((e, src_root.resolve(&e.file)?, dst));
+        }
+        // Read and check the originals on all cores; the bytes are shared
+        // by the copy and the report renditions. Each copy is let go as soon
+        // as it is written and each rendition input once it is made, so a
+        // stamped export does not hold the originals while the reports are
+        // made (P2-2).
+        let originals: Vec<Arc<Vec<u8>>> = export::par_map(export::STAGE_ORIGINALS, &kept, |(e, src, _)| {
+            let label = match run.figure_of(e.id) {
+                Some((n, k)) => format!("Fig {n}.{k} (step {n})"),
+                None => e.file.rsplit('/').next().unwrap_or(&e.file).to_string(),
+            };
+            export::read_verified(src, &label, &e.sha256).map(Arc::new)
+        })?;
+        let mut copies: Vec<(PathBuf, Arc<Vec<u8>>)> = Vec::new();
         let mut images = Vec::new();
         let mut consoles = export::Consoles::new();
-        for e in run.evidence.iter().filter(|e| !e.removed) {
-            let src = FsStorage::new(&live).resolve(&e.file)?;
-            let bytes = std::fs::read(&src).map_err(export::io_at(&src))?;
-            if sha256_hex(&bytes) != e.sha256 {
-                return Err(ExportError::Integrity(e.file.clone()).into());
-            }
-            let dst = out.resolve(&e.file)?;
-            if !dst.exists() {
-                write_file_atomic(&dst, &bytes, false)?;
-            }
+        for ((e, _, dst), bytes) in kept.iter().zip(originals) {
             if e.kind == EvidenceKind::Console {
                 consoles.insert(e.id, String::from_utf8_lossy(&bytes).into_owned());
+            }
+            if !dst.exists() {
+                copies.push((dst.clone(), Arc::clone(&bytes)));
             }
             if e.is_image() {
                 let opts = export::RenditionOptions {
@@ -1584,38 +3194,86 @@ impl Engine {
                 images.push((e.id, e.file.as_str(), bytes, opts));
             }
         }
-        // A stamp means decode, draw and encode each image: done on all cores.
-        let renditions: Renditions = export::renditions(images)?;
 
         let mut model = Report::from_run(&run, self.clock.now(), version, &(self.time_style)());
+        model.retest_label = run.header.retest_of.map(|id| self.retest_label(id));
         model.withhold(&opts.images, &opts.files);
+        // The copies are flushed to disk while the reports are made in
+        // memory (a stamp means decode, draw and encode each image: done
+        // on all cores); Word and PDF are made side by side.
+        let (copied, reports) = std::thread::scope(|s| {
+            let copying = s.spawn(move || {
+                let slices: Vec<(PathBuf, &[u8])> = copies.iter().map(|(p, b)| (p.clone(), b.as_slice())).collect();
+                crate::storage::write_files_atomic(&slices, false)
+            });
+            let reports = export::renditions(images).map(|renditions| {
+                let (model, consoles, report_opts) = (&model, &consoles, &report_opts);
+                let renditions = &renditions;
+                std::thread::scope(|s| {
+                    let pdf = want_pdf
+                        .then(|| s.spawn(move || export::pdf::render(model, renditions, consoles, report_opts)));
+                    let docx = want_docx.then(|| export::docx::render(model, renditions, consoles, report_opts));
+                    let pdf = pdf.map(|j| {
+                        j.join()
+                            .unwrap_or_else(|_| Err(ExportError::Pdf("the PDF writer stopped".into())))
+                    });
+                    (docx, pdf)
+                })
+            });
+            let copied = copying.join().unwrap_or_else(|_| {
+                Err(StorageError::Io {
+                    path: folder.clone(),
+                    source: std::io::Error::other("a file writer stopped"),
+                })
+            });
+            (copied, reports)
+        });
+        copied?;
+        let (docx_bytes, pdf_bytes) = reports?;
+        // All or nothing for the reports (PO): both are made before either
+        // is written, and a failed write removes what this attempt wrote, so
+        // the version number is not used up.
+        let docx_bytes = docx_bytes.transpose()?;
+        let pdf_bytes = pdf_bytes.transpose()?;
         let mut docx_name = String::new();
         let mut pdf_name = String::new();
-        if want_docx {
+        let mut glyphs = Vec::new();
+        let mut written: Vec<PathBuf> = Vec::new();
+        let mut write_report = |name: &str, bytes: &[u8]| -> AppResult<()> {
+            let path = folder.join(name);
+            match write_report_file(&path, bytes) {
+                Ok(()) => {
+                    written.push(path);
+                    Ok(())
+                }
+                Err(e) => {
+                    for p in &written {
+                        let _ = std::fs::remove_file(p);
+                    }
+                    Err(e)
+                }
+            }
+        };
+        if let Some(bytes) = &docx_bytes {
             docx_name = naming::versioned(&stem, version, "docx");
-            write_file_atomic(
-                &folder.join(&docx_name),
-                &export::docx::render(&model, &renditions, &consoles, jpeg)?,
-                false,
-            )?;
+            write_report(&docx_name, bytes)?;
         }
-        if want_pdf {
+        if let Some(bytes) = &pdf_bytes {
             pdf_name = naming::versioned(&stem, version, "pdf");
-            write_file_atomic(
-                &folder.join(&pdf_name),
-                &export::pdf::render(&model, &renditions, &consoles, jpeg)?,
-                false,
-            )?;
+            glyphs = export::pdf::missing_glyphs(&model);
+            write_report(&pdf_name, bytes)?;
         }
+        drop(docx_bytes);
+        drop(pdf_bytes);
 
         self.commit(EventKind::ExportDone {
             result: run.first_export_result.unwrap_or(overall),
             version,
             folder: Some(folder.to_string_lossy().into_owned()),
-            stem: Some(stem),
+            stem: Some(stem.clone()),
         })?;
 
-        // The log (now with exportDone) and the manifest describe the latest version.
+        // The log (now with exportDone) describes the latest version.
         let log_src = live.join(LOG_FILE);
         let log = std::fs::read(&log_src).map_err(export::io_at(&log_src))?;
         write_file_atomic(&folder.join(LOG_FILE), &log, true)?;
@@ -1627,24 +3285,259 @@ impl Engine {
             .map(|e| e.file.clone())
             .chain(opts.files.iter().cloned())
             .collect();
-        let manifest = export::manifest::write(&folder, run, version, &excluded)?;
-
-        Ok(ExportResult::Done(Box::new(ExportView {
-            folder: folder.to_string_lossy().into_owned(),
-            report_name: if pdf_name.is_empty() {
-                docx_name.clone()
-            } else {
-                pdf_name.clone()
-            },
-            docx: docx_name,
-            pdf: pdf_name,
+        // E3: older report versions here that still show a removed image.
+        let older: Vec<PathBuf> = run
+            .versions_with_removed_images()
+            .into_iter()
+            .filter(|v| *v < version)
+            .flat_map(|v| {
+                stems
+                    .iter()
+                    .flat_map(|st| ["docx", "pdf"].map(|ext| (st, ext)))
+                    .map(|(st, ext)| folder.join(naming::versioned(st, v, ext)))
+                    .collect::<Vec<_>>()
+            })
+            .filter(|p| p.is_file())
+            .collect();
+        let finish = FinishExport {
+            folder,
             version,
-            files: manifest.files.len() + 1,
-            overall: overall_word(run.overall()),
+            excluded,
+            docx_name,
+            pdf_name,
             warning,
-            run: view(run, &(self.time_style)()),
-        })))
+            glyphs,
+        };
+        if opts.prompt_trash && !older.is_empty() {
+            let id = Uuid::new_v4();
+            let mut v = self.export_view(&finish, 0)?;
+            v.trash_prompt = Some(TrashPrompt {
+                count: older.len(),
+                paths: older.iter().map(|p| p.display().to_string()).collect(),
+                has_trash: export::has_trash(&finish.folder),
+            });
+            v.export_id = Some(id);
+            let guard = self.busy.try_take(&run.header.id.to_string());
+            self.pending_export = Some(PendingExport {
+                id,
+                run_id: run.header.id,
+                paths: older,
+                finish,
+                _guard: guard,
+            });
+            return Ok(ExportResult::Done(Box::new(v)));
+        }
+        self.finish_export(finish)
     }
+
+    /// `export_trash_answer {exportId, choice}` (E3, K-R2 item 10): move the
+    /// older reports to the Trash (`trash`), delete them (`delete`, for a
+    /// drive with no Trash) or keep them (`keep`); then write the manifest once.
+    pub(crate) fn export_trash_answer(&mut self, export_id: &str, choice: &str) -> AppResult<ExportResult> {
+        let id = Uuid::parse_str(export_id).map_err(|_| AppError::Other(EXPORT_GONE.into()))?;
+        if !matches!(choice, "trash" | "delete" | "keep") {
+            return Err(AppError::Other(format!("Unknown choice {choice:?}.")));
+        }
+        let p = match self.pending_export.take() {
+            Some(p) if p.id == id => p,
+            other => {
+                self.pending_export = other;
+                return Err(AppError::Other(EXPORT_GONE.into()));
+            }
+        };
+        if self.run()?.header.id != p.run_id {
+            let run_id = p.run_id.to_string();
+            return self.with_run(&run_id, move |e| e.answer_trash(p, choice));
+        }
+        self.answer_trash(p, choice)
+    }
+
+    fn answer_trash(&mut self, p: PendingExport, choice: &str) -> AppResult<ExportResult> {
+        if choice != "keep" {
+            // A crash between the moves and the manifest is finished on the next start.
+            export::write_trash_marker(&p.finish.folder, &p.paths)?;
+            for path in &p.paths {
+                let gone = if choice == "trash" {
+                    (self.trasher)(path)
+                        .map_err(|e| AppError::Other(format!("Could not move {} to the Trash: {e}", path.display())))
+                } else {
+                    std::fs::remove_file(path).map_err(|e| AppError::Other(format!("{}: {e}", path.display())))
+                };
+                if let Err(e) = gone {
+                    // Nothing half-done is hidden: keep what is left and say why.
+                    let _ = std::fs::remove_file(p.finish.folder.join(export::TRASH_PENDING));
+                    self.pending_export = Some(p);
+                    return Err(e);
+                }
+            }
+        }
+        let out = self.finish_export(p.finish.clone());
+        let _ = std::fs::remove_file(p.finish.folder.join(export::TRASH_PENDING));
+        out
+    }
+
+    /// Hash the folder, write the manifest once, and clear the in-progress marker.
+    fn finish_export(&mut self, f: FinishExport) -> AppResult<ExportResult> {
+        let run = self.run()?;
+        let manifest = export::manifest::write(&f.folder, run, f.version, &f.excluded)?;
+        let marker = f.folder.join(export::IN_PROGRESS);
+        // Recovery may run after the marker is already gone: that is fine.
+        match std::fs::remove_file(&marker) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(export::io_at(&marker)(e).into());
+            }
+            _ => {}
+        }
+        Ok(ExportResult::Done(Box::new(
+            self.export_view(&f, manifest.files.len() + 1)?,
+        )))
+    }
+
+    fn export_view(&self, f: &FinishExport, files: usize) -> AppResult<ExportView> {
+        let run = self.run()?;
+        Ok(ExportView {
+            folder: f.folder.to_string_lossy().into_owned(),
+            report_name: if f.pdf_name.is_empty() {
+                f.docx_name.clone()
+            } else {
+                f.pdf_name.clone()
+            },
+            docx: f.docx_name.clone(),
+            pdf: f.pdf_name.clone(),
+            version: f.version,
+            files,
+            overall: overall_word(run.overall()),
+            warning: f.warning.clone(),
+            trash_prompt: None,
+            export_id: None,
+            glyph_notice: f.glyphs.clone(),
+            glyph_warning: export::pdf::glyph_warning(&f.glyphs, !f.docx_name.is_empty()),
+            labels: ExportLabels {
+                report: match (f.docx_name.is_empty(), f.pdf_name.is_empty()) {
+                    (false, false) => "Word and PDF",
+                    (true, false) => "PDF",
+                    _ => "Word",
+                },
+            },
+            run: self.view_of(run),
+        })
+    }
+}
+
+/// The restore notice in tester words (F12-3, F12-6): changes that could
+/// not be read, changes from a newer version, and kept drafts of an active
+/// run. `None` when there is nothing to say.
+fn restore_notice(rec: &testmate_core::eventlog::Recovered, run: &Run) -> Option<String> {
+    let changes = |n: usize| {
+        if n == 1 {
+            "1 change".to_string()
+        } else {
+            format!("{n} changes")
+        }
+    };
+    let mut parts: Vec<String> = Vec::new();
+    let n = rec.dropped_lines.len();
+    if n > 0 {
+        parts.push(format!(
+            "Run restored after an unexpected close. {} could not be read and {} skipped; everything else is back.",
+            changes(n),
+            if n == 1 { "was" } else { "were" },
+        ));
+    }
+    if rec.unknown_events > 0 {
+        let n = rec.unknown_events;
+        parts.push(format!(
+            "{} from a newer version of Testmate {} skipped. Update Testmate to see everything in this run.",
+            changes(n),
+            if n == 1 { "was" } else { "were" },
+        ));
+    }
+    if run.is_active() {
+        let drafts: Vec<String> = run
+            .steps
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.draft.as_ref().is_some_and(|d| !d.text.trim().is_empty()))
+            .map(|(i, _)| (i + 1).to_string())
+            .collect();
+        match drafts.as_slice() {
+            [] => {}
+            [one] => parts.push(format!("Your unsaved note on step {one} is kept.")),
+            [rest @ .., last] => parts.push(format!(
+                "Your unsaved notes on steps {} and {last} are kept.",
+                rest.join(", ")
+            )),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+/// Export errors in export words with a next step (F14-4): disk full
+/// says how much to free (not the capture text), and a folder that refuses
+/// writes points at Settings (not the raw OS text).
+fn export_error(e: AppError, root: &Path, need_mb: u64) -> AppError {
+    let io = match &e {
+        AppError::Export(ExportError::Io { path, source })
+        | AppError::Export(ExportError::Storage(StorageError::Io { path, source }))
+        | AppError::Storage(StorageError::Io { path, source }) => Some((path.as_path(), source)),
+        _ => None,
+    };
+    let full = matches!(e, AppError::DiskFull | AppError::SaveDiskFull);
+    if full || io.is_some_and(|(_, s)| crate::storage::io_disk_full(s)) {
+        return ExportError::NoSpace { need_mb }.into();
+    }
+    // EROFS: a read-only volume.
+    let refused = |s: &std::io::Error| s.kind() == std::io::ErrorKind::PermissionDenied || s.raw_os_error() == Some(30);
+    if io.is_some_and(|(p, s)| refused(s) && p.starts_with(root)) {
+        return ExportError::NotWritable {
+            folder: root.to_path_buf(),
+        }
+        .into();
+    }
+    e
+}
+
+/// The part of an export that runs after the trash answer.
+#[derive(Debug, Clone)]
+pub(crate) struct FinishExport {
+    folder: PathBuf,
+    version: u32,
+    excluded: std::collections::HashSet<String>,
+    docx_name: String,
+    pdf_name: String,
+    warning: Option<String>,
+    glyphs: Vec<export::pdf::GlyphNotice>,
+}
+
+/// `trashPrompt` of an export result (E3).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TrashPrompt {
+    pub count: usize,
+    pub paths: Vec<String>,
+    pub has_trash: bool,
+}
+
+/// `labels` of an export result (U5).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExportLabels {
+    /// "Word", "PDF" or "Word and PDF".
+    pub report: &'static str,
+}
+
+/// The trash prompt was answered already or belongs to another export.
+pub(crate) const EXPORT_GONE: &str = "That export is no longer waiting for an answer. Export again.";
+
+/// An export waiting for the tester's answer to the trash prompt (E3).
+/// The run is busy meanwhile, so it can't change under the prompt.
+#[derive(Debug)]
+pub(crate) struct PendingExport {
+    id: Uuid,
+    run_id: Uuid,
+    paths: Vec<PathBuf>,
+    finish: FinishExport,
+    _guard: Option<BusyGuard>,
 }
 
 /// Options of an export made for a Jira upload (spec J3, J2 413 fallback).
@@ -1656,6 +3549,9 @@ pub(crate) struct ExportOptions {
     pub files: std::collections::HashSet<String>,
     /// Report images as JPEG 90 whatever Settings say.
     pub jpeg: bool,
+    /// Offer older reports that show a removed image for the Trash (E3);
+    /// the Done screen's export sets it, Jira's exports keep them.
+    pub prompt_trash: bool,
 }
 
 /// A PNG data URL of an image file, at most 320 px a side. Needs no engine,
@@ -1675,6 +3571,40 @@ pub(crate) fn thumbnail_of(path: PathBuf) -> AppResult<String> {
     ))
 }
 
+/// `evidence_preview` (F13 P2-8): an image for the full-size viewer, at
+/// most `max_px` on its long side. A file within the limit comes back as
+/// its own PNG bytes (no decode); a larger one is scaled down and sent as
+/// JPEG (quality 90). Raw bytes, never base64.
+pub(crate) fn preview_of(path: PathBuf, max_px: u32) -> AppResult<Vec<u8>> {
+    let bytes = std::fs::read(&path).map_err(|source| StorageError::Io { path, source })?;
+    let (w, h) = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .map_err(|e| AppError::Other(e.to_string()))?
+        .into_dimensions()
+        .map_err(|e| AppError::Other(e.to_string()))?;
+    if w.max(h) <= max_px {
+        return Ok(bytes);
+    }
+    let img = export::decode_png(&bytes).map_err(|e| AppError::Other(e.to_string()))?;
+    let small = img
+        .resize(max_px, max_px, image::imageops::FilterType::Triangle)
+        .to_rgb8();
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)
+        .encode_image(&small)
+        .map_err(|e| AppError::Other(e.to_string()))?;
+    Ok(out.into_inner())
+}
+
+/// The Removed row of a deleted step (F13-13): its name, which stays true
+/// whatever is deleted or restored later.
+pub(crate) fn removed_step_label(text: &str) -> String {
+    match text.trim() {
+        "" => "Step with no name".to_string(),
+        t => format!("Step: {t}"),
+    }
+}
+
 /// Parse a status word from the UI.
 pub(crate) fn parse_status(s: &str) -> AppResult<StepStatus> {
     StepStatus::ALL
@@ -1688,5 +3618,39 @@ pub(crate) fn parse_category(s: &str) -> Option<BlockedCategory> {
     CATEGORIES.iter().find(|(_, w)| *w == s).map(|(c, _)| *c)
 }
 
+/// Write one report file (never over an existing one). Tests can make the
+/// PDF write fail with [`fail_pdf_writes`].
+fn write_report_file(path: &Path, bytes: &[u8]) -> AppResult<()> {
+    #[cfg(test)]
+    if FAIL_PDF.with(std::cell::Cell::get) && path.extension().is_some_and(|e| e == "pdf") {
+        return Err(AppError::Other(format!("{}: injected write failure", path.display())));
+    }
+    write_file_atomic(path, bytes, false)?;
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAIL_PDF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Make PDF report writes on this thread fail (tests).
+#[cfg(test)]
+pub(crate) fn fail_pdf_writes(on: bool) {
+    FAIL_PDF.with(|f| f.set(on));
+}
+
 #[cfg(test)]
 mod tests;
+
+/// Tests for the F04, F05, F09 and F13 review fixes.
+#[cfg(test)]
+mod review_fix_tests;
+
+/// Tests for the F12 auto-save and Resume fixes.
+#[cfg(test)]
+mod f12_tests;
+
+/// Tests for the F10 Fail panel fixes and the Fail severity.
+#[cfg(test)]
+mod f10_tests;

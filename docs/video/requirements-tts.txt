@@ -1,0 +1,16 @@
+# Indic Parler-TTS narration (docs/video/src/tts/gen.py). Install into an isolated venv outside the repo:
+#   /opt/homebrew/bin/python3.11 -m venv ~/.venvs/indic-tts && ~/.venvs/indic-tts/bin/pip install -r docs/video/requirements-tts.txt
+# Model: ai4bharat/indic-parler-tts (Apache-2.0, gated: accept terms on Hugging Face and log in once).
+# torch 2.16 breaks descript-audio-codec (torch.jit.script removed): keep torch/torchaudio 2.5.1. sentencepiece 0.2.1+ needs protobuf 7, which audiotools refuses: keep 0.2.0 + protobuf 4.25. MPS fails in the DAC decoder: runs on CPU.
+descript-audio-codec==1.0.0
+numpy==2.0.2
+sentencepiece==0.2.0
+soundfile==0.14.0
+tokenizers==0.20.3
+torch==2.5.1
+torchaudio==2.5.1
+transformers==4.46.1
+parler_tts @ git+https://github.com/huggingface/parler-tts.git@d108732cd57788ec86bc857d99a6cabd66663d68
+descript-audiotools @ git+https://github.com/descriptinc/audiotools@348ebf2034ce24e2a91a553e3171cb00c0c71678
+huggingface_hub==0.36.2
+protobuf==4.25.9

@@ -1,6 +1,6 @@
 # Proposal: logs for any app under test (final, v1.0 — after 3 review rounds)
 
-Status: exploration, not approved for build. Owner request, 19 Dec 2026: "Should log support work for apps as well? Ask where the test runs (Chrome by default); when a step fails, offer to add logs."
+Status (19 Dec 2026): still awaiting the owner's approval; not planned for build. Exploration only. Owner request, 19 Dec 2026: "Should log support work for apps as well? Ask where the test runs (Chrome by default); when a step fails, offer to add logs."
 
 ## 1. Product owner view
 

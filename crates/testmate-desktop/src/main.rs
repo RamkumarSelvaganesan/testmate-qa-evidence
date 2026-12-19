@@ -6,6 +6,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod bar_window;
 mod capture;
 mod clock;
 mod commands;
@@ -110,25 +111,50 @@ fn start_browser_connection(app: &tauri::AppHandle) {
     });
 }
 
-/// `--config <path>`: the highest config level (spec J5).
-fn cli_config() -> Option<std::path::PathBuf> {
-    let args: Vec<String> = std::env::args().collect();
-    let i = args.iter().position(|a| a == "--config")?;
-    args.get(i + 1).map(std::path::PathBuf::from)
+/// A second launch (F12-2): only one Testmate runs, so two engines never
+/// write the same run. The open window comes forward and the new process
+/// exits. Console commands (`verify`, `config check`, `--help`) and the
+/// browser's host start never get here: they answer and exit before the
+/// app is built, so only plain GUI launches pass their argv.
+fn on_second_instance(app: &tauri::AppHandle, argv: &[String]) {
+    let config = |a: &String| a == "--config" || a.starts_with("--config=");
+    if argv.iter().skip(1).any(config) {
+        eprintln!("Testmate is already open: the --config of the second launch was not applied. Quit Testmate first to use another settings file.");
+    }
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        bar_window::take_focus(app, &w);
+    }
 }
 
 fn main() {
-    jira::install_tls();
     let args: Vec<String> = std::env::args().collect();
     // Chrome or Edge starts the registered host (this executable) with the
-    // extension origin: relay native messages and exit, no window.
+    // extension origin (and `--parent-window=…` on Windows): relay native
+    // messages and exit, no window. Checked before the argv parser (F22 P2-9).
     if testmate_nm_host::started_by_browser(&args) {
+        jira::install_tls();
         std::process::exit(testmate_nm_host::run_host());
     }
-    if args.iter().any(|a| a == "--selftest") {
-        std::process::exit(selftest_main());
+    // The whole argv (F22-1): `verify`, `config check`, `--help`, `--version`
+    // and any usage error answer on the console and exit, no window, no
+    // network. Only a plain start, `--config <file>` and `-psn_…` go on.
+    match commands::cli::parse(&args, cfg!(windows)) {
+        commands::cli::Command::Gui { .. } => {}
+        commands::cli::Command::Selftest => {
+            jira::install_tls();
+            std::process::exit(selftest_main());
+        }
+        cmd => std::process::exit(commands::cli::run(&cmd)),
     }
-    let result = tauri::Builder::default()
+    jira::install_tls();
+    // One instance (F12-2): registered first, as the plugin asks.
+    let one = tauri_plugin_single_instance::init(|app, argv, _cwd| on_second_instance(app, &argv));
+    let builder = tauri::Builder::default().plugin(one);
+    // The capture bar becomes a non-activating panel during a run (F06-3).
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(tauri_nspanel::init());
+    let result = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(
@@ -143,7 +169,11 @@ fn main() {
             let config_dir = paths.app_config_dir()?;
             let clock = SystemClock::new();
             let data_dir = paths.app_local_data_dir()?;
-            let prefs = prefs::Prefs::load(&config_dir, &data_dir, cli_config().as_deref());
+            let prefs = prefs::Prefs::load(&config_dir, &data_dir, commands::cli::config_path().as_deref());
+            // A team settings file that can't be used is said on the terminal too (F22-2).
+            if let Some(problem) = prefs.cli_problem() {
+                commands::cli::warn(&problem);
+            }
             let mut engine = Engine::new(runs, results, Box::new(clock), os_info::get().to_string())
                 .with_time_style(probes::system_time_style);
             engine.set_settings(prefs.merged.settings.clone());
@@ -160,17 +190,32 @@ fn main() {
                 last_region: Mutex::new(None),
             });
             start_browser_connection(app.handle());
+            // Finish exports whose trash moves were cut short (E3, K-R2 item 10).
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let state = handle.state::<AppState>();
+                commands::lock(&state).recover_exports();
+            });
             prefs::start_hotkeys(app.handle());
             jira::commands::start_retry_loop(app.handle());
-            // No content protection at start: testers must be able to take
-            // their own screenshots of Testmate and share their screen. It is
-            // switched on only around Testmate's own captures (hide_main).
+            // captureProtection (on by default): Testmate's windows are left
+            // out of every screenshot and screen share. The main window is
+            // already protected from its first paint (tauri.conf.json
+            // contentProtected, F21-3); off clears it here. Off: protection is
+            // used only around Testmate's own captures (hide_main).
+            commands::capture::apply_effective(app.handle());
             Ok(())
         })
         // Record ends when the window loses focus (J-R1 item 9).
         .on_window_event(|w, e| {
             if matches!(e, tauri::WindowEvent::Focused(false)) && w.label() == "main" {
                 prefs::resume_hotkeys(w.app_handle());
+            }
+            // The bar's place is remembered per monitor layout (F06-12, N4).
+            if let tauri::WindowEvent::Moved(at) = e {
+                if w.label() == "main" {
+                    bar_window::moved(w.app_handle(), *at);
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -183,18 +228,26 @@ fn main() {
             commands::run::run_start,
             commands::run::run_resume,
             commands::run::run_view,
+            commands::run::run_notice_dismiss,
+            commands::run::run_show_folder,
             commands::capture::run_capture,
+            commands::capture::protection_override,
+            commands::bar_take_focus,
             commands::run::run_set_status,
+            commands::run::run_undo_mark,
+            commands::run::run_override,
             commands::run::run_go,
             commands::run::run_retry,
             commands::run::run_add_step,
             commands::run::run_stop,
             commands::run::run_finish,
             commands::review::evidence_thumb,
+            commands::review::evidence_preview,
             commands::review::evidence_remove,
             commands::review::export_run,
             commands::review::open_output,
             commands::review::retest_start,
+            commands::review::retest_info,
             commands::window_mode,
             commands::review::go_home,
             commands::run::step_edit,
@@ -202,6 +255,16 @@ fn main() {
             commands::run::run_reopen,
             commands::run::step_delete,
             commands::run::run_delete,
+            commands::run::runs_all,
+            commands::api::api_console,
+            commands::run::run_setup_defaults,
+            commands::run::limits,
+            commands::run::draft_save,
+            commands::review::evidence_restore,
+            commands::review::step_restore,
+            commands::review::export_trash_answer,
+            commands::verify::verify_run,
+            commands::verify::verify_cancel,
             prefs::settings_get,
             prefs::settings_set,
             prefs::settings_reset,
@@ -209,6 +272,9 @@ fn main() {
             prefs::hotkey_set,
             prefs::hotkey_suspend,
             prefs::hotkey_alternatives_apply,
+            prefs::hotkey_check,
+            prefs::hotkey_retry,
+            prefs::notice_action,
             prefs::first_key_check_done,
             prefs::bar_release_focus,
             jira::commands::jira_set_token,
@@ -217,13 +283,27 @@ fn main() {
             jira::commands::jira_prepare,
             jira::commands::jira_upload,
             jira::commands::jira_cancel,
+            jira::commands::jira_check_close,
             jira::commands::jira_queue,
             jira::commands::jira_queue_remove,
             jira::commands::jira_retry,
+            jira::commands::jira_connect,
+            jira::commands::jira_token_save,
+            jira::commands::jira_token_forget,
+            jira::commands::link_types,
+            jira::commands::issue_types,
+            jira::commands::jira_bug_prepare,
+            jira::commands::jira_bug_create,
+            jira::commands::jira_bug_search,
+            jira::commands::jira_bug_link,
+            jira::commands::jira_bug_unlink,
+            jira::commands::verify_against_jira,
             commands::settings::pick_folder,
             commands::region::region_info,
             commands::region::region_select,
             commands::region::region_cancel,
+            commands::region::region_frame,
+            commands::region::region_ready,
             commands::api::api_status,
             commands::api::api_calls,
             commands::api::api_call,

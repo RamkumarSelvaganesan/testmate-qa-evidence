@@ -22,7 +22,17 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo build -p testmate-core --target wasm32-unknown-unknown
 ```
 
-CI runs the same commands on macOS, Windows and Linux, plus a WebAssembly build and a dependency audit.
+UI and browser-extension tests:
+
+```sh
+cd ui-tests && npm install && npx playwright install chromium && npm test
+cd extension && node --test
+cargo run -p testmate-desktop -- --selftest
+```
+
+CI runs the same commands on macOS, Windows and Linux (the desktop app, UI and extension tests on macOS and Windows), plus a WebAssembly build and a dependency audit. Windows-only tests (such as the native-messaging pipe security) run only there; see `docs/dev/test-plan.md`.
+
+Docs to keep in step with a change: `docs/dev/ipc-contract.md` for any command, event or notice; `docs/USER-GUIDE.md` for anything a tester sees; `CHANGELOG.md` for every release-worthy change.
 
 ## Code rules
 

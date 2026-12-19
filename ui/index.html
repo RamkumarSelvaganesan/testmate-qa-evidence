@@ -17,6 +17,7 @@
         <h1 id="pc-title" tabindex="-1">Before you start</h1>
         <p class="sub" id="pc-sub">Testmate QA Evidence checks this computer once. Anything missing can be fixed here with one click, always from the latest official source.</p>
         <p class="hint" id="pc-off" hidden></p>
+        <button type="button" class="link advice" id="pc-advice" aria-controls="rows" hidden></button>
       </div>
       <p class="os" id="os"></p>
     </header>
@@ -35,6 +36,7 @@
     </ul>
 
     <p class="msg" id="msg" role="status" aria-live="polite"></p>
+    <p class="sr-only" id="review-live" role="status" aria-live="polite"></p>
     <p class="error" role="alert"></p>
 
     <footer class="foot" id="pc-foot">
@@ -75,8 +77,13 @@
       </section>
     </div>
 
+    <!-- F02-5: three or more notices fold into one line, so Recent runs stays on screen. -->
+    <div class="attn" id="home-attn">
+    <button type="button" class="link attn-toggle" id="home-attn-toggle" aria-expanded="false" aria-controls="home-attn-body" hidden></button>
+    <div id="home-attn-body" class="attn-body">
     <div class="note warn confirm" id="home-hotkey-banner" role="status" hidden>
       <span id="home-hotkey-text"></span>
+      <button type="button" class="btn small" id="home-hotkey-retry">Try again</button>
       <button type="button" class="btn small" id="home-hotkey-settings">Open Settings</button>
     </div>
     <div class="note warn confirm" id="home-jira-warning" role="status" hidden>
@@ -84,12 +91,18 @@
       <button type="button" class="btn small" id="home-jira-settings">Jira settings</button>
     </div>
 
+    <ul class="notices" id="home-notices" aria-label="Notices" hidden></ul>
+    </div>
+    </div>
+
     <section class="card pad stack" id="key-check" aria-labelledby="key-check-h" hidden>
-      <h2 id="key-check-h">Check the Capture key</h2>
+      <h2 id="key-check-h" tabindex="-1">Check the Capture key</h2>
       <p id="key-check-text" role="status" aria-live="polite"></p>
+      <p class="field-error" id="key-check-err" role="alert" hidden></p>
       <div class="actions" id="key-check-alt" hidden>
         <span class="grow" id="key-check-alt-text"></span>
         <button type="button" class="btn primary small" id="key-check-use">Use these</button>
+        <button type="button" class="btn small" id="key-check-settings" hidden>Open Settings</button>
         <button type="button" class="btn small" id="key-check-later">Keep and set later</button>
       </div>
       <div class="actions" id="key-check-ok" hidden><button type="button" class="btn small" id="key-check-close">Done</button></div>
@@ -100,19 +113,41 @@
 
     <section class="card" aria-labelledby="h-recent">
       <h2 id="h-recent" class="card-h">Recent runs</h2>
-      <ul class="list" id="recent"></ul>
+      <ul class="list" id="recent" aria-labelledby="h-recent"></ul>
+      <div class="more-runs" id="more-runs" hidden>
+        <span class="hint grow" id="more-runs-text"></span>
+        <button type="button" class="btn small" id="more-runs-btn"></button>
+      </div>
     </section>
+    <button type="button" class="link quiet-link" id="verify-folder">Verify a run folder…</button>
 
     <div class="modal-bg" id="del-run-modal" hidden>
-      <section class="modal card pad stack" role="dialog" aria-modal="true" aria-labelledby="del-run-title" aria-describedby="del-run-body">
+      <section class="modal card pad stack" id="del-run-dialog" role="dialog" aria-modal="true" aria-labelledby="del-run-title" aria-describedby="del-run-body" tabindex="-1">
         <h2 id="del-run-title">Delete this run?</h2>
-        <p id="del-run-body" class="sub"></p>
+        <div id="del-run-body" class="sub stack-s"></div>
         <p class="modal-error" id="del-run-error" role="alert"></p>
         <div class="actions end">
           <button type="button" class="btn" id="del-run-cancel">Cancel</button>
           <button type="button" class="btn danger-fill" id="del-run-ok">Move to Trash</button>
         </div>
       </section>
+    </div>
+
+    <!-- EC-2.04 column mapping: opened when import_open answers code "missingColumn". -->
+    <div class="modal-bg" id="map-modal" hidden>
+      <form class="modal card pad stack" id="map-form" role="dialog" aria-modal="true" aria-labelledby="map-title" aria-describedby="map-sub" novalidate>
+        <h2 id="map-title">Which columns are Title and Step?</h2>
+        <p id="map-sub" class="sub"></p>
+        <label class="f" id="map-sheet-wrap" hidden>Sheet<select id="map-sheet"></select></label>
+        <label class="f">Title: the test case name<select id="map-title-col"></select></label>
+        <label class="f">Step: one step per row<select id="map-step-col"></select></label>
+        <p class="hint" id="map-hint">The file is not changed. Other columns (ID, Expected, Test data, Jira) are found by their usual names.</p>
+        <p class="modal-error" id="map-error" role="alert"></p>
+        <div class="actions end">
+          <button type="button" class="btn" id="map-cancel">Cancel</button>
+          <button type="submit" class="btn primary" id="map-ok">Open with these columns</button>
+        </div>
+      </form>
     </div>
   </main>
 
@@ -128,11 +163,13 @@
         <button type="button" class="btn small" id="settings-back">Back</button>
       </div>
     </header>
+    <ul class="notices" id="settings-notices" aria-label="Notices" hidden></ul>
     <p class="note bad" id="settings-config-error" hidden></p>
     <p class="note bad" id="settings-user-error" role="alert" hidden></p>
     <div class="notice stack" id="settings-project" hidden>
-      <span id="settings-project-text"></span>
+      <div class="actions confirm"><span class="grow" id="settings-project-text"></span><button type="button" class="btn small" id="settings-project-act" aria-describedby="settings-project-text" hidden></button></div>
       <span class="hint" id="settings-project-ignored" hidden></span>
+      <span class="hint" id="settings-project-unknown" hidden></span>
     </div>
     <p class="error" role="alert"></p>
 
@@ -148,7 +185,7 @@
 
       <section class="card pad stack pane" role="tabpanel" id="pane-general" aria-labelledby="tab-general">
         <h2>General</h2>
-        <label class="f">Tester name<input data-key="tester" dir="auto" autocomplete="off"><span class="hint">Printed on every report. Default: the computer user.</span><span class="field-error" data-for="tester"></span></label>
+        <label class="f">Tester name<input data-key="tester" dir="auto" autocomplete="off" aria-describedby="tester-help"><span class="hint" id="tester-help">Printed on every report. Left empty, reports show the computer user.</span><span class="field-error" data-for="tester"></span></label>
         <fieldset class="f radios">
           <legend>Theme</legend>
           <label><input type="radio" name="theme" data-key="theme" value="system"> Follow system</label>
@@ -158,7 +195,7 @@
         <div class="stack reset-box">
           <div class="actions"><button type="button" class="btn small" id="settings-reset">Reset to defaults</button></div>
           <div class="del-confirm" id="reset-confirm" hidden>
-            <p class="q">Reset every setting to its default? Your runs and reports are not touched.</p>
+            <p class="q" id="reset-q">Reset every setting to its default, including hotkeys and your name? Jira sign-in, runs and reports are kept. Your old settings are saved as testmate.yml.bak.</p>
             <div class="actions">
               <button type="button" class="btn small danger-fill" id="reset-yes">Reset</button>
               <button type="button" class="btn small" id="reset-no">Cancel</button>
@@ -190,7 +227,10 @@
           </select>
           <span class="hint">"Screen with the app under test" is the screen the bar is not on, else the main one.</span>
         </label>
-        <label class="check"><input type="checkbox" data-key="advanceOnPass"> Move to the next step after Pass</label>
+        <label class="check"><input type="checkbox" data-key="captureProtection" aria-describedby="protect-help"> Hide Testmate from screenshots and screen sharing</label>
+        <span class="hint" id="protect-help">On by default: Testmate stays on your screen but is left out of your screenshots and screen shares. Turn it off to demo or share Testmate.</span>
+        <label class="check"><input type="checkbox" data-key="advanceOnPass" aria-describedby="advance-help"> Move to the next step after Pass or Fail</label>
+        <span class="hint" id="advance-help">Blocked stays on the step. Skip always moves on.</span>
         <label class="check"><input type="checkbox" data-key="stamp"> Date and time stamp on report images <span class="hint">(never on the originals)</span></label>
         <label class="f">Stamp position
           <select data-key="stampPosition">
@@ -203,8 +243,12 @@
         </label>
         <div class="stack" id="hotkeys-box">
           <h3 class="h3" id="hotkeys-h">Hotkeys</h3>
-          <p class="hint" id="hotkeys-help">Record, then press the keys with ⌘, Ctrl or Alt. Esc cancels.</p>
+          <p class="hint" id="hotkeys-help"></p>
           <ul class="list bordered" id="hotkey-list" aria-labelledby="hotkeys-h" aria-describedby="hotkeys-help"></ul>
+          <div class="note warn confirm" id="hk-retry-box" hidden>
+            <span class="grow" id="hk-retry-text">A key marked "Used by another app" does nothing. Close the app that uses it, then try again.</span>
+            <button type="button" class="btn small" id="hk-retry" aria-describedby="hk-retry-text">Try again</button>
+          </div>
           <p class="sr-only" id="hk-live" role="status" aria-live="polite"></p>
         </div>
       </section>
@@ -214,10 +258,11 @@
         <div class="f">Save reports to
           <div class="actions nowrap">
             <output class="path grow" id="set-outdir"></output>
-            <button type="button" class="btn small" id="pick-folder">Change…</button>
+            <button type="button" class="btn small" id="pick-folder" data-key="outputDir">Change…</button>
             <button type="button" class="btn small" id="open-outdir">Open folder</button>
           </div>
           <span class="field-error" data-for="outputDir"></span>
+          <span class="note warn" id="set-outdir-cloud" hidden></span>
         </div>
         <label class="f">Folder for each run
           <select data-key="folderLayout">
@@ -235,21 +280,30 @@
         <fieldset class="f">
           <legend>Formats</legend>
           <label class="check"><input type="checkbox" data-key="formatDocx"> Word (.docx)</label>
-          <label class="check"><input type="checkbox" data-key="formatPdf"> PDF</label>
+          <label class="check"><input type="checkbox" data-key="formatPdf" aria-describedby="pdf-hint"> PDF <span class="hint" id="pdf-hint">archive-safe</span></label>
           <span class="hint">At least one stays on.</span>
           <span class="field-error" data-for="formats"></span>
         </fieldset>
         <fieldset class="f radios">
           <legend>Report image format</legend>
           <label><input type="radio" name="reportImageFormat" data-key="reportImageFormat" value="png"> PNG (full resolution)</label>
-          <label><input type="radio" name="reportImageFormat" data-key="reportImageFormat" value="jpeg90"> JPEG 90 (smaller files)</label>
+          <label><input type="radio" name="reportImageFormat" data-key="reportImageFormat" value="jpeg90"> JPEG 90 (smaller files, some loss of detail)</label>
           <span class="hint">Originals always stay PNG.</span>
         </fieldset>
+        <!-- F14 PO: paper size of the reports; Auto follows the computer's region (Letter in the US and Canada) -->
+        <label class="f">Paper size
+          <select data-key="paperSize" id="set-paper" aria-describedby="paper-hint">
+            <option value="auto">Automatic</option>
+            <option value="a4">A4</option>
+            <option value="letter">Letter</option>
+          </select>
+          <span class="hint" id="paper-hint">Used by both report formats.</span>
+        </label>
       </section>
 
       <section class="card pad stack pane" role="tabpanel" id="pane-api" aria-labelledby="tab-api" hidden>
         <h2>API evidence</h2>
-        <p class="sub">Records API calls and console errors of the tab under test, so a failed step can include them. Tokens, cookies and passwords are masked in the browser before anything is sent.</p>
+        <p class="sub">Records API calls and console errors of the tab under test, so a failed step can include them. Passwords, tokens, cookies and personal data (emails, phone and card numbers, IDs, addresses) are masked before anything leaves the browser.</p>
         <h3 class="h3">Browsers</h3>
         <ul class="list bordered" id="browser-list"></ul>
         <p class="msg" id="browser-msg" role="status" aria-live="polite"></p>
@@ -280,16 +334,31 @@
           <label for="jira-token">API token</label>
           <div class="actions nowrap">
             <input id="jira-token" class="grow" type="password" autocomplete="off" spellcheck="false" aria-describedby="jira-token-state jira-token-help">
-            <button type="button" class="btn small" id="jira-token-save">Save token</button>
+            <button type="button" class="btn small primary" id="jira-connect">Connect</button>
           </div>
-          <span class="hint" id="jira-token-help">Kept in the system keychain and never shown again.</span>
+          <span class="hint" id="jira-token-help">Connect checks the token with Jira, then keeps it in the system keychain. It is never shown again.</span>
           <span class="saved left" id="jira-token-state" role="status" aria-live="polite"></span>
-          <span class="field-error" data-for="jiraToken"></span>
+          <span class="field-error" data-for="jiraToken" role="alert"></span>
+          <span class="actions" id="jira-unreach" hidden><span class="hint">Can't reach Jira right now.</span><button type="button" class="btn small" id="jira-save-anyway">Save anyway</button></span>
         </div>
+        <ul class="notices" id="jira-unused" aria-label="Unused tokens" hidden></ul>
         <label class="f">Token expiry date (optional)
           <input data-key="jiraTokenExpiry" id="jira-expiry" type="date">
           <span class="hint">You get a warning 14 days before.</span>
           <span class="field-error" data-for="jiraTokenExpiry"></span>
+        </label>
+        <label class="f">Bug project (optional)
+          <input data-key="jiraBugProject" data-live="off" id="jira-bug-project" placeholder="e.g. QA" autocomplete="off" spellcheck="false" aria-describedby="jira-bug-project-help">
+          <span class="hint" id="jira-bug-project-help">Where Log bug creates bugs. Empty: the project of the tested issue.</span>
+          <span class="field-error" data-for="jiraBugProject"></span>
+        </label>
+        <label class="f">Link type for bugs
+          <select data-key="jiraBugLinkType" id="jira-link-type"></select>
+          <span class="field-error" data-for="jiraBugLinkType"></span>
+        </label>
+        <label class="f" id="jira-issue-type-wrap" hidden>Issue type for bugs
+          <select data-key="jiraBugIssueType" id="jira-issue-type"></select>
+          <span class="hint">This project has no Bug or Defect type: choose the type to use.</span>
         </label>
         <fieldset class="f">
           <legend>Attach</legend>
@@ -344,10 +413,18 @@
       <button type="button" class="btn small" id="setup-back">Back</button>
     </header>
 
-    <div class="note bad" id="bad-rows" hidden>
-      <b>Rows skipped</b>
-      <ul id="bad-list"></ul>
-    </div>
+    <!-- F03-6 / P2-4: one folded panel for skipped rows, import notes and ignored text lines. -->
+    <p class="sr-only" id="import-live" role="status" aria-live="polite"></p>
+    <details class="note import-notes" id="bad-rows" hidden>
+      <summary id="import-sum"></summary>
+      <div class="import-body">
+        <b id="bad-h">Rows skipped</b>
+        <ul id="bad-list"></ul>
+        <b id="notes-h">Notes</b>
+        <ul id="notes-list"></ul>
+        <p class="hint" id="ignored-line"></p>
+      </div>
+    </details>
 
     <div class="split" id="setup-split">
       <fieldset class="card cases" id="case-box">
@@ -357,19 +434,25 @@
 
       <form class="card pad stack" id="setup-form" novalidate>
         <h2>Run details <span class="hint">· printed on the report cover</span></h2>
+        <!-- F05-3: every field has its own error line; F05-14 / F20: "From testmate.yml" beside a value from a file -->
         <div class="g2">
-          <label class="f wide" id="title-wrap" hidden>Title (optional)<input id="f-title" dir="auto" placeholder="e.g. Checkout smoke test" autocomplete="off"></label>
-          <label class="f">Tester<input id="f-tester" dir="auto" autocomplete="off"></label>
-          <label class="f">Jira issue key (optional)<input id="f-jira" placeholder="e.g. QA-1423" autocomplete="off"></label>
-          <label class="f wide">App base URL<input id="f-url" placeholder="https://staging.example.com" autocomplete="off"></label>
-          <label class="f">Build and commit<input id="f-build" autocomplete="off"></label>
-          <label class="f">Browser, viewport and zoom<input id="f-browser" autocomplete="off"></label>
-          <label class="f wide">Test account and role (no password)<input id="f-account" autocomplete="off"></label>
+          <label class="f wide" id="title-wrap" hidden>Title (optional)<input id="f-title" dir="auto" placeholder="e.g. Checkout smoke test" autocomplete="off" aria-describedby="f-title-hint f-title-error"><span class="hint" id="f-title-hint"></span><span class="field-error" id="f-title-error" role="alert"></span></label>
+          <label class="f">Tester<input id="f-tester" dir="auto" autocomplete="off" aria-describedby="f-tester-error"><span class="field-error" id="f-tester-error" role="alert"></span></label>
+          <label class="f">Jira issue key (optional)<input id="f-jira" placeholder="e.g. QA-1423" autocomplete="off" spellcheck="false" aria-describedby="f-jira-error"><span class="field-error" id="f-jira-error" role="alert"></span></label>
+          <label class="f wide">App base URL<input id="f-url" placeholder="https://staging.example.com" autocomplete="off" aria-describedby="f-url-src f-url-error"><span class="hint src" id="f-url-src"></span><span class="field-error" id="f-url-error" role="alert"></span></label>
+          <label class="f">Build and commit<input id="f-build" autocomplete="off" aria-describedby="f-build-error"><span class="field-error" id="f-build-error" role="alert"></span></label>
+          <label class="f">Browser, viewport and zoom<input id="f-browser" autocomplete="off" aria-describedby="f-browser-src f-browser-error"><span class="hint src" id="f-browser-src"></span><span class="field-error" id="f-browser-error" role="alert"></span></label>
+          <label class="f">Environment<input id="f-env" autocomplete="off" placeholder="e.g. staging" aria-describedby="f-env-src f-env-error"><span class="hint src" id="f-env-src"></span><span class="field-error" id="f-env-error" role="alert"></span></label>
+          <label class="f">Test account and role (no password)<input id="f-account" autocomplete="off" aria-describedby="f-account-error"><span class="field-error" id="f-account-error" role="alert"></span></label>
         </div>
+        <!-- F05-8 / F05-13: what prints when empty, and what the app adds by itself -->
+        <p class="hint" id="setup-auto">Empty fields print as "Not recorded". OS, screen and locale are added automatically.</p>
         <p class="error" role="alert"></p>
         <div class="actions end">
+          <!-- F05-4 / P2-4: why Start is off, next to it -->
+          <span class="hint" id="start-why" role="status" hidden>Pick a case to start.</span>
           <button type="button" class="btn" id="setup-cancel">Cancel</button>
-          <button type="submit" class="btn primary" id="start-run" disabled>Start run</button>
+          <button type="submit" class="btn primary" id="start-run" disabled aria-describedby="start-why">Start run</button>
         </div>
       </form>
     </div>
@@ -382,14 +465,22 @@
         <h1 id="bar-title" tabindex="-1">Step 1</h1>
         <span class="prog" aria-hidden="true"><span id="bar-prog"></span></span>
       </div>
+      <!-- F16-3: a retest says so on the bar -->
+      <span class="tag retest-tag" id="bar-retest" hidden>Retest</span>
+      <!-- F12-6: this step has an unsaved Fail/Blocked/Skip note -->
+      <span class="tag draft-tag" id="bar-draft" title="This step has an unsaved note" hidden>Draft</span>
       <span class="chip" id="bar-chip"></span>
       <div class="stxw" data-tauri-drag-region>
-        <span class="stx" id="bar-step" dir="auto" data-tauri-drag-region></span>
-        <input id="step-text-input" dir="auto" hidden autocomplete="off" maxlength="500"
+        <!-- F06-8: click or Enter shows the whole step (not a drag region, so the click lands) -->
+        <span class="stx" id="bar-step" dir="auto" tabindex="0" role="button" aria-expanded="false" title="Show the whole step"></span>
+        <input id="step-text-input" dir="auto" hidden autocomplete="off"
                placeholder="What are you checking? (optional)" aria-label="Step text">
         <span class="exp" id="bar-exp" dir="auto" data-tauri-drag-region></span>
       </div>
-      <span class="ic" id="bar-imgs"></span>
+      <!-- F16 P2-1: a Quick-run retest shows the earlier run's screenshot as a reference (never saved in this run) -->
+      <img id="bar-earlier" class="earlier-ref" alt="" width="40" height="26" hidden>
+      <span class="ic" id="bar-imgs"><span id="bar-imgs-n" aria-hidden="true"></span><span class="sr-only" id="bar-imgs-sr"></span></span>
+      <button type="button" class="ic bugs link" id="bar-bugs" hidden></button>
       <button type="button" class="finish" id="btn-finish" aria-label="Finish run and review">Finish ✓</button>
     </div>
 
@@ -412,8 +503,19 @@
       <button type="button" role="menuitem" id="m-add" aria-label="Add step after this" title="Add step after this">＋ Add step</button>
       <button type="button" role="menuitem" id="m-region" aria-label="Capture region once" title="Capture a selected region, this time only">⌗ Region</button>
       <button type="button" role="menuitem" id="m-review" aria-label="Review so far, without ending the run" title="Review so far">☰ Review</button>
+      <!-- F21-9: run-only, resets when the run ends; hidden when Testmate already shows in shares -->
+      <button type="button" role="menuitemcheckbox" id="m-share" aria-checked="false" hidden
+              aria-label="Show Testmate in screen shares (this run)" title="Show Testmate in screen shares (this run)">◐ Show in shares</button>
       <span class="sep" role="separator"></span>
       <button type="button" role="menuitem" id="m-stop" class="danger" aria-label="Stop run" title="Stop run">■ Stop</button>
+    </div>
+
+    <!-- captureMode "ask": choose per capture; Esc cancels and nothing is captured -->
+    <div class="r2" id="bar-ask" role="group" aria-labelledby="ask-q" hidden>
+      <span class="q" id="ask-q">Capture:</span>
+      <button type="button" id="ask-full" aria-keyshortcuts="F">Full screen [F]</button>
+      <button type="button" id="ask-region" aria-keyshortcuts="R">Region [R]</button>
+      <button type="button" id="ask-cancel" aria-keyshortcuts="Escape">Cancel</button>
     </div>
 
     <div class="r2" id="bar-stop" role="group" aria-labelledby="stop-q" hidden>
@@ -422,16 +524,31 @@
       <button type="button" id="stop-yes" class="danger-fill">Stop run</button>
     </div>
 
+    <!-- F04-8 / F09-7: Finish with steps that have no result asks first; Esc = keep testing -->
+    <div class="r2" id="bar-fin" role="group" aria-labelledby="fin-q" hidden>
+      <span class="q" id="fin-q"></span>
+      <button type="button" id="fin-pass" hidden>Mark Passed</button>
+      <button type="button" id="fin-leave">Leave Not run</button>
+      <button type="button" id="fin-no">Keep testing</button>
+    </div>
+
     <form class="r2" id="bar-add" hidden>
       <input id="add-text" dir="auto" aria-label="New step text" placeholder="New step text" autocomplete="off">
       <button type="submit" class="cap" id="add-ok" aria-label="Add this step">Add</button>
       <button type="button" id="add-cancel" aria-label="Cancel adding a step">Cancel</button>
     </form>
 
-    <p class="error" role="alert"></p>
+    <p class="error" role="alert" title="Click to close"></p>
+    <!-- N7: step changes for screen readers ("Step 2 of 5, Not run") -->
+    <p class="sr-only" id="bar-live" role="status" aria-live="polite"></p>
+    <p class="keys-hint" id="bar-finish-why" hidden>Capture at least one screenshot first.</p>
+    <!-- F09-6: every step has a result: point to Finish -->
+    <p class="keys-hint" id="bar-all" hidden></p>
     <p class="keys-hint" id="bar-keys" role="status" aria-live="polite" hidden>Result keys: P Pass · F Fail · B Blocked · K Skip · N Next · ← → · U Undo · Esc done</p>
+    <!-- A failed capture (button or hotkey): stays until the next action (F08-6). -->
     <div class="perm" id="bar-perm" role="alert" hidden>
       <span id="bar-perm-text"></span>
+      <button type="button" id="capture-retry">Retry</button>
       <button type="button" id="open-precheck">Open pre-check</button>
     </div>
   </main>
@@ -446,10 +563,13 @@
       </div>
     </div>
     <p class="pstep" id="panel-step" dir="auto"></p>
+    <!-- F10-6: the expected result in view; one line, full text on focus or click -->
+    <p class="pexp" id="panel-exp" dir="auto" tabindex="0" hidden></p>
 
     <!-- API calls tab (spec I4) -->
     <section id="ppane-api" class="apipane" role="tabpanel" aria-labelledby="ptab-api" hidden>
       <p class="hint" id="api-state" role="status" aria-live="polite"></p>
+      <p class="note warn api-warn" id="api-warn" role="status" hidden></p>
       <div class="api-empty" id="api-empty" hidden>
         <span id="api-empty-text"></span>
         <button type="button" class="btn small" id="api-howto">How to install</button>
@@ -460,7 +580,11 @@
         <div class="actions nowrap"><b class="grow" id="api-pv-title"></b><button type="button" class="btn small" id="api-pv-close">Back to list</button></div>
         <pre id="api-pv-body" tabindex="0" aria-label="Masked preview of the call"></pre>
       </div>
-      <div class="actions end">
+      <div class="actions end" id="api-foot">
+        <details class="api-con" id="api-con" hidden>
+          <summary id="api-con-sum"></summary>
+          <ul class="api-con-list" id="api-con-list" aria-label="Console entries to include"></ul>
+        </details>
         <span class="hint grow" id="api-sel"></span>
         <button type="button" class="btn" id="api-back">Back to note</button>
         <button type="button" class="btn primary" id="api-attach" disabled>Attach</button>
@@ -471,6 +595,15 @@
     <div class="nudge" id="panel-noimg" hidden>
       <span>No screenshot for this step yet.</span>
       <button type="button" class="btn small" id="panel-capture">◉ Capture now</button>
+    </div>
+    <!-- captureMode "ask" in the panel (F08-2, F08-19): Esc cancels this choice, not the panel -->
+    <div class="nudge" id="panel-ask" role="group" aria-labelledby="panel-ask-q" hidden>
+      <span id="panel-ask-q">Capture:</span>
+      <span class="ask-btns">
+        <button type="button" class="btn small" id="panel-ask-full" aria-keyshortcuts="F">Full screen [F]</button>
+        <button type="button" class="btn small" id="panel-ask-region" aria-keyshortcuts="R">Region [R]</button>
+        <button type="button" class="btn small" id="panel-ask-cancel" aria-keyshortcuts="Escape">Cancel</button>
+      </span>
     </div>
     <form id="panel-form" class="stack" novalidate>
       <label class="f" id="cat-wrap" hidden>Why is this step blocked?
@@ -486,8 +619,37 @@
       <label class="f" id="panel-label"><span id="panel-label-text">Actual result (required)</span>
         <textarea id="panel-text" dir="auto" rows="4" placeholder="What happened instead?"></textarea>
       </label>
-      <p class="error" role="alert"></p>
-      <div class="actions end">
+      <p class="hint" id="panel-draft" role="status" aria-live="polite"></p>
+      <!-- F10-16: optional Fail severity, no default (arrow keys move between the choices) -->
+      <fieldset class="sev" id="sev-wrap" hidden>
+        <legend>Severity <span class="hint">(optional)</span></legend>
+        <label><input type="radio" name="panel-sev" value="" checked> None</label>
+        <label><input type="radio" name="panel-sev" value="critical"> Critical</label>
+        <label><input type="radio" name="panel-sev" value="major"> Major</label>
+        <label><input type="radio" name="panel-sev" value="minor"> Minor</label>
+        <label><input type="radio" name="panel-sev" value="trivial"> Trivial</label>
+      </fieldset>
+      <!-- F10-3 / F10-8: calls picked in the API calls tab are attached on Save; already attached ones are listed -->
+      <div class="patt" id="panel-att" hidden>
+        <span id="panel-att-text"></span>
+        <button type="button" class="link small-link" id="panel-att-remove" hidden>Remove</button>
+      </div>
+      <div class="actions bug-acts" id="panel-bugs" hidden>
+        <button type="button" class="btn small" id="panel-logbug" aria-describedby="panel-bug-why">Log bug in Jira</button>
+        <button type="button" class="btn small" id="panel-linkbug" aria-describedby="panel-bug-why">Link existing bug</button>
+        <span class="hint" id="panel-bug-why"></span>
+      </div>
+      <p class="error" id="panel-error" role="alert"></p>
+      <!-- F10-4: Save and stop run asks first; Esc = Keep testing -->
+      <div class="note warn confirm" id="panel-stop-confirm" role="group" aria-labelledby="panel-stop-q" hidden>
+        <span id="panel-stop-q">Stop the run?</span>
+        <span class="actions nowrap">
+          <button type="button" class="btn small" id="panel-stop-no">Keep testing</button>
+          <button type="button" class="btn small danger" id="panel-stop-yes">Stop run</button>
+        </span>
+      </div>
+      <div class="actions end" id="panel-acts">
+        <span class="keys-hint grow" id="panel-keyhint"></span>
         <button type="button" class="btn" id="panel-cancel">Cancel</button>
         <button type="button" class="btn danger" id="panel-stop">Save and stop run</button>
         <button type="submit" class="btn primary" id="panel-save">Save</button>
@@ -503,40 +665,88 @@
         <h1 id="review-title" tabindex="-1">Review steps</h1>
         <p class="sub" id="review-sub"></p>
         <p class="hint" id="review-reopened" hidden></p>
+        <!-- F16-3: a retest names the run it repeats -->
+        <p class="hint" id="review-retest-of" hidden></p>
       </div>
-      <div class="actions">
-        <button type="button" class="btn" id="review-back" hidden>Back to run</button>
+      <div class="actions review-acts">
+        <button type="button" class="btn" id="review-back">← Home</button>
         <button type="button" class="btn" id="review-continue">Continue testing</button>
+        <!-- F16-6: retest straight from Review, for an ended run with a Fail or Blocked step -->
+        <button type="button" class="btn" id="review-retest" hidden>Retest this case</button>
         <button type="button" class="btn" id="review-jira" hidden aria-describedby="review-jira-off">Upload to Jira</button>
         <button type="button" class="btn primary" id="export">Export report</button>
       </div>
     </header>
 
     <div class="banner" id="review-banner"></div>
-    <p class="note" id="review-notice" hidden></p>
+    <!-- F09-10 / F13-5: why the result is what it is, with counts that jump to the steps -->
+    <div class="overall-why" id="review-why" hidden></div>
+    <p class="note info" id="review-overall-changed" hidden></p>
+    <p class="note warn" id="review-override-note" hidden></p>
+    <!-- F13-14 (EC-7.03): set the overall result by hand, with a reason -->
+    <div class="override-row" id="override-row" hidden>
+      <button type="button" class="btn small" id="override-open">Change overall result…</button>
+      <button type="button" class="btn small" id="override-clear" hidden>Use the step result again</button>
+    </div>
+    <form class="card pad stack override-form" id="override-form" hidden aria-labelledby="override-h" novalidate>
+      <h2 id="override-h">Change the overall result</h2>
+      <p class="hint" id="override-help">The steps say <b id="override-rule"></b>. The report shows your result and your reason on the cover.</p>
+      <label class="f">Overall result
+        <select id="override-result">
+          <option value="passed">Passed</option>
+          <option value="failed">Failed</option>
+          <option value="blocked">Blocked</option>
+          <option value="incomplete">Incomplete</option>
+        </select>
+      </label>
+      <label class="f">Reason (required)
+        <textarea id="override-reason" rows="2" dir="auto" aria-describedby="override-error"></textarea>
+      </label>
+      <p class="field-error" id="override-error" role="alert"></p>
+      <div class="actions end">
+        <button type="button" class="btn" id="override-cancel">Cancel</button>
+        <button type="submit" class="btn primary" id="override-save">Save result</button>
+      </div>
+    </form>
+    <div class="note warn review-notice" id="review-notice" role="status" hidden><span id="review-notice-text" dir="auto"></span><button type="button" class="btn small" id="review-notice-ok" aria-label="OK, hide the restore notice">OK</button></div>
     <p class="note info" id="review-exported" hidden></p>
 
-    <div class="note warn confirm" id="export-evidence" hidden>
+    <!-- F14-6: each confirm names its question for screen readers -->
+    <div class="note warn confirm" id="export-evidence" role="group" aria-labelledby="evidence-text" hidden>
       <span id="evidence-text"></span>
       <div class="actions">
-        <button type="button" class="btn" id="evidence-back">Back to review</button>
-        <button type="button" class="btn primary" id="evidence-ok">Export anyway</button>
+        <button type="button" class="btn" id="evidence-back" aria-describedby="evidence-text">Back to review</button>
+        <button type="button" class="btn primary" id="evidence-ok" aria-describedby="evidence-text">Export anyway</button>
       </div>
     </div>
 
-    <div class="note warn confirm" id="export-confirm" hidden>
+    <div class="note warn confirm" id="export-trash" role="group" aria-labelledby="trash-text" hidden>
+      <span id="trash-text"></span>
+      <div class="actions">
+        <button type="button" class="btn" id="trash-keep">Keep</button>
+        <button type="button" class="btn primary" id="trash-ok">Move to Trash</button>
+      </div>
+    </div>
+
+    <div class="note warn confirm" id="export-confirm" role="group" aria-labelledby="confirm-text" hidden>
       <span id="confirm-text"></span>
       <div class="actions">
-        <button type="button" class="btn" id="confirm-cancel">Cancel</button>
-        <button type="button" class="btn primary" id="confirm-ok">Export anyway</button>
+        <button type="button" class="btn" id="confirm-cancel" aria-describedby="confirm-text">Cancel</button>
+        <button type="button" class="btn primary" id="confirm-ok" aria-describedby="confirm-text">Export anyway</button>
       </div>
     </div>
 
-    <p class="hint" id="review-jira-off" hidden>Token expired: enter a new one in Settings → Jira.</p>
+    <p class="hint" id="review-jira-off" hidden>Token expired: enter a new one in Settings → Jira. <button type="button" class="btn small" id="review-jira-settings">Jira settings</button></p>
     <p class="msg" id="review-msg" role="status" aria-live="polite"></p>
     <p class="error" role="alert"></p>
 
     <ol class="cards" id="review-steps"></ol>
+
+    <section class="card" id="review-removed" aria-labelledby="removed-h" hidden>
+      <h2 id="removed-h" class="card-h">Removed</h2>
+      <p class="hint pad-x">Restore puts an image or step back where it was.</p>
+      <ul class="list" id="removed-list"></ul>
+    </section>
   </main>
 
   <!-- Done -->
@@ -545,28 +755,86 @@
       <h1 id="done-title" tabindex="-1">Report saved</h1>
       <p class="sub" id="done-sub">Saved on this computer only. Nothing was uploaded.</p>
       <div class="actions center"><span class="chip" id="done-chip"></span><span class="hint" id="done-version"></span></div>
+      <p class="hint" id="done-retest-of" hidden></p>
       <dl class="kv">
-        <dt>Report (PDF)</dt><dd id="done-report"></dd>
+        <dt id="done-report-label">Report</dt><dd id="done-report"></dd>
         <dt>Folder</dt><dd id="done-folder"></dd>
       </dl>
+      <!-- F14-8 / P2-1: warnings sit above the actions, read by screen readers -->
+      <p class="note warn" id="done-warning" role="status" hidden></p>
       <div class="actions center">
-        <button type="button" class="btn primary" id="open-report">Open report</button>
+        <!-- F14-7: one button per report file -->
+        <button type="button" class="btn primary" id="open-report">Open PDF</button>
+        <button type="button" class="btn" id="open-word" hidden>Open Word</button>
         <button type="button" class="btn" id="open-folder">Open folder</button>
         <button type="button" class="btn" id="done-review">Review and edit</button>
         <button type="button" class="btn" id="done-jira" hidden aria-describedby="done-jira-off">Upload to Jira</button>
       </div>
-      <p class="hint" id="done-jira-off" hidden>Token expired: enter a new one in Settings → Jira.</p>
+      <p class="hint" id="done-jira-off" hidden>Token expired: enter a new one in Settings → Jira. <button type="button" class="btn small" id="done-jira-settings">Jira settings</button></p>
       <div class="actions center">
-        <button type="button" class="btn" id="retest" hidden>Start a retest</button>
+        <button type="button" class="btn" id="retest" hidden aria-describedby="retest-hint">Retest this case</button>
         <button type="button" class="btn" id="home-btn">Back to Home</button>
       </div>
-      <p class="note warn" id="done-warning" hidden></p>
-      <p class="hint" id="retest-hint" hidden>Retest starts a new run linked to this one. This report stays as it is.</p>
+      <!-- F16-10: the hint sits right under its button -->
+      <p class="hint" id="retest-hint" hidden>Starts a new run of all the steps, linked to this one. This report stays as it is.</p>
       <p class="error" role="alert"></p>
     </section>
   </main>
 
   <div id="toast" role="status" aria-live="polite" hidden></div>
+  <!-- F12-3 / P2-3: the restore notice stays on the bar until OK, in the status line under row 2 (a toast takes the line first, then the notice comes back) -->
+  <div id="run-notice" role="status" aria-live="polite" hidden><span id="run-notice-text" dir="auto"></span><button type="button" class="toast-btn" id="run-notice-ok" aria-label="OK, hide the restore notice">OK</button></div>
+
+  <!-- The Capture or Region key with no run open (PRD EC-4.01, F04-2, F08-22) -->
+  <div class="modal-bg" id="quick-ask-modal" hidden>
+    <section class="modal card pad stack" role="dialog" aria-modal="true" aria-labelledby="quick-ask-title" aria-describedby="quick-ask-body">
+      <h2 id="quick-ask-title">Start a quick run?</h2>
+      <p id="quick-ask-body" class="sub"></p>
+      <p class="modal-error" id="quick-ask-error" role="alert"></p>
+      <div class="actions end">
+        <button type="button" class="btn" id="quick-ask-cancel">Cancel</button>
+        <button type="button" class="btn primary" id="quick-ask-start">Start</button>
+      </div>
+    </section>
+  </div>
+
+  <!-- F16-7 / P2-4: "Build under test" before a retest; Cancel creates nothing -->
+  <div class="modal-bg" id="retest-modal" hidden>
+    <form class="modal card pad stack" id="retest-form" role="dialog" aria-modal="true" aria-labelledby="retest-title" aria-describedby="retest-body" novalidate>
+      <h2 id="retest-title">Retest this case</h2>
+      <p id="retest-body" class="sub"></p>
+      <label class="f">Build under test (optional)
+        <input id="retest-build" autocomplete="off" spellcheck="false" placeholder="e.g. 2.14.1" aria-describedby="retest-build-hint retest-error">
+        <span class="hint" id="retest-build-hint">The earlier run's build is not copied. Leave empty if you don't know it.</span>
+      </label>
+      <p class="modal-error" id="retest-error" role="alert"></p>
+      <div class="actions end">
+        <button type="button" class="btn" id="retest-cancel">Cancel</button>
+        <button type="submit" class="btn primary" id="retest-go">Start retest</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- F13-3: full-size image viewer (evidence_preview); ← → between images, Esc closes -->
+  <div class="modal-bg viewer-bg" id="viewer-modal" hidden>
+    <section class="modal card viewer" role="dialog" aria-modal="true" aria-labelledby="viewer-title" tabindex="-1" id="viewer">
+      <header class="viewer-head">
+        <h2 id="viewer-title"></h2>
+        <span class="hint" id="viewer-pos"></span>
+        <button type="button" class="btn small" id="viewer-close">Close</button>
+      </header>
+      <div class="viewer-body">
+        <button type="button" class="btn icon viewer-nav" id="viewer-prev" aria-label="Previous image">‹</button>
+        <img id="viewer-img" alt="">
+        <p class="viewer-missing" id="viewer-missing" hidden></p>
+        <button type="button" class="btn icon viewer-nav" id="viewer-next" aria-label="Next image">›</button>
+      </div>
+      <footer class="actions end">
+        <span class="hint grow" id="viewer-note"></span>
+        <button type="button" class="btn small" id="viewer-remove">Remove</button>
+      </footer>
+    </section>
+  </div>
 
   <!-- Install browser extension (spec I6): used by Settings and the pre-check fix -->
   <div class="modal-bg" id="ext-modal" hidden>
@@ -608,10 +876,11 @@
       <p class="sub" id="privacy-sub"></p>
       <p class="hint" id="privacy-status" role="status" aria-live="polite"></p>
       <div class="stack" id="privacy-body" hidden>
-        <h3 class="h3" id="privacy-images-h">Images</h3>
+        <div class="actions nowrap pv-head"><h3 class="h3 grow" id="privacy-images-h">Images</h3><button type="button" class="btn small quiet" id="privacy-none">Leave out all images</button><button type="button" class="btn small quiet" id="privacy-all">Include all images</button></div>
         <ul class="pv-grid" id="privacy-images" aria-labelledby="privacy-images-h"></ul>
         <h3 class="h3" id="privacy-files-h">Files</h3>
         <ul class="list bordered" id="privacy-files" aria-labelledby="privacy-files-h"></ul>
+        <p class="field-error" id="privacy-files-error" role="alert"></p>
         <p class="hint" id="privacy-total" aria-live="polite"></p>
         <p class="hint" id="privacy-limit"></p>
         <label class="check pv-confirm"><input type="checkbox" id="privacy-confirm"> I checked for personal data</label>
@@ -619,6 +888,7 @@
       <p class="modal-error" id="privacy-error" role="alert"></p>
       <div class="actions end">
         <button type="button" class="btn" id="privacy-settings" hidden>Open Jira settings</button>
+        <button type="button" class="btn" id="privacy-change-key" hidden>Change issue key</button>
         <button type="button" class="btn" id="privacy-cancel">Cancel</button>
         <button type="button" class="btn primary" id="privacy-export" hidden>Export and upload</button>
         <button type="button" class="btn primary" id="privacy-upload" disabled>Upload</button>
@@ -633,10 +903,18 @@
       <ul class="pg-list" id="jira-progress-list" aria-label="Files"></ul>
       <p id="jira-progress-text" role="status" aria-live="polite"></p>
       <p class="hint" id="jira-progress-detail"></p>
+      <p class="hint" id="jira-copy-status" role="status" aria-live="polite"></p>
       <div class="actions nowrap" id="jira-result-url-row" hidden>
         <output class="path grow mono" id="jira-result-url" aria-label="Issue link"></output>
         <button type="button" class="btn small primary" id="jira-open-issue">Open in Jira</button>
         <button type="button" class="btn small" id="jira-copy-link">Copy link</button>
+      </div>
+      <div class="note warn confirm" id="jira-stop-confirm" role="group" aria-labelledby="jira-stop-q" hidden>
+        <span id="jira-stop-q">Stop the upload? Files already sent stay on the issue.</span>
+        <div class="actions">
+          <button type="button" class="btn small" id="jira-stop-no">Keep uploading</button>
+          <button type="button" class="btn small danger-fill" id="jira-stop-yes">Stop</button>
+        </div>
       </div>
       <div class="actions end">
         <button type="button" class="btn" id="jira-progress-settings" hidden>Open Jira settings</button>
@@ -650,14 +928,129 @@
   <div class="modal-bg" id="trust-modal" hidden>
     <section class="modal card pad stack" role="dialog" aria-modal="true" aria-labelledby="trust-title" aria-describedby="trust-body">
       <h2 id="trust-title">Use this project's settings?</h2>
-      <p class="sub" id="trust-body">A settings file sits next to your test cases. It can change capture, output and report settings for these runs.</p>
-      <output class="path mono" id="trust-path"></output>
-      <pre class="code-block" id="trust-contents" tabindex="0" aria-label="Contents of the file" hidden></pre>
+      <p class="sub" id="trust-body">This file came with your test cases. If you trust it, it can choose where reports are saved, what is captured, how reports look and the default environment in Run setup. Testmate remembers your answer until the file changes. You can change it later in Settings.</p>
+      <p class="path mono" id="trust-path"></p>
+      <h3 class="h3" id="trust-changes-h">If you trust it, it changes:</h3>
+      <ul class="trust-changes" id="trust-changes" aria-labelledby="trust-changes-h"></ul>
+      <p class="hint" id="trust-nothing" hidden>Nothing that Testmate uses.</p>
+      <details class="trust-file" id="trust-file" hidden><summary>Show file</summary><pre class="code-block" id="trust-contents" tabindex="0" aria-label="Contents of the file"></pre></details>
       <p class="hint" id="trust-ignored" hidden></p>
+      <p class="hint" id="trust-unknown" hidden></p>
       <p class="modal-error" id="trust-error" role="alert"></p>
       <div class="actions end">
         <button type="button" class="btn" id="trust-ignore">Ignore it</button>
         <button type="button" class="btn primary" id="trust-yes">Trust this file</button>
+      </div>
+    </section>
+  </div>
+  <!-- Log a bug (spec K4, K-R3 UX 3): details, what will be sent, the tick, Create bug -->
+  <div class="modal-bg" id="bug-modal" hidden>
+    <section class="modal wide card pad stack" role="dialog" aria-modal="true" aria-labelledby="bug-title" aria-describedby="bug-status">
+      <h2 id="bug-title">Log a bug</h2>
+      <p class="hint" id="bug-status" role="status" aria-live="polite"></p>
+      <div class="note warn confirm" id="bug-again" role="group" aria-labelledby="bug-again-q" hidden>
+        <span id="bug-again-q"></span>
+        <div class="actions">
+          <button type="button" class="btn small" id="bug-again-no">Cancel</button>
+          <button type="button" class="btn small primary" id="bug-again-yes">Log another</button>
+        </div>
+      </div>
+      <div class="note warn confirm" id="bug-confirm" role="group" aria-labelledby="bug-confirm-q" hidden>
+        <span id="bug-confirm-q">Jira shows no bug from the last try. Create it now?</span>
+        <div class="actions">
+          <button type="button" class="btn small" id="bug-check-again">Check again</button>
+          <button type="button" class="btn small primary" id="bug-confirm-yes">Create bug</button>
+        </div>
+      </div>
+      <form class="stack" id="bug-form" novalidate hidden>
+        <h3 class="h3">Details</h3>
+        <label class="f">Summary<input id="bug-summary" dir="auto" autocomplete="off" aria-describedby="bug-summary-error"><span class="field-error" id="bug-summary-error" role="alert"></span></label>
+        <label class="f">What else should the developer know? (optional)
+          <textarea id="bug-text" dir="auto" rows="3" aria-describedby="bug-text-error"></textarea>
+          <span class="field-error" id="bug-text-error" role="alert"></span>
+        </label>
+        <div class="stack" id="bug-fields"></div>
+        <h3 class="h3" id="bug-send-h">What will be sent</h3>
+        <p class="hint" id="bug-where"></p>
+        <div class="stack" id="bug-images-sec">
+          <h4 class="h4" id="bug-images-h">Images of this step</h4>
+          <ul class="pv-grid" id="bug-images" aria-labelledby="bug-images-h"></ul>
+        </div>
+        <div class="stack" id="bug-other-sec">
+          <h4 class="h4" id="bug-other-h">Other steps</h4>
+          <ul class="pv-grid" id="bug-other" aria-labelledby="bug-other-h"></ul>
+        </div>
+        <h4 class="h4" id="bug-files-h">Files</h4>
+        <ul class="list bordered" id="bug-files" aria-labelledby="bug-files-h"></ul>
+        <label class="check" id="bug-testdata-row"><input type="checkbox" id="bug-testdata" checked> Include test data in the description</label>
+        <details class="bug-preview"><summary>Description that will be sent</summary><pre class="code-block" id="bug-preview" tabindex="0" aria-label="Description that will be sent"></pre></details>
+        <p class="hint" id="bug-sending" aria-live="polite"></p>
+        <label class="check pv-confirm"><input type="checkbox" id="bug-checked"> I checked these for personal data</label>
+      </form>
+      <p class="modal-error" id="bug-error" role="alert"></p>
+      <div class="actions end">
+        <button type="button" class="btn" id="bug-link-instead" hidden>Link existing bug</button>
+        <button type="button" class="btn" id="bug-settings" hidden>Open Settings → Jira</button>
+        <button type="button" class="btn" id="bug-open" hidden>Open in Jira</button>
+        <button type="button" class="btn" id="bug-cancel">Cancel</button>
+        <button type="button" class="btn primary" id="bug-create" disabled>Create bug</button>
+      </div>
+    </section>
+  </div>
+
+  <!-- Link an existing bug (spec K4): a key, or search text -->
+  <div class="modal-bg" id="link-modal" hidden>
+    <section class="modal card pad stack" role="dialog" aria-modal="true" aria-labelledby="link-title">
+      <h2 id="link-title">Link existing bug</h2>
+      <form class="stack" id="link-form" novalidate>
+        <label class="f">Bug key or words from its summary
+          <span class="actions nowrap">
+            <input id="link-q" class="grow" dir="auto" autocomplete="off" spellcheck="false" placeholder="e.g. QA-123 or checkout button" aria-describedby="link-error">
+            <button type="submit" class="btn small primary" id="link-go">Search</button>
+          </span>
+        </label>
+        <span class="field-error" id="link-error" role="alert"></span>
+      </form>
+      <p class="hint" id="link-status" role="status" aria-live="polite"></p>
+      <ul class="list bordered" id="link-results" aria-label="Bugs found" hidden></ul>
+      <div class="actions end">
+        <button type="button" class="btn" id="link-retry" hidden>Try again</button>
+        <button type="button" class="btn" id="link-cancel">Cancel</button>
+      </div>
+    </section>
+  </div>
+
+  <!-- Verify a run folder (spec K3) -->
+  <div class="modal-bg" id="verify-modal" hidden>
+    <section class="modal wide card pad stack" role="dialog" aria-modal="true" aria-labelledby="verify-title" aria-describedby="verify-verdict">
+      <h2 id="verify-title">Verify a run folder</h2>
+      <p class="path mono" id="verify-folder-path"></p>
+      <p class="hint" id="verify-progress"></p>
+      <div class="stack-s verify-verdict" id="verify-verdict" role="status" aria-live="polite" aria-atomic="true">
+        <p class="banner" id="verify-summary"></p>
+        <p class="banner" id="verify-jira-result"></p>
+      </div>
+      <p class="hint verify-meta" id="verify-meta"></p>
+      <ul class="list bordered verify-rows" id="verify-rows" aria-label="Files" hidden></ul>
+      <p class="hint" id="verify-note">This compares files with the run's file list. Edits to both can't be caught here. Check against Jira can.</p>
+      <p class="modal-error" id="verify-error" role="alert"></p>
+      <div class="actions end">
+        <button type="button" class="btn" id="verify-choose" hidden>Choose another folder…</button>
+        <button type="button" class="btn" id="verify-copy" hidden>Copy result</button>
+        <button type="button" class="btn" id="verify-jira" hidden>Check against Jira</button>
+        <button type="button" class="btn primary" id="verify-close">Close</button>
+      </div>
+    </section>
+  </div>
+
+  <!-- Leaving Settings with a pasted token (U6, K-R2 12) -->
+  <div class="modal-bg" id="leave-modal" hidden>
+    <section class="modal card pad stack" role="alertdialog" aria-modal="true" aria-labelledby="leave-q">
+      <p class="q" id="leave-q">Your new token isn't saved.</p>
+      <p class="modal-error" id="leave-error" role="alert"></p>
+      <div class="actions end">
+        <button type="button" class="btn" id="leave-discard">Discard</button>
+        <button type="button" class="btn primary" id="leave-save">Save without testing</button>
       </div>
     </section>
   </div>

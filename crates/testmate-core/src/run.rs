@@ -4,6 +4,7 @@
 use uuid::Uuid;
 
 use crate::eventlog::{Event, EventKind};
+use crate::limits::{self, Field, TooLong};
 use crate::model::*;
 use crate::result::overall_result;
 
@@ -35,6 +36,43 @@ pub enum RunError {
     StillActive,
     #[error("a step needs a name")]
     EmptyStepText,
+    #[error("{0}")]
+    TooLong(#[from] TooLong),
+    /// b.dup (K-R3 copy).
+    #[error("{0} is already linked to this step")]
+    AlreadyLinked(String),
+    #[error("{0} is not on this step")]
+    NotLinked(String),
+    #[error("Use the format ABC-123: project key in capitals, dash, number.")]
+    BadJiraKey,
+    #[error("that was not removed")]
+    NotRemoved,
+    #[error("restore its step first")]
+    StepIsDeleted,
+    #[error("a draft is kept only for Fail, Blocked or Skip")]
+    DraftStatus,
+    /// F09-1: no mark of this step can be undone now.
+    #[error("Nothing to undo")]
+    NothingToUndo,
+    /// F13-2 / P2-5.
+    #[error(
+        "Say why the result changed: a reason is needed when a Fail, Blocked or Not run step becomes Pass or Skipped."
+    )]
+    ReviewReasonRequired,
+    /// EC-7.03: an override needs a reason.
+    #[error("Say why you are setting the overall result.")]
+    OverrideReasonRequired,
+    /// EC-7.03: Passed while a step is Fail.
+    #[error("The overall result can't be Passed while step {0} is Fail.")]
+    OverridePassedWithFail(usize),
+}
+
+/// The overall result set by hand in Review (EC-7.03).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OverallOverride {
+    pub result: OverallResult,
+    pub reason: String,
+    pub at: Stamp,
 }
 
 /// Where the first export wrote the report, reused by later report versions.
@@ -55,13 +93,56 @@ pub struct JiraUpload {
     pub comment_id: Option<String>,
 }
 
-/// A step deleted in Review, kept for the report audit.
+/// A step deleted in Review, kept for the report audit and for Restore (E6).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeletedStep {
     pub text: String,
     pub at: Stamp,
     /// Images that left the run with it.
     pub images: usize,
+    /// The step as it was, with its bugs and draft.
+    pub step: Step,
+    /// Its place in the run when it was deleted.
+    pub index: usize,
+    /// Evidence the delete removed (not images removed before it).
+    pub evidence_ids: Vec<Uuid>,
+}
+
+/// A bug draft logged before a Jira create (K-R1 item 1, K-R3 rule 12).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BugDraftRec {
+    pub step_id: Uuid,
+    pub bug_uuid: Uuid,
+    pub fields: serde_json::Value,
+    /// The create POST was sent at least once: the outcome may be unknown.
+    pub post_sent: bool,
+    pub at: Stamp,
+    /// A `BugLinked` with this uuid was logged.
+    pub resolved: bool,
+}
+
+/// Something removed in Review that can be restored (E6, K-R3 rule 6).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Removed<'a> {
+    Image { evidence: &'a Evidence, at: Stamp },
+    Step(&'a DeletedStep),
+}
+
+/// The last mark of a step that Undo can take back (F09-1). Rebuilt on
+/// replay; any later status event, retry, stop, finish, reopen, step delete
+/// or restore clears it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LastMark {
+    pub step_id: Uuid,
+    /// Sequence number of the mark's event.
+    pub seq: u64,
+    /// The status the mark set.
+    pub status: StepStatus,
+    /// The latest attempt before the mark; `None` when the mark created it.
+    pub prev: Option<Attempt>,
+    pub prev_draft: Option<Draft>,
+    /// The mark pushed a "Changed during run" line.
+    pub change: bool,
 }
 
 /// Run lifecycle state.
@@ -96,6 +177,19 @@ pub struct Run {
     pub deleted_steps: Vec<DeletedStep>,
     /// Uploads to Jira, oldest first.
     pub jira_uploads: Vec<JiraUpload>,
+    /// Bug drafts by uuid, oldest first (K4).
+    pub bug_drafts: Vec<BugDraftRec>,
+    /// Images in each exported report version (E3): version → evidence IDs.
+    pub export_images: Vec<(u32, Vec<Uuid>)>,
+    /// When each image was removed on its own (not by a step delete).
+    pub removed_at: Vec<(Uuid, Stamp)>,
+    /// The mark Undo can take back (F09-1).
+    pub last_mark: Option<LastMark>,
+    /// The overall result when the run last ended (Finish or Stop), for
+    /// "Overall result changed in Review: A → B" (F13 P2-6).
+    pub overall_at_end: Option<OverallResult>,
+    /// Set by hand in Review (EC-7.03); see [`Run::override_in_force`].
+    pub overall_override: Option<OverallOverride>,
     pub last_seq: u64,
 }
 
@@ -109,6 +203,16 @@ pub struct ResultInput {
 
 fn non_empty(s: &Option<String>) -> bool {
     s.as_deref().is_some_and(|v| !v.trim().is_empty())
+}
+
+/// The actual result or reason an attempt had, for "(was: …)".
+fn was_text(a: &Attempt) -> Option<String> {
+    [&a.actual, &a.reason]
+        .into_iter()
+        .flatten()
+        .map(|t| t.trim())
+        .find(|t| !t.is_empty())
+        .map(str::to_string)
 }
 
 impl Run {
@@ -143,6 +247,12 @@ impl Run {
             reopened_at: Vec::new(),
             deleted_steps: Vec::new(),
             jira_uploads: Vec::new(),
+            bug_drafts: Vec::new(),
+            export_images: Vec::new(),
+            removed_at: Vec::new(),
+            last_mark: None,
+            overall_at_end: None,
+            overall_override: None,
             last_seq: first.seq,
         };
         for ev in it {
@@ -151,9 +261,60 @@ impl Run {
         Ok(run)
     }
 
-    /// Overall result of the run by the M6 rule.
+    /// Overall result of the run: a Review override in force (EC-7.03),
+    /// else the M6 rule.
     pub fn overall(&self) -> OverallResult {
+        self.override_in_force()
+            .map_or_else(|| self.rule_overall(), |o| o.result)
+    }
+
+    /// Overall result by the M6 rule alone.
+    pub fn rule_overall(&self) -> OverallResult {
         overall_result(self.steps.iter().map(Step::status))
+    }
+
+    /// The override, unless a step is Fail now and it says Passed (then it
+    /// no longer applies and the UI says so).
+    pub fn override_in_force(&self) -> Option<&OverallOverride> {
+        self.overall_override
+            .as_ref()
+            .filter(|o| !(o.result == OverallResult::Passed && self.first_failed().is_some()))
+    }
+
+    /// 1-based number of the first Fail step.
+    pub fn first_failed(&self) -> Option<usize> {
+        self.steps
+            .iter()
+            .position(|s| s.status() == StepStatus::Fail)
+            .map(|i| i + 1)
+    }
+
+    /// Set (`Some`) or clear (`None`) the overall result in Review with a
+    /// reason (EC-7.03). Only after the run ended.
+    pub fn override_overall(&self, result: Option<OverallResult>, reason: &str) -> Result<EventKind, RunError> {
+        if self.state == RunState::Active {
+            return Err(RunError::StillActive);
+        }
+        let reason = reason.trim();
+        if let Some(r) = result {
+            if reason.is_empty() {
+                return Err(RunError::OverrideReasonRequired);
+            }
+            limits::check(Field::Reason, reason)?;
+            if r == OverallResult::Passed {
+                if let Some(n) = self.first_failed() {
+                    return Err(RunError::OverridePassedWithFail(n));
+                }
+            }
+        }
+        Ok(EventKind::OverallOverridden {
+            result,
+            reason: if result.is_some() {
+                reason.to_string()
+            } else {
+                String::new()
+            },
+        })
     }
 
     fn step_index(&self, id: Uuid) -> Result<usize, RunError> {
@@ -198,13 +359,29 @@ impl Run {
         self.evidence.iter().filter(|e| !e.removed && e.is_image()).count()
     }
 
-    /// Move the cursor with ‹ › (EC-5.05).
+    /// Move the cursor with ‹ › (EC-5.05). In a Quick run `steps.len()` is
+    /// the empty slot after the last step, where the next Capture adds a
+    /// step (F04 P2-2).
     pub fn navigate(&self, index: usize) -> Result<EventKind, RunError> {
         self.ensure_active()?;
-        if index >= self.steps.len() {
+        if index > self.max_cursor() {
             return Err(RunError::NoSuchIndex(index));
         }
         Ok(EventKind::Navigated { index })
+    }
+
+    /// The highest cursor: the last step, or the empty slot in a Quick run.
+    fn max_cursor(&self) -> usize {
+        if self.header.quick {
+            self.steps.len()
+        } else {
+            self.steps.len().saturating_sub(1)
+        }
+    }
+
+    /// The cursor is on a Quick run's empty slot (F04 P2-2).
+    pub fn on_slot(&self) -> bool {
+        self.header.quick && self.cursor >= self.steps.len()
     }
 
     /// For a new capture on a step: the attempt it belongs to and the file
@@ -236,6 +413,8 @@ impl Run {
 
     /// The rules every hand-set status follows (AC-M06.1).
     fn check_result(status: StepStatus, input: &ResultInput) -> Result<(), RunError> {
+        limits::check(Field::Actual, input.actual.as_deref().unwrap_or(""))?;
+        limits::check(Field::Reason, input.reason.as_deref().unwrap_or(""))?;
         match status {
             StepStatus::NotRun => Err(RunError::NotRunByHand),
             StepStatus::Fail if !non_empty(&input.actual) => Err(RunError::ActualRequired("Fail")),
@@ -264,24 +443,46 @@ impl Run {
     }
 
     /// Set a step's text: the Quick-run bar field or a correction in Review.
-    /// Allowed while active and after the run ended. Empty text is refused.
+    /// Allowed while active and after the run ended. Empty text is refused,
+    /// except in a Quick run, where an unnamed step shows "Step N" only as a
+    /// display fallback (F04-1).
     pub fn set_step_text(&self, step_id: Uuid, text: String) -> Result<EventKind, RunError> {
         self.step_index(step_id)?;
         let text = text.trim().to_string();
-        if text.is_empty() {
+        if text.is_empty() && !self.header.quick {
             return Err(RunError::EmptyStepText);
         }
+        limits::check(Field::StepText, &text)?;
         Ok(EventKind::StepTextSet { step_id, text })
     }
 
     /// Correct a status in Review: the same rules as `set_status`, allowed
-    /// after the run ended, and the attempt count does not change.
-    pub fn correct_status(&self, step_id: Uuid, status: StepStatus, input: ResultInput) -> Result<EventKind, RunError> {
+    /// after the run ended, and the attempt count does not change. Leaving
+    /// Fail, Blocked or Not run for Pass or Skipped needs `review_reason`
+    /// (a Skipped reason also counts) (F13-2, P2-5). Callers check
+    /// [`Run::status_unchanged`] first: a correction that changes nothing
+    /// is not logged (P2-1).
+    pub fn correct_status(
+        &self,
+        step_id: Uuid,
+        status: StepStatus,
+        input: ResultInput,
+        review_reason: Option<String>,
+    ) -> Result<EventKind, RunError> {
         let i = self.step_index(step_id)?;
         Self::check_result(status, &input)?;
+        let review_reason = review_reason.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
+        limits::check(Field::Reason, review_reason.as_deref().unwrap_or(""))?;
+        let from = self.steps[i].status();
+        let needs_reason = matches!(from, StepStatus::Fail | StepStatus::Blocked | StepStatus::NotRun)
+            && matches!(status, StepStatus::Pass | StepStatus::Skipped);
+        let skip_reason = status == StepStatus::Skipped && non_empty(&input.reason);
+        if needs_reason && review_reason.is_none() && !skip_reason {
+            return Err(RunError::ReviewReasonRequired);
+        }
         Ok(EventKind::StatusCorrected {
             step_id,
-            from: self.steps[i].status(),
+            from,
             to: status,
             actual: input.actual,
             reason: input.reason,
@@ -290,25 +491,140 @@ impl Run {
             } else {
                 None
             },
+            review_reason,
         })
     }
 
-    /// Check a result for a step (AC-M06.1).
+    /// Check a result for a step (AC-M06.1). A step whose latest attempt
+    /// already has a result is changed in place (`StatusChanged`, "Changed
+    /// during run"); only Retry step starts a new attempt (AC-M06.3, F09 P2-1).
     pub fn set_status(&self, step_id: Uuid, status: StepStatus, input: ResultInput) -> Result<EventKind, RunError> {
+        self.set_status_with(step_id, status, input, None)
+    }
+
+    /// [`Run::set_status`] with the Fail severity (F10-16). A severity on
+    /// any other status is dropped: only a Fail has one.
+    pub fn set_status_with(
+        &self,
+        step_id: Uuid,
+        status: StepStatus,
+        input: ResultInput,
+        severity: Option<Severity>,
+    ) -> Result<EventKind, RunError> {
         self.ensure_active()?;
-        self.step_index(step_id)?;
+        let severity = severity.filter(|_| status == StepStatus::Fail);
+        let i = self.step_index(step_id)?;
         Self::check_result(status, &input)?;
-        Ok(EventKind::StatusSet {
-            step_id,
-            status,
-            actual: input.actual,
-            blocked_category: if status == StepStatus::Blocked {
-                input.blocked_category
-            } else {
-                None
-            },
-            reason: input.reason,
+        let blocked_category = if status == StepStatus::Blocked {
+            input.blocked_category
+        } else {
+            None
+        };
+        match self.steps[i].attempts.last() {
+            Some(a) if a.finished_at.is_some() => Ok(EventKind::StatusChanged {
+                step_id,
+                from: a.status,
+                to: status,
+                actual: input.actual,
+                blocked_category,
+                reason: input.reason,
+                severity,
+            }),
+            _ => Ok(EventKind::StatusSet {
+                step_id,
+                status,
+                actual: input.actual,
+                blocked_category,
+                reason: input.reason,
+                severity,
+            }),
+        }
+    }
+
+    /// True when `set_status` would record exactly what the step already
+    /// has (a double click, a second P): the caller logs nothing (F09-2).
+    pub fn status_unchanged(&self, step_id: Uuid, status: StepStatus, input: &ResultInput) -> bool {
+        self.status_unchanged_inner(step_id, status, input, None)
+    }
+
+    /// [`Run::status_unchanged`] that also compares the Fail severity
+    /// (F10-16): changing only the severity is a change.
+    pub fn status_unchanged_with(
+        &self,
+        step_id: Uuid,
+        status: StepStatus,
+        input: &ResultInput,
+        severity: Option<Severity>,
+    ) -> bool {
+        let severity = severity.filter(|_| status == StepStatus::Fail);
+        self.status_unchanged_inner(step_id, status, input, Some(severity))
+    }
+
+    fn status_unchanged_inner(
+        &self,
+        step_id: Uuid,
+        status: StepStatus,
+        input: &ResultInput,
+        severity: Option<Option<Severity>>,
+    ) -> bool {
+        let norm = |v: &Option<String>| {
+            v.as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string)
+        };
+        let Ok(i) = self.step_index(step_id) else {
+            return false;
+        };
+        let category = if status == StepStatus::Blocked {
+            input.blocked_category
+        } else {
+            None
+        };
+        self.steps[i].attempts.last().is_some_and(|a| {
+            a.finished_at.is_some()
+                && a.status == status
+                && norm(&a.actual) == norm(&input.actual)
+                && norm(&a.reason) == norm(&input.reason)
+                && a.blocked_category == category
+                && severity.is_none_or(|sev| a.severity == sev)
         })
+    }
+
+    /// Undo the last mark of a step (F09-1): only while the run is active
+    /// and nothing else changed the step's result since.
+    pub fn undo_mark(&self, step_id: Uuid) -> Result<EventKind, RunError> {
+        self.ensure_active()?;
+        match &self.last_mark {
+            Some(m) if m.step_id == step_id && self.step_index(step_id).is_ok() => {
+                Ok(EventKind::StatusReverted { step_id })
+            }
+            _ => Err(RunError::NothingToUndo),
+        }
+    }
+
+    /// The step after `index` to move to after a mark (F09-9): the next Not
+    /// run step after it, else in a Quick run the empty slot when `index` is
+    /// the last step. `None` = stay.
+    pub fn advance_target(&self, index: usize) -> Option<usize> {
+        let next = self
+            .steps
+            .iter()
+            .enumerate()
+            .skip(index + 1)
+            .find(|(_, s)| s.status() == StepStatus::NotRun)
+            .map(|(i, _)| i);
+        next.or_else(|| (self.header.quick && index + 1 == self.steps.len()).then_some(self.steps.len()))
+    }
+
+    /// Steps with at least one kept image and no result (F04-8): Finish asks
+    /// whether to mark them Passed.
+    pub fn captured_unmarked(&self) -> Vec<Uuid> {
+        self.steps
+            .iter()
+            .filter(|s| s.status() == StepStatus::NotRun && self.images_of(s.step_id).next().is_some())
+            .map(|s| s.step_id)
+            .collect()
     }
 
     /// Retry step: a new attempt on the same step (AC-M06.3).
@@ -325,6 +641,7 @@ impl Run {
         if let Some(a) = after {
             self.step_index(a)?;
         }
+        limits::check(Field::StepText, &text)?;
         let mut step = Step::from_spec(&StepSpec {
             text,
             ..Default::default()
@@ -333,9 +650,11 @@ impl Run {
         Ok(EventKind::StepAdded { after, step })
     }
 
-    /// A capture in a quick run with no current step creates a step (AC-M02.2).
+    /// A capture in a quick run on the empty slot after the last step
+    /// creates a step at the end (AC-M02.2, F04 P2-2). A capture on a step
+    /// the tester went back to with ‹ adds to that step.
     pub fn needs_step_for_capture(&self) -> bool {
-        self.header.quick && self.current_step().is_none_or(|s| s.status() != StepStatus::NotRun)
+        self.header.quick && self.current_step().is_none()
     }
 
     /// Remove an image (Review or the bar). Allowed after the run ended,
@@ -374,8 +693,10 @@ impl Run {
         Ok(EventKind::RunFinished)
     }
 
-    /// Header for a retest: a new run with the earlier run's Failed and
-    /// Blocked steps, every step reset. Returns None when nothing failed.
+    /// Header for a retest: a new run with the earlier run's steps (their
+    /// names too, also for a Quick run), every step reset. The build and
+    /// commit are cleared (K-R2 17, F16-1); the caller sets the tester, app
+    /// version and OS of now (F16-2). Returns None when nothing failed.
     pub fn retest_header(&self, new_id: Uuid) -> Option<RunHeader> {
         if !self
             .steps
@@ -396,17 +717,200 @@ impl Run {
                 test_data: s.test_data.clone(),
             })
             .collect();
+        let mut environment = self.header.environment.clone();
+        environment.build = None;
+        environment.commit_sha = None;
         Some(RunHeader {
             id: new_id,
             retest_of: Some(self.header.id),
             case,
+            environment,
             ..self.header.clone()
         })
+    }
+
+    // ---- bugs, drafts and restore (spec K4, K5 E6, U3) ----
+
+    /// A step by ID, also a deleted one (for bug drafts of a deleted step).
+    pub fn step(&self, id: Uuid) -> Option<&Step> {
+        self.steps.iter().find(|s| s.step_id == id)
+    }
+
+    /// Log a bug draft before a Jira create. The step must exist. Allowed
+    /// after the run ended (Review).
+    pub fn bug_draft(
+        &self,
+        step_id: Uuid,
+        bug_uuid: Uuid,
+        fields: serde_json::Value,
+        post_sent: bool,
+    ) -> Result<EventKind, RunError> {
+        self.step_index(step_id)?;
+        Ok(EventKind::BugDraft {
+            step_id,
+            bug_uuid,
+            fields,
+            post_sent,
+        })
+    }
+
+    /// The newest bug draft of a step with no `BugLinked` yet (K-R2 item 5):
+    /// reopening the form reuses it, with the same uuid.
+    pub fn unresolved_bug_draft(&self, step_id: Uuid) -> Option<&BugDraftRec> {
+        self.bug_drafts
+            .iter()
+            .rev()
+            .find(|d| d.step_id == step_id && !d.resolved)
+    }
+
+    /// A bug draft by uuid.
+    pub fn bug_draft_by_uuid(&self, bug_uuid: Uuid) -> Option<&BugDraftRec> {
+        self.bug_drafts.iter().find(|d| d.bug_uuid == bug_uuid)
+    }
+
+    /// Link a bug to a step (logged or existing). The key follows the U8
+    /// rule; the same bug twice on one step is refused (b.dup). One bug may
+    /// be on several steps.
+    #[allow(clippy::too_many_arguments)]
+    pub fn link_bug(
+        &self,
+        step_id: Uuid,
+        key: &str,
+        summary: &str,
+        status: &str,
+        created: bool,
+        bug_uuid: Option<Uuid>,
+    ) -> Result<EventKind, RunError> {
+        let i = self.step_index(step_id)?;
+        let key = normalize_jira_key(key).ok_or(RunError::BadJiraKey)?;
+        if self.steps[i].bugs.iter().any(|b| b.key == key) {
+            return Err(RunError::AlreadyLinked(key));
+        }
+        Ok(EventKind::BugLinked {
+            step_id,
+            key,
+            summary: limits::shorten_utf16(summary, Field::BugSummary.max()),
+            status: status.trim().to_string(),
+            created,
+            bug_uuid,
+        })
+    }
+
+    /// "Remove from this step" (local only).
+    pub fn unlink_bug(&self, step_id: Uuid, key: &str) -> Result<EventKind, RunError> {
+        let i = self.step_index(step_id)?;
+        let key = key.trim().to_ascii_uppercase();
+        if !self.steps[i].bugs.iter().any(|b| b.key == key) {
+            return Err(RunError::NotLinked(key));
+        }
+        Ok(EventKind::BugUnlinked { step_id, key })
+    }
+
+    /// Keep panel text as a draft (U3). Fail, Blocked or Skipped only; text
+    /// over the field's limit is refused, never cut. Empty text clears.
+    pub fn save_draft(
+        &self,
+        step_id: Uuid,
+        status: StepStatus,
+        text: &str,
+        category: Option<BlockedCategory>,
+    ) -> Result<EventKind, RunError> {
+        self.step_index(step_id)?;
+        let field = match status {
+            StepStatus::Fail | StepStatus::Blocked => Field::Actual,
+            StepStatus::Skipped => Field::Reason,
+            _ => return Err(RunError::DraftStatus),
+        };
+        limits::check(field, text)?;
+        Ok(EventKind::DraftSaved {
+            step_id,
+            status,
+            text: text.to_string(),
+            category: if status == StepStatus::Blocked { category } else { None },
+        })
+    }
+
+    /// Put a removed image back (E6). An image of a deleted step comes back
+    /// with its step.
+    pub fn restore_evidence(&self, id: Uuid) -> Result<EventKind, RunError> {
+        let e = self
+            .evidence
+            .iter()
+            .find(|e| e.id == id)
+            .ok_or(RunError::NoSuchEvidence)?;
+        if !e.removed {
+            return Err(RunError::NotRemoved);
+        }
+        if self.step_index(e.step_id).is_err() {
+            return Err(RunError::StepIsDeleted);
+        }
+        Ok(EventKind::EvidenceRestored { id })
+    }
+
+    /// Put a deleted step back (E6).
+    pub fn restore_step(&self, step_id: Uuid) -> Result<EventKind, RunError> {
+        if !self.deleted_steps.iter().any(|d| d.step.step_id == step_id) {
+            return Err(RunError::NotRemoved);
+        }
+        Ok(EventKind::StepRestored { step_id })
+    }
+
+    /// Images and steps removed in Review that can be restored, oldest first.
+    pub fn removed(&self) -> Vec<Removed<'_>> {
+        let mut out: Vec<(Stamp, Removed<'_>)> = self
+            .removed_at
+            .iter()
+            .filter_map(|(id, at)| {
+                let e = self.evidence.iter().find(|e| e.id == *id)?;
+                (e.removed && e.is_image() && self.step_index(e.step_id).is_ok())
+                    .then_some((*at, Removed::Image { evidence: e, at: *at }))
+            })
+            .chain(self.deleted_steps.iter().map(|d| (d.at, Removed::Step(d))))
+            .collect();
+        out.sort_by_key(|(at, _)| at.utc_ms);
+        out.into_iter().map(|(_, r)| r).collect()
+    }
+
+    /// Report versions whose files show an image that is removed now (E3).
+    pub fn versions_with_removed_images(&self) -> Vec<u32> {
+        let removed: std::collections::HashSet<Uuid> =
+            self.evidence.iter().filter(|e| e.removed).map(|e| e.id).collect();
+        self.export_images
+            .iter()
+            .filter(|(_, ids)| ids.iter().any(|id| removed.contains(id)))
+            .map(|(v, _)| *v)
+            .collect()
+    }
+
+    /// After a mark on a Quick run's last step with the cursor on it, the
+    /// cursor goes to the empty slot (the bar showed the slot there before
+    /// 0.9 too, so old logs replay the same).
+    fn slot_after_mark(&mut self, i: usize) {
+        if self.header.quick && self.state == RunState::Active && i + 1 == self.steps.len() && self.cursor == i {
+            self.cursor = self.steps.len();
+        }
     }
 
     /// Apply an event that has been written to the log.
     pub fn apply(&mut self, ev: &Event) {
         self.last_seq = ev.seq;
+        // Undo covers only the newest mark, and only until something else
+        // changes results or the run's shape.
+        let cleared = if matches!(
+            ev.kind,
+            EventKind::AttemptStarted { .. }
+                | EventKind::StatusCorrected { .. }
+                | EventKind::RunStopped { .. }
+                | EventKind::RunFinished
+                | EventKind::RunReopened
+                | EventKind::StepDeleted { .. }
+                | EventKind::StepRestored { .. }
+                | EventKind::StatusReverted { .. }
+        ) {
+            self.last_mark.take()
+        } else {
+            None
+        };
         match &ev.kind {
             EventKind::RunStarted { .. } => {}
             EventKind::AttemptStarted { step_id, number } => {
@@ -417,6 +921,7 @@ impl Run {
                         actual: None,
                         blocked_category: None,
                         reason: None,
+                        severity: None,
                         started_at: ev.at,
                         finished_at: None,
                         evidence_ids: Vec::new(),
@@ -430,10 +935,20 @@ impl Run {
                 actual,
                 blocked_category,
                 reason,
+                severity,
             } => {
                 if let Ok(i) = self.step_index(*step_id) {
                     let step = &mut self.steps[i];
-                    if step.attempts.last().is_none_or(|a| a.finished_at.is_some()) {
+                    let created = step.attempts.last().is_none_or(|a| a.finished_at.is_some());
+                    self.last_mark = Some(LastMark {
+                        step_id: *step_id,
+                        seq: ev.seq,
+                        status: *status,
+                        prev: if created { None } else { step.attempts.last().cloned() },
+                        prev_draft: step.draft.clone(),
+                        change: false,
+                    });
+                    if created {
                         let number = step.attempts.len() as u32 + 1;
                         step.attempts.push(Attempt {
                             number,
@@ -441,6 +956,7 @@ impl Run {
                             actual: None,
                             blocked_category: None,
                             reason: None,
+                            severity: None,
                             started_at: ev.at,
                             finished_at: None,
                             evidence_ids: Vec::new(),
@@ -451,9 +967,83 @@ impl Run {
                     a.actual = actual.clone();
                     a.blocked_category = *blocked_category;
                     a.reason = reason.clone();
+                    a.severity = severity.filter(|_| *status == StepStatus::Fail);
                     a.finished_at = Some(ev.at);
+                    step.draft = None;
                     // The cursor stays: the UI moves on with `Navigated`
                     // after Pass or Skip; Fail and Blocked stay for Retry.
+                    self.slot_after_mark(i);
+                }
+            }
+            EventKind::StatusChanged {
+                step_id,
+                from,
+                to,
+                actual,
+                blocked_category,
+                reason,
+                severity,
+            } => {
+                if let Ok(i) = self.step_index(*step_id) {
+                    let step = &mut self.steps[i];
+                    let Some(a) = step.attempts.last_mut() else {
+                        return;
+                    };
+                    let prev = a.clone();
+                    let was = was_text(&prev);
+                    a.status = *to;
+                    a.actual = actual.clone();
+                    a.blocked_category = *blocked_category;
+                    a.reason = reason.clone();
+                    a.severity = severity.filter(|_| *to == StepStatus::Fail);
+                    a.finished_at = Some(ev.at);
+                    step.changes.push(StatusChange {
+                        at: ev.at,
+                        from: *from,
+                        to: *to,
+                        source: ChangeSource::Run,
+                        was,
+                        reason: None,
+                    });
+                    self.last_mark = Some(LastMark {
+                        step_id: *step_id,
+                        seq: ev.seq,
+                        status: *to,
+                        prev: Some(prev),
+                        prev_draft: step.draft.take(),
+                        change: true,
+                    });
+                    self.changed_since_export = self.report_version > 0;
+                    self.slot_after_mark(i);
+                }
+            }
+            EventKind::StatusReverted { step_id } => {
+                // `last_mark` was taken above.
+                if let (Some(m), Ok(i)) = (cleared, self.step_index(*step_id)) {
+                    if m.step_id == *step_id {
+                        let step = &mut self.steps[i];
+                        match m.prev {
+                            Some(p) => {
+                                if let Some(a) = step.attempts.last_mut() {
+                                    a.status = p.status;
+                                    a.actual = p.actual;
+                                    a.blocked_category = p.blocked_category;
+                                    a.reason = p.reason;
+                                    a.severity = p.severity;
+                                    a.finished_at = p.finished_at;
+                                }
+                            }
+                            None => {
+                                step.attempts.pop();
+                            }
+                        }
+                        if m.change {
+                            step.changes.pop();
+                        }
+                        step.draft = m.prev_draft;
+                        self.cursor = i;
+                        self.changed_since_export = self.report_version > 0;
+                    }
                 }
             }
             EventKind::StepAdded { after, step } => {
@@ -485,8 +1075,105 @@ impl Run {
             EventKind::EvidenceRemoved { id } => {
                 if let Some(e) = self.evidence.iter_mut().find(|e| e.id == *id) {
                     e.removed = true;
+                    self.removed_at.retain(|(r, _)| r != id);
+                    self.removed_at.push((*id, ev.at));
                 }
                 self.changed_since_export = self.report_version > 0;
+            }
+            EventKind::EvidenceRestored { id } => {
+                if let Some(e) = self.evidence.iter_mut().find(|e| e.id == *id) {
+                    e.removed = false;
+                    self.removed_at.retain(|(r, _)| r != id);
+                    self.changed_since_export = self.report_version > 0;
+                }
+            }
+            EventKind::StepRestored { step_id } => {
+                if let Some(pos) = self.deleted_steps.iter().position(|d| d.step.step_id == *step_id) {
+                    let d = self.deleted_steps.remove(pos);
+                    let on_slot = self.on_slot();
+                    let at = d.index.min(self.steps.len());
+                    self.steps.insert(at, d.step);
+                    for e in self.evidence.iter_mut().filter(|e| d.evidence_ids.contains(&e.id)) {
+                        e.removed = false;
+                    }
+                    if on_slot || (at <= self.cursor && self.cursor + 1 < self.steps.len()) {
+                        self.cursor += 1;
+                    }
+                    self.changed_since_export = self.report_version > 0;
+                }
+            }
+            EventKind::BugDraft {
+                step_id,
+                bug_uuid,
+                fields,
+                post_sent,
+            } => match self.bug_drafts.iter_mut().find(|d| d.bug_uuid == *bug_uuid) {
+                Some(d) => {
+                    d.fields = fields.clone();
+                    // Once sent, always "maybe created".
+                    d.post_sent |= *post_sent;
+                }
+                None => self.bug_drafts.push(BugDraftRec {
+                    step_id: *step_id,
+                    bug_uuid: *bug_uuid,
+                    fields: fields.clone(),
+                    post_sent: *post_sent,
+                    at: ev.at,
+                    resolved: false,
+                }),
+            },
+            EventKind::BugLinked {
+                step_id,
+                key,
+                summary,
+                status,
+                created,
+                bug_uuid,
+            } => {
+                if let Some(u) = bug_uuid {
+                    if let Some(d) = self.bug_drafts.iter_mut().find(|d| d.bug_uuid == *u) {
+                        d.resolved = true;
+                    }
+                }
+                let target = self
+                    .steps
+                    .iter_mut()
+                    .chain(self.deleted_steps.iter_mut().map(|d| &mut d.step))
+                    .find(|s| s.step_id == *step_id);
+                if let Some(step) = target {
+                    if !step.bugs.iter().any(|b| b.key == *key) {
+                        step.bugs.push(BugRef {
+                            key: key.clone(),
+                            summary: summary.clone(),
+                            status: status.clone(),
+                            created: *created,
+                            at: ev.at,
+                            bug_uuid: *bug_uuid,
+                        });
+                    }
+                }
+                // BugLinked marks the report stale (K-R2 item 14).
+                self.changed_since_export = self.report_version > 0;
+            }
+            EventKind::BugUnlinked { step_id, key } => {
+                if let Ok(i) = self.step_index(*step_id) {
+                    self.steps[i].bugs.retain(|b| b.key != *key);
+                    self.changed_since_export = self.report_version > 0;
+                }
+            }
+            EventKind::DraftSaved {
+                step_id,
+                status,
+                text,
+                category,
+            } => {
+                if let Ok(i) = self.step_index(*step_id) {
+                    self.steps[i].draft = (!text.trim().is_empty() || category.is_some()).then(|| Draft {
+                        status: *status,
+                        text: text.clone(),
+                        category: *category,
+                    });
+                }
             }
             EventKind::StepTextSet { step_id, text } => {
                 let active = self.state == RunState::Active;
@@ -495,6 +1182,9 @@ impl Run {
                     // Naming a step that is still being tested is authoring
                     // (Quick-run bar); renaming a done step is a correction.
                     if step.text != *text && (!active || step.status() != StepStatus::NotRun) {
+                        if !step.name_edited && !step.text.trim().is_empty() {
+                            step.original_text = Some(step.text.clone());
+                        }
                         step.name_edited = true;
                         self.changed_since_export = self.report_version > 0;
                     }
@@ -508,9 +1198,11 @@ impl Run {
                 actual,
                 reason,
                 category,
+                review_reason,
             } => {
                 if let Ok(i) = self.step_index(*step_id) {
                     let step = &mut self.steps[i];
+                    let was = step.attempts.last().and_then(was_text);
                     if step.attempts.is_empty() {
                         step.attempts.push(Attempt {
                             number: 1,
@@ -518,6 +1210,7 @@ impl Run {
                             actual: None,
                             blocked_category: None,
                             reason: None,
+                            severity: None,
                             started_at: ev.at,
                             finished_at: None,
                             evidence_ids: Vec::new(),
@@ -528,18 +1221,25 @@ impl Run {
                         a.actual = actual.clone();
                         a.reason = reason.clone();
                         a.blocked_category = *category;
+                        if *to != StepStatus::Fail {
+                            a.severity = None;
+                        }
                         a.finished_at.get_or_insert(ev.at);
                     }
                     step.changes.push(StatusChange {
                         at: ev.at,
                         from: *from,
                         to: *to,
+                        source: ChangeSource::Review,
+                        was,
+                        reason: review_reason.clone(),
                     });
+                    step.draft = None;
                     self.changed_since_export = self.report_version > 0;
                 }
             }
             EventKind::Navigated { index } => {
-                if *index < self.steps.len() {
+                if *index <= self.max_cursor() {
                     self.cursor = *index;
                 }
             }
@@ -557,6 +1257,7 @@ impl Run {
                             actual: None,
                             blocked_category: Some(BlockedCategory::BlockedByFailure),
                             reason: Some(r.clone()),
+                            severity: None,
                             started_at: ev.at,
                             finished_at: Some(ev.at),
                             evidence_ids: Vec::new(),
@@ -565,25 +1266,40 @@ impl Run {
                 }
                 self.state = RunState::Stopped;
                 self.ended_at = Some(ev.at);
+                self.overall_at_end = Some(self.rule_overall());
             }
             EventKind::RunFinished => {
                 self.state = RunState::Finished;
                 self.ended_at = Some(ev.at);
+                self.overall_at_end = Some(self.rule_overall());
+            }
+            EventKind::OverallOverridden { result, reason } => {
+                self.overall_override = result.map(|r| OverallOverride {
+                    result: r,
+                    reason: reason.clone(),
+                    at: ev.at,
+                });
+                self.changed_since_export = self.report_version > 0;
             }
             EventKind::StepDeleted { step_id } => {
                 if let Ok(i) = self.step_index(*step_id) {
                     let step = self.steps.remove(i);
                     let mut images = 0;
+                    let mut evidence_ids = Vec::new();
                     for e in self.evidence.iter_mut().filter(|e| e.step_id == *step_id) {
                         if !e.removed {
-                            images += 1;
+                            images += usize::from(e.is_image());
+                            evidence_ids.push(e.id);
                         }
                         e.removed = true;
                     }
                     self.deleted_steps.push(DeletedStep {
-                        text: step.text,
+                        text: step.text.clone(),
                         at: ev.at,
                         images,
+                        step,
+                        index: i,
+                        evidence_ids,
                     });
                     // The current step deleted: the next one, else the previous one.
                     if i < self.cursor || (i == self.cursor && i == self.steps.len()) {
@@ -593,6 +1309,8 @@ impl Run {
                 }
             }
             EventKind::RunReopened => {
+                // Results will change again: the override no longer holds.
+                self.overall_override = None;
                 self.state = RunState::Active;
                 self.ended_at = None;
                 self.reopened_at.push(ev.at);
@@ -606,6 +1324,12 @@ impl Run {
             } => {
                 self.first_export_result.get_or_insert(*result);
                 self.report_version = *version;
+                let shown = self
+                    .evidence
+                    .iter()
+                    .filter(|e| !e.removed && e.is_image())
+                    .map(|e| e.id);
+                self.export_images.push((*version, shown.collect()));
                 self.changed_since_export = false;
                 if let (None, Some(folder), Some(stem)) = (&self.last_export, folder, stem) {
                     self.last_export = Some(ExportInfo {
@@ -625,7 +1349,10 @@ impl Run {
                 attachment_ids: attachment_ids.clone(),
                 comment_id: comment_id.clone(),
             }),
-            EventKind::ClockChanged { .. } | EventKind::DisplayChanged | EventKind::Unknown => {}
+            EventKind::ClockChanged { .. }
+            | EventKind::DisplayChanged
+            | EventKind::CaptureFailed { .. }
+            | EventKind::Unknown => {}
         }
     }
 }
@@ -849,18 +1576,29 @@ mod tests {
         d.exec(e);
         assert_eq!(d.run.overall(), OverallResult::Failed);
         assert_eq!(
-            d.run.correct_status(a, StepStatus::NotRun, ResultInput::default()),
+            d.run
+                .correct_status(a, StepStatus::NotRun, ResultInput::default(), None),
             Err(RunError::NotRunByHand),
             "a step nobody tested cannot be un-tested"
         );
         assert_eq!(
-            d.run.correct_status(a, StepStatus::Blocked, fail("down")),
+            d.run.correct_status(a, StepStatus::Blocked, fail("down"), None),
             Err(RunError::CategoryRequired),
             "same rules as set_status"
         );
+        assert_eq!(
+            d.run.correct_status(a, StepStatus::Pass, ResultInput::default(), None),
+            Err(RunError::ReviewReasonRequired),
+            "F13-2: Fail -> Pass in Review needs a reason"
+        );
         let e = d
             .run
-            .correct_status(a, StepStatus::Pass, ResultInput::default())
+            .correct_status(
+                a,
+                StepStatus::Pass,
+                ResultInput::default(),
+                Some("Retested by hand".into()),
+            )
             .unwrap();
         d.exec(e);
         let st = &d.run.steps[0];
@@ -871,7 +1609,10 @@ mod tests {
             vec![StatusChange {
                 at: at(4),
                 from: StepStatus::Fail,
-                to: StepStatus::Pass
+                to: StepStatus::Pass,
+                source: ChangeSource::Review,
+                was: Some("500 error".into()),
+                reason: Some("Retested by hand".into()),
             }]
         );
         assert_eq!(d.run.overall(), OverallResult::Passed);
@@ -884,7 +1625,8 @@ mod tests {
         let e = d.run.add_step(None, String::new()).unwrap();
         d.exec(e);
         let id = d.id(0);
-        assert_eq!(d.run.set_step_text(id, "  ".into()), Err(RunError::EmptyStepText));
+        // F04-1: a Quick-run step may be unnamed ("Step N" is display only).
+        assert!(d.run.set_step_text(id, "  ".into()).is_ok());
         let e = d.run.set_step_text(id, " Open the cart ".into()).unwrap();
         d.exec(e);
         assert_eq!(d.run.steps[0].text, "Open the cart");
@@ -922,6 +1664,7 @@ mod tests {
                 reason: Some("not needed".into()),
                 ..Default::default()
             },
+            None,
         );
         d.exec(e.unwrap());
         assert!(d.run.changed_since_export);
@@ -960,6 +1703,7 @@ mod tests {
                 actual: None,
                 blocked_category: None,
                 reason: None,
+                severity: None,
             },
         };
         let text = format!("{line0}\n{}\n", serde_json::to_string(&second).unwrap());
@@ -1102,6 +1846,31 @@ mod tests {
         assert_eq!(h.case.steps.len(), 2);
     }
 
+    /// F16-1: a retest clears the build and commit; it keeps the case, the
+    /// Jira key, base URL, browser, test account and the step names.
+    #[test]
+    fn retest_header_clears_the_build_and_keeps_the_rest() {
+        let mut h0 = header(true, &["Open the cart", ""]);
+        h0.environment.build = Some("2.14.0".into());
+        h0.environment.commit_sha = Some("abc123".into());
+        h0.environment.base_url = Some("https://demo.store.test".into());
+        h0.environment.browser = Some("Chrome 131".into());
+        h0.environment.test_account = Some("guest".into());
+        h0.case.jira_key = Some("QA-1423".into());
+        let mut d = Driver::new(h0);
+        let e = d.run.set_status(d.id(0), StepStatus::Fail, fail("x")).unwrap();
+        d.exec(e);
+        let h = d.run.retest_header(Uuid::new_v4()).unwrap();
+        assert_eq!((h.environment.build, h.environment.commit_sha), (None, None));
+        assert_eq!(h.environment.base_url.as_deref(), Some("https://demo.store.test"));
+        assert_eq!(h.environment.browser.as_deref(), Some("Chrome 131"));
+        assert_eq!(h.environment.test_account.as_deref(), Some("guest"));
+        assert_eq!(h.case.jira_key.as_deref(), Some("QA-1423"));
+        assert!(h.quick);
+        let names: Vec<&str> = h.case.steps.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(names, ["Open the cart", ""]);
+    }
+
     #[test]
     fn replay_rebuilds_the_same_run() {
         let mut d = Driver::new(header(false, &["a", "b", "c"]));
@@ -1143,5 +1912,457 @@ mod tests {
         let rec = crate::eventlog::read_log(&text);
         assert_eq!(rec.dropped_lines, vec![3]);
         assert_eq!(Run::replay(&rec.events).unwrap(), d.run);
+    }
+
+    fn evidence(step_id: Uuid, n: u32) -> Evidence {
+        Evidence {
+            id: Uuid::new_v4(),
+            step_id,
+            attempt: 1,
+            file: format!("images/step-{step_id}_{n}.png"),
+            kind: EvidenceKind::Screenshot,
+            captured_at: at(n as i64),
+            mode: None,
+            display_id: None,
+            rect: None,
+            scale: None,
+            sha256: "00".repeat(32),
+            imported: false,
+            import_source: None,
+            removed: false,
+            excluded_from_upload: false,
+            api: None,
+            console_entries: None,
+        }
+    }
+
+    fn reload(d: &Driver) -> Run {
+        let lines: String = d.log.iter().map(|e| serde_json::to_string(e).unwrap() + "\n").collect();
+        Run::replay(&crate::eventlog::read_log(&lines).events).unwrap()
+    }
+
+    /// K4-2 ★ (core): a step keeps a list of bugs; the same bug twice on one
+    /// step is refused (b.dup) but may be on another step. Keys follow U8.
+    #[test]
+    fn bugs_are_a_list_per_step_and_a_duplicate_is_refused_k4_2() {
+        let mut d = Driver::new(header(false, &["a", "b"]));
+        let e = d
+            .run
+            .link_bug(d.id(0), " qa-1 ", "Cart empty", "To Do", true, None)
+            .unwrap();
+        d.exec(e);
+        let e = d
+            .run
+            .link_bug(d.id(0), "QA-2", "Total wrong", "Open", false, None)
+            .unwrap();
+        d.exec(e);
+        let keys: Vec<&str> = d.run.steps[0].bugs.iter().map(|b| b.key.as_str()).collect();
+        assert_eq!(keys, ["QA-1", "QA-2"]);
+        assert_eq!(
+            d.run
+                .link_bug(d.id(0), "qa-1", "", "", false, None)
+                .unwrap_err()
+                .to_string(),
+            "QA-1 is already linked to this step"
+        );
+        assert!(
+            d.run.link_bug(d.id(1), "QA-1", "", "", false, None).is_ok(),
+            "one bug, several steps"
+        );
+        assert_eq!(
+            d.run.link_bug(d.id(1), "QA-0", "", "", false, None),
+            Err(RunError::BadJiraKey)
+        );
+        let e = d.run.unlink_bug(d.id(0), "QA-1").unwrap();
+        d.exec(e);
+        assert_eq!(d.run.steps[0].bugs.len(), 1);
+        assert_eq!(reload(&d), d.run, "bugs survive replay");
+    }
+
+    /// K4-1 ★ (core): the draft uuid is reused until a bug is linked with it,
+    /// and `post_sent` stays true once set (only a search may follow).
+    #[test]
+    fn an_unresolved_bug_draft_is_reused_k4_1() {
+        let mut d = Driver::new(header(false, &["a"]));
+        let u = Uuid::new_v4();
+        assert!(d.run.unresolved_bug_draft(d.id(0)).is_none());
+        let e = d
+            .run
+            .bug_draft(d.id(0), u, serde_json::json!({"summary": "x"}), false)
+            .unwrap();
+        d.exec(e);
+        let e = d
+            .run
+            .bug_draft(d.id(0), u, serde_json::json!({"summary": "x"}), true)
+            .unwrap();
+        d.exec(e);
+        let e = d
+            .run
+            .bug_draft(d.id(0), u, serde_json::json!({"summary": "y"}), false)
+            .unwrap();
+        d.exec(e);
+        let again = reload(&d);
+        let draft = again.unresolved_bug_draft(d.id(0)).unwrap();
+        assert_eq!((draft.bug_uuid, draft.post_sent), (u, true));
+        assert_eq!(draft.fields["summary"], "y");
+        let e = d.run.link_bug(d.id(0), "QA-7", "x", "To Do", true, Some(u)).unwrap();
+        d.exec(e);
+        assert!(d.run.unresolved_bug_draft(d.id(0)).is_none());
+        assert!(d.run.bug_draft_by_uuid(u).unwrap().resolved);
+    }
+
+    /// U3 (core): a draft is kept per step and cleared by saving a status.
+    #[test]
+    fn drafts_are_kept_until_a_status_is_saved_u3() {
+        let mut d = Driver::new(header(false, &["a", "b"]));
+        let e = d
+            .run
+            .save_draft(
+                d.id(0),
+                StepStatus::Blocked,
+                "503 on pay",
+                Some(BlockedCategory::ThirdParty),
+            )
+            .unwrap();
+        d.exec(e);
+        let draft = reload(&d).steps[0].draft.clone().unwrap();
+        assert_eq!(draft.text, "503 on pay");
+        assert_eq!(draft.category, Some(BlockedCategory::ThirdParty));
+        assert_eq!(d.run.steps[0].status(), StepStatus::NotRun, "the status is not changed");
+        assert_eq!(
+            d.run.save_draft(d.id(0), StepStatus::Pass, "x", None),
+            Err(RunError::DraftStatus)
+        );
+        assert!(d
+            .run
+            .save_draft(d.id(0), StepStatus::Fail, &"a".repeat(5001), None)
+            .is_err());
+        let e = d.run.set_status(d.id(0), StepStatus::Fail, fail("503")).unwrap();
+        d.exec(e);
+        assert!(d.run.steps[0].draft.is_none());
+    }
+
+    /// E6 / X-2 (core): a removed image and a deleted step come back with
+    /// Restore; the step brings its images, bugs and draft, and the run is
+    /// marked changed since export.
+    #[test]
+    fn restore_brings_back_images_and_steps_e6() {
+        let mut d = Driver::new(header(false, &["a", "b", "c"]));
+        let (s0, s1) = (d.id(0), d.id(1));
+        let (e0, e1, e2) = (evidence(s0, 1), evidence(s1, 1), evidence(s1, 2));
+        for e in [e0.clone(), e1.clone(), e2.clone()] {
+            let k = d.run.add_evidence(e).unwrap();
+            d.exec(k);
+        }
+        d.exec(EventKind::ExportDone {
+            result: OverallResult::Incomplete,
+            version: 1,
+            folder: None,
+            stem: None,
+        });
+        let k = d.run.remove_evidence(e2.id).unwrap();
+        d.exec(k);
+        let k = d.run.save_draft(s1, StepStatus::Fail, "typed", None).unwrap();
+        d.exec(k);
+        let k = d.run.link_bug(s1, "QA-3", "", "", true, None).unwrap();
+        d.exec(k);
+        let k = d.run.delete_step(s1).unwrap();
+        d.exec(k);
+        assert_eq!(
+            d.run.removed().len(),
+            1,
+            "the image of a deleted step goes with its step"
+        );
+        assert_eq!(d.run.restore_evidence(e2.id), Err(RunError::StepIsDeleted));
+        assert_eq!(d.run.versions_with_removed_images(), vec![1]);
+        let k = d.run.restore_step(s1).unwrap();
+        d.exec(k);
+        assert_eq!(d.run.steps[1].step_id, s1, "back in its place");
+        assert_eq!(d.run.steps[1].bugs.len(), 1);
+        assert_eq!(d.run.steps[1].draft.as_ref().map(|x| x.text.as_str()), Some("typed"));
+        assert!(!d.run.evidence.iter().find(|e| e.id == e1.id).unwrap().removed);
+        assert!(
+            d.run.evidence.iter().find(|e| e.id == e2.id).unwrap().removed,
+            "removed before the delete"
+        );
+        let k = d.run.restore_evidence(e2.id).unwrap();
+        d.exec(k);
+        assert!(d.run.removed().is_empty());
+        assert!(d.run.changed_since_export);
+        assert_eq!(d.run.restore_evidence(e2.id), Err(RunError::NotRemoved));
+        assert_eq!(reload(&d), d.run);
+    }
+
+    /// E8-2 ★ (core): step text over 2,000 characters is refused with the
+    /// field name; nothing is cut.
+    #[test]
+    fn over_long_text_is_refused_e8_2() {
+        let d = Driver::new(header(false, &["a"]));
+        let e = d.run.set_step_text(d.id(0), "x".repeat(2001)).unwrap_err();
+        assert_eq!(e.to_string(), "Step is too long (2001 / 2000).");
+        assert!(d.run.set_step_text(d.id(0), "x".repeat(2000)).is_ok());
+        let e = d
+            .run
+            .set_status(d.id(0), StepStatus::Fail, fail(&"y".repeat(5001)))
+            .unwrap_err();
+        assert_eq!(e.to_string(), "Actual result is too long (5001 / 5000).");
+        assert!(d.run.add_step(None, "z".repeat(2001)).is_err());
+    }
+
+    fn pass() -> ResultInput {
+        ResultInput::default()
+    }
+
+    fn mark(d: &mut Driver, i: usize, status: StepStatus, input: ResultInput) {
+        let e = d.run.set_status(d.id(i), status, input).unwrap();
+        d.exec(e);
+    }
+
+    /// F10-16 ★: an optional severity is kept on a Fail only, survives
+    /// replay, a severity-only change is a change, Undo brings the old one
+    /// back, and a Review correction away from Fail drops it.
+    #[test]
+    fn fail_severity_is_kept_on_fail_only_f10_16() {
+        let mut d = Driver::new(header(false, &["a", "b"]));
+        let (a, b) = (d.id(0), d.id(1));
+        let e = d
+            .run
+            .set_status_with(a, StepStatus::Fail, fail("500"), Some(Severity::Major))
+            .unwrap();
+        assert!(serde_json::to_string(&e).unwrap().contains(r#""severity":"major""#));
+        d.exec(e);
+        assert_eq!(d.run.steps[0].attempts[0].severity, Some(Severity::Major));
+        // A severity on Pass is dropped; none by default.
+        let e = d
+            .run
+            .set_status_with(b, StepStatus::Pass, pass(), Some(Severity::Critical))
+            .unwrap();
+        assert!(!serde_json::to_string(&e).unwrap().contains("severity"));
+        d.exec(e);
+        assert_eq!(d.run.steps[1].attempts[0].severity, None);
+        // Same text, other severity: not "unchanged"; same severity: unchanged.
+        assert!(d
+            .run
+            .status_unchanged_with(a, StepStatus::Fail, &fail("500"), Some(Severity::Major)));
+        assert!(!d
+            .run
+            .status_unchanged_with(a, StepStatus::Fail, &fail("500"), Some(Severity::Critical)));
+        assert!(!d.run.status_unchanged_with(a, StepStatus::Fail, &fail("500"), None));
+        let e = d
+            .run
+            .set_status_with(a, StepStatus::Fail, fail("500"), Some(Severity::Critical))
+            .unwrap();
+        d.exec(e);
+        assert_eq!(d.run.steps[0].attempts[0].severity, Some(Severity::Critical));
+        let e = d.run.undo_mark(a).unwrap();
+        d.exec(e);
+        assert_eq!(d.run.steps[0].attempts[0].severity, Some(Severity::Major));
+        let replayed = Run::replay(&d.log).unwrap();
+        assert_eq!(replayed.steps[0].attempts[0].severity, Some(Severity::Major));
+        let e = d
+            .run
+            .correct_status(
+                a,
+                StepStatus::Blocked,
+                ResultInput {
+                    blocked_category: Some(BlockedCategory::Other),
+                    ..fail("down")
+                },
+                None,
+            )
+            .unwrap();
+        d.exec(e);
+        assert_eq!(d.run.steps[0].attempts[0].severity, None);
+    }
+
+    /// F09 P2-1 ★: a result changed on the bar is changed in place with a
+    /// "Changed during run" line; only Retry adds an attempt. The old code
+    /// logged every re-mark as a new attempt (attempts = 2).
+    #[test]
+    fn a_re_mark_changes_the_attempt_in_place_f09_p2_1() {
+        let mut d = Driver::new(header(false, &["a", "b"]));
+        mark(&mut d, 0, StepStatus::Fail, fail("Cart stays 0"));
+        mark(&mut d, 0, StepStatus::Pass, pass());
+        let s = &d.run.steps[0];
+        assert_eq!(s.attempts.len(), 1, "a change, not a retest");
+        assert_eq!(s.status(), StepStatus::Pass);
+        assert_eq!(s.attempts[0].actual, None);
+        assert_eq!(s.changes.len(), 1);
+        assert_eq!(s.changes[0].source, ChangeSource::Run);
+        assert_eq!(
+            (s.changes[0].from, s.changes[0].to),
+            (StepStatus::Fail, StepStatus::Pass)
+        );
+        assert_eq!(s.changes[0].was.as_deref(), Some("Cart stays 0"));
+        // A typo fix in the actual result: still one attempt.
+        mark(&mut d, 1, StepStatus::Fail, fail("Totl wrong"));
+        mark(&mut d, 1, StepStatus::Fail, fail("Total wrong"));
+        assert_eq!(d.run.steps[1].attempts.len(), 1);
+        assert_eq!(d.run.steps[1].attempts[0].actual.as_deref(), Some("Total wrong"));
+        // Retry then Pass: a real second attempt.
+        let e = d.run.retry_step(d.id(1)).unwrap();
+        d.exec(e);
+        mark(&mut d, 1, StepStatus::Pass, pass());
+        assert_eq!(d.run.steps[1].attempts.len(), 2);
+        assert_eq!(Run::replay(&d.log).unwrap(), d.run, "replay gives the same run");
+    }
+
+    /// F09-2 ★: the same result twice (double click, P P) is recognised so
+    /// the app logs nothing; a different text is a change.
+    #[test]
+    fn the_same_result_twice_is_unchanged_f09_2() {
+        let mut d = Driver::new(header(false, &["a"]));
+        let id = d.id(0);
+        assert!(!d.run.status_unchanged(id, StepStatus::Pass, &pass()), "not marked yet");
+        mark(&mut d, 0, StepStatus::Pass, pass());
+        assert!(d.run.status_unchanged(id, StepStatus::Pass, &pass()));
+        assert!(!d.run.status_unchanged(id, StepStatus::Fail, &fail("x")));
+        mark(&mut d, 0, StepStatus::Fail, fail("x"));
+        assert!(d.run.status_unchanged(id, StepStatus::Fail, &fail(" x ")));
+        assert!(!d.run.status_unchanged(id, StepStatus::Fail, &fail("y")));
+    }
+
+    /// Logs written before 0.9 keep their meaning: a second `statusSet` on
+    /// a finished attempt is a new attempt.
+    #[test]
+    fn old_status_set_logs_replay_as_attempts() {
+        let mut d = Driver::new(header(false, &["a"]));
+        let id = d.id(0);
+        for (status, actual) in [(StepStatus::Fail, Some("x")), (StepStatus::Pass, None)] {
+            d.exec(EventKind::StatusSet {
+                step_id: id,
+                status,
+                actual: actual.map(String::from),
+                blocked_category: None,
+                reason: None,
+                severity: None,
+            });
+        }
+        let run = Run::replay(&d.log).unwrap();
+        assert_eq!(run.steps[0].attempts.len(), 2);
+        assert!(run.steps[0].changes.is_empty());
+    }
+
+    /// F09-1 ★: Undo takes back the last mark (result, change line, draft
+    /// and place), and survives replay. Nothing else can be undone.
+    #[test]
+    fn undo_takes_back_the_last_mark_f09_1() {
+        let mut d = Driver::new(header(false, &["a", "b", "c"]));
+        assert_eq!(d.run.undo_mark(d.id(0)), Err(RunError::NothingToUndo));
+        mark(&mut d, 0, StepStatus::Pass, pass());
+        d.exec(EventKind::Navigated { index: 1 });
+        assert_eq!(d.run.last_mark.as_ref().map(|m| m.step_id), Some(d.id(0)));
+        assert_eq!(d.run.undo_mark(d.id(1)), Err(RunError::NothingToUndo), "not that step");
+        let e = d.run.undo_mark(d.id(0)).unwrap();
+        d.exec(e);
+        assert_eq!(d.run.steps[0].status(), StepStatus::NotRun);
+        assert!(d.run.steps[0].attempts.is_empty());
+        assert_eq!(d.run.cursor, 0, "back on the step");
+        assert_eq!(d.run.undo_mark(d.id(0)), Err(RunError::NothingToUndo), "once");
+
+        // A change during the run: undo gives back the Fail and its text.
+        mark(&mut d, 1, StepStatus::Fail, fail("Cart stays 0"));
+        let e = d
+            .run
+            .save_draft(d.id(1), StepStatus::Blocked, "half typed", None)
+            .unwrap();
+        d.exec(e);
+        mark(&mut d, 1, StepStatus::Pass, pass());
+        let e = d.run.undo_mark(d.id(1)).unwrap();
+        d.exec(e);
+        let s = &d.run.steps[1];
+        assert_eq!(s.status(), StepStatus::Fail);
+        assert_eq!(s.attempts[0].actual.as_deref(), Some("Cart stays 0"));
+        assert!(s.changes.is_empty());
+        assert_eq!(s.draft.as_ref().map(|x| x.text.as_str()), Some("half typed"));
+
+        // Retry, stop and finish end the undo window.
+        mark(&mut d, 2, StepStatus::Fail, fail("x"));
+        let e = d.run.retry_step(d.id(2)).unwrap();
+        d.exec(e);
+        assert_eq!(d.run.undo_mark(d.id(2)), Err(RunError::NothingToUndo));
+        mark(&mut d, 2, StepStatus::Pass, pass());
+        let e = d.run.undo_mark(d.id(2)).unwrap();
+        d.exec(e);
+        assert_eq!(d.run.steps[2].attempts.len(), 2, "the retry attempt stays");
+        assert_eq!(d.run.steps[2].status(), StepStatus::NotRun);
+        assert_eq!(Run::replay(&d.log).unwrap(), d.run);
+    }
+
+    /// F04 P2-2 ★: a Quick run's empty slot is a real cursor position. ‹
+    /// shows the passed step (a capture there adds to it) and new steps are
+    /// added at the end. The old code refused `navigate(len)`.
+    #[test]
+    fn quick_run_slot_is_an_explicit_position_f04_p2_2() {
+        let mut d = Driver::new(header(true, &[]));
+        let e = d.run.add_step(None, String::new()).unwrap();
+        d.exec(e);
+        mark(&mut d, 0, StepStatus::Pass, pass());
+        assert_eq!(d.run.cursor, 1, "Pass on the last step goes to the slot");
+        assert!(d.run.needs_step_for_capture());
+        let e = d.run.navigate(0).unwrap();
+        d.exec(e);
+        assert!(!d.run.needs_step_for_capture(), "a capture adds to the step shown");
+        let e = d.run.navigate(1).unwrap();
+        d.exec(e);
+        assert!(d.run.on_slot());
+        let e = d
+            .run
+            .add_step(d.run.steps.last().map(|s| s.step_id), String::new())
+            .unwrap();
+        d.exec(e);
+        let e = d.run.add_step(None, "Second".into()).unwrap();
+        d.exec(e);
+        assert_eq!(d.run.steps.len(), 3);
+        assert_eq!(d.run.steps[2].text, "Second", "added at the end");
+        assert_eq!(d.run.navigate(4), Err(RunError::NoSuchIndex(4)));
+        let plain = Driver::new(header(false, &["a"]));
+        assert_eq!(
+            plain.run.navigate(1),
+            Err(RunError::NoSuchIndex(1)),
+            "no slot in a planned run"
+        );
+        assert_eq!(Run::replay(&d.log).unwrap(), d.run);
+    }
+
+    /// F09-9: advance goes to the next Not run step; none = stay, except the
+    /// Quick-run slot after the last step.
+    #[test]
+    fn advance_skips_marked_steps_f09_9() {
+        let mut d = Driver::new(header(false, &["a", "b", "c"]));
+        mark(&mut d, 1, StepStatus::Pass, pass());
+        assert_eq!(d.run.advance_target(0), Some(2));
+        mark(&mut d, 2, StepStatus::Pass, pass());
+        assert_eq!(d.run.advance_target(0), None);
+        let mut q = Driver::new(header(true, &[]));
+        let e = q.run.add_step(None, String::new()).unwrap();
+        q.exec(e);
+        assert_eq!(q.run.advance_target(0), Some(1), "the slot");
+    }
+
+    /// F04-8 / F04-1: captured-but-unmarked steps are listed; a Quick-run
+    /// step may be unnamed, a planned step may not.
+    #[test]
+    fn captured_unmarked_and_unnamed_quick_steps_f04() {
+        let mut d = Driver::new(header(true, &[]));
+        for _ in 0..3 {
+            let e = d.run.add_step(None, String::new()).unwrap();
+            d.exec(e);
+        }
+        let (a, b) = (d.id(0), d.id(1));
+        d.exec(EventKind::EvidenceAdded {
+            evidence: evidence(a, 1),
+        });
+        d.exec(EventKind::EvidenceAdded {
+            evidence: evidence(b, 2),
+        });
+        mark(&mut d, 1, StepStatus::Pass, pass());
+        assert_eq!(d.run.captured_unmarked(), vec![a]);
+        assert!(d.run.set_step_text(a, "  ".into()).is_ok());
+        let plain = Driver::new(header(false, &["a"]));
+        assert_eq!(
+            plain.run.set_step_text(plain.id(0), " ".into()),
+            Err(RunError::EmptyStepText)
+        );
     }
 }

@@ -1,0 +1,45 @@
+{
+  "manifestVersion": 1,
+  "schemaVersion": 1,
+  "runId": "873a6ec6-f7da-40eb-96cd-370399e8eb2e",
+  "reportVersion": 1,
+  "appVersion": "0.1.0",
+  "exportedAt": "2026-12-19T08:55:03Z",
+  "runStartedAt": "2026-12-19T08:55:03Z",
+  "runEndedAt": "2026-12-19T08:55:03Z",
+  "files": {
+    "TC-014_Place-an-order-as-a-guest_Failed_2026-12-19_1425.docx": {
+      "sha256": "a8c0d17dc8443c909aef691a13505a84c3cc253e430ebc8de1017ecc34f04dd6",
+      "bytes": 630826
+    },
+    "TC-014_Place-an-order-as-a-guest_Failed_2026-12-19_1425.pdf": {
+      "sha256": "3b7b3b81b466cbc42a51ef3eb5ad6941c314050fef1f26c6faa600742af25b50",
+      "bytes": 1263829
+    },
+    "images/step-01_fig-1.1_aba9acce.png": {
+      "sha256": "6e348e1223358fc4d4ee52a93630ee0807b5426686f92395e618410616b23935",
+      "bytes": 174023
+    },
+    "images/step-02_fig-2.1_5820dfdd.png": {
+      "sha256": "e077ae007962bab73967058008fab880ec4bf70c285ace3349784c6affb74d9d",
+      "bytes": 237738
+    },
+    "images/step-03_fig-3.1_de4d3de9.png": {
+      "sha256": "55f2bea5a5e13edb92deb21f94910a153cba9f8a04d7d60e912d1ad31017c3aa",
+      "bytes": 62055
+    },
+    "images/step-04_fig-4.1_dac520f0.png": {
+      "sha256": "06e8255e50cb8aaeeee0b82af3f0e643f539810d64a9c163e050cd7193171f6a",
+      "bytes": 68319
+    },
+    "images/step-05_fig-5.1_c7901fa9.png": {
+      "sha256": "feeba1ea2e7d1a1d8f704bbbad79d089c71f39bcaffd29dba2d76755c9261a48",
+      "bytes": 67747
+    },
+    "session.jsonl": {
+      "sha256": "616aa2b246f090eb44e3b76ce159409724efff2cb19b7375d8c3b9520263f0cd",
+      "bytes": 6964
+    }
+  },
+  "removed": []
+}

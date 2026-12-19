@@ -133,6 +133,18 @@ pub(crate) enum ReportImages {
     Jpeg90,
 }
 
+/// Paper size of the Word and PDF reports (F14-11). `Auto` follows the
+/// run's locale: Letter in the US, Canada, Mexico and a few other
+/// countries that use it, A4 everywhere else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum PaperSize {
+    #[default]
+    Auto,
+    A4,
+    Letter,
+}
+
 /// Jira API token type (J-R1 item 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -258,7 +270,12 @@ pub(crate) struct Settings {
     /// Set by the first capture in `Fixed` mode; `null` draws again.
     pub fixed_region: Option<SavedRegion>,
     pub capture_screen: ScreenChoice,
-    /// Move to the next step after Pass (the UI applies it).
+    /// "Hide Testmate from screenshots and screen sharing" (owner decision,
+    /// on by default): Testmate's windows stay on screen but are left out of
+    /// every capture. Off: the bar is hidden during Testmate's own captures
+    /// and never protected, so demos and screen shares show the app.
+    pub capture_protection: bool,
+    /// Move to the next step after Pass or Fail (the UI applies it; Blocked stays, Skip always moves on).
     pub advance_on_pass: bool,
     /// Date and time stamp on report images (never on originals).
     pub stamp: bool,
@@ -272,6 +289,8 @@ pub(crate) struct Settings {
     pub format_docx: bool,
     pub format_pdf: bool,
     pub report_image_format: ReportImages,
+    /// Report paper size (F14-11): `auto` (from the locale), `a4` or `letter`.
+    pub paper_size: PaperSize,
     /// Jira Cloud (spec J1). The token is never here: it is in the OS keychain.
     pub use_jira: bool,
     /// `https://<host>`, nothing else (J-R1 item 2).
@@ -284,8 +303,17 @@ pub(crate) struct Settings {
     pub jira_cloud_id: String,
     pub jira_attach_images_zip: bool,
     pub jira_attach_api: bool,
+    /// Project key for Log bug (K4); empty = the tested issue's project (K-R3 UX 4).
+    pub jira_bug_project: String,
+    /// Issue link type name for bugs, e.g. "Relates" (K4).
+    pub jira_bug_link_type: String,
+    /// Issue type for bugs when the project has no Bug/Defect type (K-R3 UX 4).
+    pub jira_bug_issue_type: String,
     /// Global hotkeys (user file only).
     pub hotkeys: Hotkeys,
+    /// Keys from a newer version: kept on save (E12, EC-10.02).
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for Settings {
@@ -297,6 +325,7 @@ impl Default for Settings {
             region_mode: RegionMode::Draw,
             fixed_region: None,
             capture_screen: ScreenChoice::AppScreen,
+            capture_protection: true,
             advance_on_pass: true,
             stamp: false,
             stamp_position: StampPosition::Below,
@@ -307,6 +336,7 @@ impl Default for Settings {
             format_docx: true,
             format_pdf: true,
             report_image_format: ReportImages::Png,
+            paper_size: PaperSize::Auto,
             use_jira: false,
             jira_site: String::new(),
             jira_email: String::new(),
@@ -315,7 +345,11 @@ impl Default for Settings {
             jira_cloud_id: String::new(),
             jira_attach_images_zip: false,
             jira_attach_api: true,
+            jira_bug_project: String::new(),
+            jira_bug_link_type: String::new(),
+            jira_bug_issue_type: String::new(),
             hotkeys: Hotkeys::default(),
+            extra: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -348,9 +382,8 @@ pub(crate) fn validate(s: &Settings) -> Result<(), FieldError> {
     if !s.output_dir.trim().is_empty() && !Path::new(s.output_dir.trim()).is_absolute() {
         return Err(field("outputDir", "Choose a folder with the folder picker."));
     }
-    if s.tester.chars().count() > 80 {
-        return Err(field("tester", "Use at most 80 characters."));
-    }
+    testmate_core::limits::check(testmate_core::limits::Field::Tester, &s.tester)
+        .map_err(|e| field("tester", e.to_string()))?;
     if !s.jira_site.is_empty() {
         let clean = testmate_core::jira::clean_site(&s.jira_site).map_err(|m| field("jiraSite", m))?;
         if clean != s.jira_site {
@@ -363,7 +396,27 @@ pub(crate) fn validate(s: &Settings) -> Result<(), FieldError> {
     if s.jira_email.chars().count() > 200 {
         return Err(field("jiraEmail", "Use at most 200 characters."));
     }
+    crate::hotkeys::validate(&s.hotkeys).map_err(|(a, m)| field(&format!("hotkeys.{a}"), m))?;
+    if !s.jira_bug_project.is_empty() && !is_project_key(&s.jira_bug_project) {
+        return Err(field(
+            "jiraBugProject",
+            "Use the project key in capitals, for example QA.",
+        ));
+    }
+    for (k, v) in [
+        ("jiraBugLinkType", &s.jira_bug_link_type),
+        ("jiraBugIssueType", &s.jira_bug_issue_type),
+    ] {
+        if v.chars().count() > 100 {
+            return Err(field(k, "Use at most 100 characters."));
+        }
+    }
     Ok(())
+}
+
+/// A Jira project key: what comes before the dash in the U8 key rule.
+pub(crate) fn is_project_key(s: &str) -> bool {
+    testmate_core::model::is_jira_key(&format!("{s}-1"))
 }
 
 /// A `YYYY-MM-DD` date.
@@ -416,11 +469,18 @@ pub(crate) fn apply_patch(current: &Settings, patch: &serde_json::Value) -> Resu
         if VIEW_ONLY.contains(&k.as_str()) {
             continue;
         }
+        // E2: only `hotkey_set` changes keys, so every key goes through its checks.
+        if k == "hotkeys" {
+            return Err(field("hotkeys", HOTKEYS_PATCH));
+        }
         if !known.contains(k) {
             return Err(field(k, "Unknown setting."));
         }
         // A trimmed copy of text values, so "  " clears a field.
         let val = match val {
+            serde_json::Value::String(t) if k == "jiraBugProject" => {
+                serde_json::Value::String(t.trim().to_ascii_uppercase())
+            }
             serde_json::Value::String(t) if k == "jiraSite" && !t.trim().is_empty() => {
                 serde_json::Value::String(testmate_core::jira::clean_site(t).map_err(|m| field("jiraSite", m))?)
             }
@@ -439,6 +499,9 @@ pub(crate) fn apply_patch(current: &Settings, patch: &serde_json::Value) -> Resu
     Ok(next)
 }
 
+/// `settings_set` with a `hotkeys` patch (E2).
+pub(crate) const HOTKEYS_PATCH: &str = "Change keys in the Hotkeys list.";
+
 /// Keys of the settings view that are not settings.
 pub(crate) const VIEW_ONLY: &[&str] = &[
     "fileNamePreview",
@@ -454,6 +517,8 @@ pub(crate) const VIEW_ONLY: &[&str] = &[
     "projectConfig",
     "userConfigError",
     "firstKeyCheckDone",
+    "notices",
+    "jiraUnusedTokens",
 ];
 
 /// A user file that failed to parse (J-R2 item 7): it is never
@@ -476,60 +541,143 @@ impl UserConfigError {
     }
 }
 
-/// What reading the user file gave.
+/// A value dropped from a settings file at load (E1).
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Dropped {
+    /// The camelCase key, or `hotkeys.<action>`.
+    pub key: String,
+    /// 1-based line in the file, when found.
+    pub line: Option<usize>,
+    pub message: String,
+}
+
+/// What reading the user file gave.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct UserLoad {
     pub settings: Settings,
     /// For `configError` (AC-M11.N1).
     pub notice: Option<String>,
     /// Set when the file did not parse: Settings may not overwrite it.
     pub parse_error: Option<UserConfigError>,
+    /// Values that failed `validate()`, dropped one by one (E1).
+    pub dropped: Vec<Dropped>,
+    /// Hotkeys cleared by the rule or the duplicate rule (E2, K-R3 UX 2).
+    pub hotkeys: crate::hotkeys::Sanitized,
 }
 
-/// Read the user `testmate.yml`. A missing file gives defaults; a broken or
-/// invalid one gives defaults plus a message with the line (AC-M11.N1).
-pub(crate) fn load_user(path: &Path) -> UserLoad {
-    let ok = |settings, notice| UserLoad {
-        settings,
-        notice,
-        parse_error: None,
+/// The 1-based line where `key:` starts (top level, or under `parent:`).
+pub(crate) fn line_of(text: &str, parent: Option<&str>, key: &str) -> Option<usize> {
+    let starts = |l: &str, k: &str| {
+        let t = l.trim_start();
+        t.strip_prefix(k)
+            .or_else(|| t.strip_prefix(&format!("\"{k}\"")))
+            .is_some_and(|r| r.trim_start().starts_with(':'))
     };
+    let from = match parent {
+        Some(p) => text.lines().position(|l| !l.starts_with(' ') && starts(l, p))? + 1,
+        None => 0,
+    };
+    text.lines()
+        .enumerate()
+        .skip(from)
+        .find(|(_, l)| (parent.is_some() || !l.starts_with(' ')) && starts(l, key))
+        .map(|(i, _)| i + 1)
+}
+
+/// Build settings from a parsed file key by key: a value that does not fit
+/// or breaks a rule is dropped on its own and the rest load (E1). Keys
+/// this version does not know are kept (E12).
+pub(crate) fn from_map(text: &str, map: serde_json::Map<String, serde_json::Value>) -> UserLoad {
+    let mut out = UserLoad::default();
+    let Ok(serde_json::Value::Object(mut base)) = serde_json::to_value(Settings::default()) else {
+        return out;
+    };
+    // Hotkeys first, one action at a time, then the rule and duplicates.
+    let mut hotkeys = Hotkeys::default();
+    let mut has_hotkeys = false;
+    for (k, v) in map {
+        if k == "hotkeys" {
+            has_hotkeys = true;
+            if let serde_json::Value::Object(keys) = v {
+                for (action, key) in keys {
+                    match key.as_str() {
+                        Some(key) if hotkeys.set(&action, key.trim()) => {}
+                        _ => out.dropped.push(Dropped {
+                            line: line_of(text, Some("hotkeys"), &action),
+                            key: format!("hotkeys.{action}"),
+                            message: "Not a key this version knows.".into(),
+                        }),
+                    }
+                }
+            }
+            continue;
+        }
+        let mut next = base.clone();
+        next.insert(k.clone(), v);
+        let checked = serde_json::from_value::<Settings>(serde_json::Value::Object(next.clone()))
+            .map_err(|e| e.to_string())
+            .and_then(|s| validate(&s).map_err(|e| e.message));
+        match checked {
+            Ok(()) => base = next,
+            Err(message) => out.dropped.push(Dropped {
+                line: line_of(text, None, &k),
+                key: k,
+                message,
+            }),
+        }
+    }
+    if has_hotkeys {
+        out.hotkeys = crate::hotkeys::sanitize(&mut hotkeys);
+    }
+    let mut settings: Settings = serde_json::from_value(serde_json::Value::Object(base)).unwrap_or_default();
+    settings.hotkeys = hotkeys;
+    out.settings = settings;
+    out
+}
+
+/// Read the user `testmate.yml`. A missing file gives defaults. A file that
+/// does not parse gives defaults and blocks saving until it is fixed or
+/// reset (J-R2 item 7); a value that breaks a rule drops only that key (E1).
+pub(crate) fn load_user(path: &Path) -> UserLoad {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ok(Settings::default(), None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return UserLoad::default(),
         Err(e) => {
-            return ok(
-                Settings::default(),
-                Some(format!("{SETTINGS_FILE} could not be read ({e}); using the defaults.")),
-            )
+            return UserLoad {
+                notice: Some(format!("{SETTINGS_FILE} could not be read ({e}); using the defaults.")),
+                ..UserLoad::default()
+            }
         }
     };
     if text.trim().is_empty() {
-        return ok(Settings::default(), None);
+        return UserLoad::default();
     }
-    match serde_yaml_ng::from_str::<Settings>(&text) {
-        Ok(s) => match validate(&s) {
-            Ok(()) => ok(s, None),
-            Err(e) => ok(
-                Settings::default(),
-                Some(format!(
-                    "{SETTINGS_FILE}: {e} Using the defaults until you change a setting."
-                )),
-            ),
-        },
-        Err(e) => {
-            let line = e.location().map(|l| l.line());
+    match serde_yaml_ng::from_str::<serde_json::Value>(&text) {
+        Ok(serde_json::Value::Object(map)) => from_map(&text, map),
+        Ok(serde_json::Value::Null) => UserLoad::default(),
+        other => {
+            // A syntax error found at the end of the file points at its last line.
+            let last = text
+                .lines()
+                .enumerate()
+                .filter(|(_, l)| !l.trim().is_empty())
+                .last()
+                .map_or(1, |(i, _)| i + 1);
+            let (line, message) = match other {
+                Err(e) => (e.location().map(|l| l.line().min(last)), e.to_string()),
+                Ok(_) => (Some(1), "the file is not a list of settings".to_string()),
+            };
             let at = line.map(|l| format!(" line {l}")).unwrap_or_default();
             UserLoad {
-                settings: Settings::default(),
                 notice: Some(format!(
-                    "{SETTINGS_FILE}{at} could not be read: {e}. Using the defaults until you fix it or reset."
+                    "{SETTINGS_FILE}{at} could not be read: {message}. Using the defaults until you fix it or reset."
                 )),
                 parse_error: Some(UserConfigError {
                     file: path.display().to_string(),
                     line,
-                    message: e.to_string(),
+                    message,
                 }),
+                ..UserLoad::default()
             }
         }
     }
@@ -539,15 +687,59 @@ pub(crate) fn load_user(path: &Path) -> UserLoad {
 #[cfg(test)]
 pub(crate) fn load(path: &Path) -> (Settings, Option<String>) {
     let l = load_user(path);
-    (l.settings, l.notice)
+    let notice = l.notice.or_else(|| {
+        (!l.dropped.is_empty()).then(|| {
+            l.dropped
+                .iter()
+                .map(|d| format!("{}: {}", d.key, d.message))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+    });
+    (l.settings, notice)
 }
 
-/// Reset: keep a copy of the current file as `testmate.yml.bak` first (J-R2 item 7).
-pub(crate) fn backup(path: &Path) -> Result<(), StorageError> {
-    match std::fs::read(path) {
-        Ok(bytes) => write_file_atomic(&path.with_extension("yml.bak"), &bytes, true),
-        Err(_) => Ok(()),
+/// A timestamped copy of `path` next to it (`testmate.yml.20261219-101500.bak`).
+/// Never overwrites: a second copy in the same second gets `-2`, `-3`…
+/// When the newest copy already has the same bytes, that copy is reused.
+pub(crate) fn backup(path: &Path) -> Result<Option<std::path::PathBuf>, StorageError> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return Ok(None);
+    };
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let mut existing: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name()
+                        .map(|n| n.to_string_lossy())
+                        .is_some_and(|n| n.starts_with(&format!("{name}.")) && n.ends_with(".bak"))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    existing.sort();
+    if let Some(same) = existing
+        .iter()
+        .rev()
+        .find(|p| std::fs::read(p).is_ok_and(|b| b == bytes))
+    {
+        return Ok(Some(same.clone()));
     }
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let mut target = dir.join(format!("{name}.{stamp}.bak"));
+    let mut n = 2;
+    while target.exists() {
+        target = dir.join(format!("{name}.{stamp}-{n}.bak"));
+        n += 1;
+    }
+    write_file_atomic(&target, &bytes, true)?;
+    Ok(Some(target))
 }
 
 /// Write `testmate.yml` atomically.
@@ -612,10 +804,11 @@ mod tests {
         assert_eq!(s, Settings::default());
         let err = err.unwrap();
         assert!(err.contains("line 3"), "{err}");
-        // A file that parses but breaks a rule is refused too.
-        std::fs::write(&path, "formatDocx: false\nformatPdf: false\n").unwrap();
+        // E1: a value that breaks a rule drops only that key.
+        std::fs::write(&path, "formatDocx: false\nformatPdf: false\ntheme: dark\n").unwrap();
         let (s, err) = load(&path);
-        assert!(s.format_docx && err.unwrap().contains("formats"));
+        assert!(!s.format_docx && s.format_pdf && s.theme == Theme::Dark);
+        assert!(err.unwrap().starts_with("formatPdf: "));
         // Unknown keys from a newer version are ignored.
         std::fs::write(&path, "theme: dark\nfutureThing: 1\n").unwrap();
         assert_eq!(load(&path).0.theme, Theme::Dark);
@@ -648,5 +841,19 @@ mod tests {
         ] {
             assert!(apply_patch(&s, &json!({ k: v })).is_ok(), "{k}");
         }
+    }
+
+    /// E2-1 ★: keys are changed only in the Hotkeys list; a settings patch
+    /// with `hotkeys` is refused, and a stored key that breaks the K-R3 rule
+    /// is refused by validate.
+    #[test]
+    fn hotkeys_are_refused_in_a_settings_patch_e2_1() {
+        let s = Settings::default();
+        let e = apply_patch(&s, &json!({ "hotkeys": { "capture": "F2" } })).unwrap_err();
+        assert_eq!(e.to_string(), format!("hotkeys: {HOTKEYS_PATCH}"));
+        let mut bad = Settings::default();
+        bad.hotkeys.capture = "F2".into();
+        let e = validate(&bad).unwrap_err();
+        assert_eq!(e.field, "hotkeys.capture");
     }
 }

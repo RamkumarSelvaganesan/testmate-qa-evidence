@@ -19,7 +19,7 @@ pub(crate) enum CaptureError {
     NoMonitor,
     #[error("Screen Recording is off for Testmate QA Evidence. Open the pre-check to turn it on.")]
     PermissionMissing,
-    #[error("The screen could not be captured: {0}. If this keeps happening, run the pre-check from Home.")]
+    #[error("The screen could not be captured: {0}. Try again, or open the pre-check.")]
     Backend(String),
     #[error("The image could not be encoded: {0}")]
     Encode(String),
@@ -27,6 +27,9 @@ pub(crate) enum CaptureError {
     EmptyRegion,
     #[error("Capture cancelled.")]
     Cancelled,
+    /// The region overlay waited 2 minutes for a box (review F08-10).
+    #[error("The region selection timed out after 2 minutes. Nothing was captured.")]
+    RegionTimeout,
 }
 
 /// Encode RGBA pixels as PNG. A fully opaque image (every screenshot) is
@@ -386,6 +389,13 @@ impl<'a> FakeCapturer<'a> {
         self
     }
 
+    /// Pretend the displays are `width` × `height`.
+    #[cfg(test)]
+    pub(crate) fn with_size(mut self, width: u32, height: u32) -> Self {
+        (self.width, self.height) = (width.max(1), height.max(1));
+        self
+    }
+
     /// Shots taken so far.
     pub(crate) fn count(&self) -> u32 {
         self.count
@@ -595,7 +605,7 @@ mod tests {
         let e = friendly_error("Not supported");
         assert_eq!(
             e.to_string(),
-            "The screen could not be captured: screen capture is not supported on this system. If this keeps happening, run the pre-check from Home."
+            "The screen could not be captured: screen capture is not supported on this system. Try again, or open the pre-check."
         );
         assert!(matches!(friendly_error(" BitBlt failed "), CaptureError::Backend(ref s) if s == "BitBlt failed"));
     }

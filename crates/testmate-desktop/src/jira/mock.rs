@@ -8,7 +8,7 @@ use tokio::net::TcpListener;
 
 /// A request as the server saw it.
 #[derive(Debug, Clone)]
-pub(super) struct Req {
+pub(crate) struct Req {
     pub method: String,
     /// Path and query.
     pub path: String,
@@ -17,6 +17,21 @@ pub(super) struct Req {
 }
 
 impl Req {
+    /// The decoded value of a query parameter (`+` and `%XX` decoded).
+    pub(crate) fn query(&self, name: &str) -> Vec<String> {
+        let q = self.path.split_once('?').map(|(_, q)| q).unwrap_or_default();
+        q.split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .filter(|(k, _)| *k == name)
+            .map(|(_, v)| decode(v))
+            .collect()
+    }
+
+    /// The path without the query.
+    pub(crate) fn route(&self) -> &str {
+        self.path.split('?').next().unwrap_or_default()
+    }
+
     pub(super) fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -35,6 +50,11 @@ pub(super) struct Resp {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: String,
+    /// Close the connection without answering (a lost answer: the request
+    /// arrived, the client never learns the outcome).
+    pub hang_up: bool,
+    /// Wait this long before answering (a slow upload or create).
+    pub delay_ms: u64,
 }
 
 impl Resp {
@@ -43,6 +63,8 @@ impl Resp {
             status,
             headers: vec![("Content-Type".into(), "application/json".into())],
             body: body.to_string(),
+            hang_up: false,
+            delay_ms: 0,
         }
     }
 
@@ -51,7 +73,22 @@ impl Resp {
             status,
             headers: Vec::new(),
             body: String::new(),
+            hang_up: false,
+            delay_ms: 0,
         }
+    }
+
+    /// No answer at all: the connection is closed after the request is read.
+    pub(super) fn hang_up() -> Resp {
+        Resp {
+            hang_up: true,
+            ..Resp::status(0)
+        }
+    }
+
+    pub(super) fn with_delay(mut self, ms: u64) -> Resp {
+        self.delay_ms = ms;
+        self
     }
 
     pub(super) fn with_header(mut self, k: &str, v: &str) -> Resp {
@@ -98,6 +135,13 @@ pub(super) async fn start(handler: impl Fn(&Req) -> Resp + Send + Sync + 'static
                 };
                 let resp = handler(&req);
                 log.lock().unwrap_or_else(|p| p.into_inner()).push(req);
+                if resp.delay_ms > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(resp.delay_ms)).await;
+                }
+                if resp.hang_up {
+                    let _ = sock.shutdown().await;
+                    return;
+                }
                 let mut head = format!(
                     "HTTP/1.1 {} X\r\nContent-Length: {}\r\nConnection: close\r\n",
                     resp.status,
@@ -169,6 +213,30 @@ async fn read_request(sock: &mut tokio::net::TcpStream) -> Option<Req> {
         headers,
         body,
     })
+}
+
+fn decode(v: &str) -> String {
+    let b = v.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < b.len() => {
+                let hex = std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("");
+                match u8::from_str_radix(hex, 16) {
+                    Ok(x) => {
+                        out.push(x);
+                        i += 2;
+                    }
+                    Err(_) => out.push(b'%'),
+                }
+            }
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn dechunk(raw: &[u8]) -> Vec<u8> {

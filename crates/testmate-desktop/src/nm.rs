@@ -59,6 +59,11 @@ struct StatusPayload {
     tabs: Vec<TabInfo>,
     calls: u64,
     console: u64,
+    /// The run is open but this browser stopped recording it (0.1.2, F11-2).
+    stopped: bool,
+    stopped_at: Option<i64>,
+    last_tabs: Vec<TabInfo>,
+    tab_chosen_by: Option<String>,
 }
 
 /// A recorded tab (URL masked by the extension).
@@ -442,7 +447,37 @@ impl Hub {
             dropped: run.map_or(0, |r| r.calls.dropped() + r.console.dropped()),
             reason: status.and_then(|s| s.reason.clone()),
             error: status.and_then(|s| s.error.clone()),
+            stopped: status.is_some_and(|s| s.stopped),
+            stopped_at: status
+                .filter(|s| s.stopped)
+                .and_then(|s| s.stopped_at)
+                .map(|ms| style.time_s(&stamp(ms + rec_browser.map_or(0, |b| b.offset_ms), offset_min))),
+            last_tabs: status.map(|s| s.last_tabs.clone()).unwrap_or_default(),
+            tab_chosen_by: status.and_then(|s| s.tab_chosen_by.clone()),
         }
+    }
+
+    /// `api_console`: the open run's console entries, newest first, for the
+    /// tester's include choice in the Fail panel (F11-7).
+    pub(crate) fn console_list(&self, style: &testmate_core::timefmt::TimeStyle, offset_min: i16) -> Vec<ConsoleView> {
+        let st = self.lock();
+        let Some(r) = st.run.as_ref() else { return Vec::new() };
+        let mut out: Vec<ConsoleView> = r
+            .console
+            .iter()
+            .filter_map(|c| {
+                Some(ConsoleView {
+                    id: c.entry.id.clone()?,
+                    level: c.entry.level.clone(),
+                    source: c.entry.source.clone(),
+                    text: c.entry.text.chars().take(CONSOLE_PREVIEW).collect(),
+                    time: style.time_s(&stamp(c.at_ms, offset_min)),
+                    suggested: c.entry.suggested.unwrap_or(c.entry.level == "error"),
+                })
+            })
+            .collect();
+        out.reverse();
+        out
     }
 
     /// `api_calls {query}`.
@@ -631,6 +666,30 @@ pub(crate) struct ApiStatus {
     pub reason: Option<String>,
     /// The attach error, for example DevTools blocked by policy.
     pub error: Option<String>,
+    /// The run is open but the browser stopped recording it (F11-2).
+    pub stopped: bool,
+    /// When it stopped, in the computer's time format.
+    pub stopped_at: Option<String>,
+    /// With `stopped`: the tabs that were recorded (masked).
+    pub last_tabs: Vec<TabInfo>,
+    /// `app`, `active` or `tester` (Record this tab).
+    pub tab_chosen_by: Option<String>,
+}
+
+/// Characters of console text shown in the include list (the file keeps all).
+const CONSOLE_PREVIEW: usize = 300;
+
+/// One console entry in the Fail panel's include list (F11-7).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConsoleView {
+    pub id: String,
+    pub level: String,
+    pub source: String,
+    pub text: String,
+    pub time: String,
+    /// Pre-ticked: errors yes, warnings no.
+    pub suggested: bool,
 }
 
 /// One call in the API tab list.
@@ -705,19 +764,32 @@ pub(crate) async fn listen(hub: Arc<Hub>, dir: &Path, _pipe: &str) -> std::io::R
 
 #[cfg(windows)]
 pub async fn listen(hub: Arc<Hub>, _dir: &Path, pipe: &str) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use testmate_nm_host::winsec;
     use tokio::net::windows::named_pipe::ServerOptions;
     let name = pipe.to_string();
-    // The pipe name holds the user name; remote clients are refused, and the
-    // HMAC with the per-user secret file is required for every message.
-    let mut server = ServerOptions::new()
-        .first_pipe_instance(true)
-        .reject_remote_clients(true)
-        .create(&name)?;
+    // The pipe name holds the user name, so it can be guessed. Every
+    // instance is created with a DACL for this user only (and the first one
+    // fails if someone else already holds the name); remote clients are
+    // refused; each client process must run as this user; and the HMAC with
+    // the per-user secret file is still required for every message.
+    let mut server = winsec::create_server(
+        ServerOptions::new()
+            .first_pipe_instance(true)
+            .reject_remote_clients(true),
+        &name,
+    )?;
     loop {
         server.connect().await?;
         let client = server;
-        server = ServerOptions::new().reject_remote_clients(true).create(&name)?;
-        tokio::spawn(hub.clone().serve(client));
+        server = winsec::create_server(ServerOptions::new().reject_remote_clients(true), &name)?;
+        match winsec::client_is_current_user(client.as_raw_handle()) {
+            Ok(true) => {
+                tokio::spawn(hub.clone().serve(client));
+            }
+            Ok(false) => hub.log("connection from another user refused"),
+            Err(e) => hub.log(format!("connection refused: its user could not be checked ({e})")),
+        }
     }
 }
 
@@ -784,7 +856,8 @@ mod tests {
         unsigned.mac = None;
         write_frame(&mut host, &unsigned.to_bytes()).await.unwrap();
         let console = serde_json::json!({ "runId": "run-1", "entries": [
-            { "tabId": 4, "level": "error", "source": "console", "text": "pay failed", "at": now } ] });
+            { "tabId": 4, "level": "error", "source": "console", "text": "pay failed", "at": now,
+              "id": "run-1/console/1", "suggested": true } ] });
         write_frame(&mut host, &s.sign("console", console.to_string(), now).to_bytes())
             .await
             .unwrap();
@@ -795,6 +868,13 @@ mod tests {
         assert!(st.connected && st.recording);
         assert_eq!((st.calls, st.console), (2, 1));
         assert_eq!(st.browser.as_deref(), Some("Chrome"));
+        assert!(!st.stopped && st.last_tabs.is_empty());
+        // F11-7: console entries reach the include list with their id and pre-tick.
+        let con = hub.console_list(&style, 0);
+        assert_eq!(
+            (con.len(), con[0].id.as_str(), con[0].suggested),
+            (1, "run-1/console/1", true)
+        );
         let list = hub.calls("", &style, 0);
         assert_eq!(list[0].id, "1//b", "the failure first");
         assert!(list[0].failed);
@@ -808,6 +888,21 @@ mod tests {
             "{:?}",
             hub.log_lines()
         );
+
+        // F11-2: a stopped recording keeps the run open; the new fields pass through.
+        let stopped = serde_json::json!({ "state": "idle", "runId": "run-1", "reason": "stoppedByUser",
+            "stopped": true, "stoppedAt": now, "tabChosenBy": "tester",
+            "lastTabs": [{ "id": 4, "title": "Shop", "url": "https://shop.test/" }] });
+        write_frame(&mut host, &s.sign("status", stopped.to_string(), now_ms()).to_bytes())
+            .await
+            .unwrap();
+        settle().await;
+        let st = hub.status(&style, 0);
+        assert!(st.stopped && !st.recording);
+        assert!(st.stopped_at.is_some());
+        assert_eq!(st.last_tabs[0].title, "Shop");
+        assert_eq!(st.tab_chosen_by.as_deref(), Some("tester"));
+        assert_eq!(st.reason.as_deref(), Some("stoppedByUser"));
 
         // Ping → pong.
         let h2 = hub.clone();
@@ -884,6 +979,31 @@ mod tests {
         assert!(e.verify(&KEY));
         task.await.unwrap();
         assert_eq!(hub.browsers(true)[0].state, "notConnected");
+    }
+
+    /// The socket is private (0600) and a client of the same user is served
+    /// (the peer uid check lets it through).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_socket_is_private_and_serves_this_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Arc::new(Hub::with_secret(KEY.to_vec()));
+        hub.sync_run(Some("run-1".into()));
+        let (h, d) = (hub.clone(), dir.path().to_path_buf());
+        let server = tokio::spawn(async move { listen(h, &d, "").await });
+        let sock = dir.path().join(testmate_nm_host::SOCKET_FILE);
+        for _ in 0..100 {
+            if sock.exists() {
+                break;
+            }
+            settle().await;
+        }
+        assert_eq!(std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777, 0o600);
+        let mut host = tokio::net::UnixStream::connect(&sock).await.unwrap();
+        write_frame(&mut host, &hello("Chrome")).await.unwrap();
+        assert_eq!(frame(&mut host).await.kind, "runStarted");
+        server.abort();
     }
 
     #[cfg(unix)]

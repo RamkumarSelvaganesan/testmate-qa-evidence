@@ -23,5 +23,15 @@ sha2 = "0.11"
 thiserror.workspace = true
 tokio = { version = "1.53.4", features = ["rt", "net", "io-util", "io-std", "sync", "time", "macros"] }
 
-[lints]
-workspace = true
+# The Windows pipe security checks (winsec.rs) need a little FFI, so this
+# crate can't use the workspace's `unsafe_code = "forbid"`. Unsafe stays
+# denied everywhere except that module.
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+dbg_macro = "deny"
+todo = "deny"
+unwrap_used = "warn"

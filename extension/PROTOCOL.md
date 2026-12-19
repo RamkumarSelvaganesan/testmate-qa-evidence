@@ -11,6 +11,9 @@ sections I2 and I3). Change both sides together and bump `v` on any breaking cha
 - The extension calls `connectNative` when its service worker starts and reconnects after 1, 2, 5,
   10, then every 30 seconds. One connection = one host process = one session.
 - Size: every message, serialised, is at most **1 MiB (1,048,576 bytes)** in both directions.
+- Host ↔ app: a per-user Unix socket (0600, peer-user check) on macOS, or a named pipe on Windows
+  whose DACL grants only the current user's SID. The app drops pipe clients of another user, and the
+  host checks the pipe server's owner before sending anything (`crates/testmate-nm-host/src/winsec.rs`).
 
 ## Envelope
 
@@ -65,7 +68,7 @@ extension                         host                              desktop core
 ### `hello` (unsigned)
 
 ```json
-{ "protocol": 1, "extensionId": "cbjepbfkmfpmphabpaohheklpgohmlfa", "extensionVersion": "0.1.0",
+{ "protocol": 1, "extensionId": "cbjepbfkmfpmphabpaohheklpgohmlfa", "extensionVersion": "0.1.2",
   "browser": "Chrome", "userAgent": "Mozilla/5.0 …" }
 ```
 
@@ -80,7 +83,7 @@ recording stops.
 ```json
 { "state": "recording", "runId": "run-1", "reason": "attached", "error": null, "since": 1766131925123,
   "tabs": [{ "id": 412, "title": "Checkout", "url": "https://shop.test/checkout?token=•••" }],
-  "calls": 12, "console": 1 }
+  "calls": 12, "console": 1, "stopped": false, "stoppedAt": null, "lastTabs": [], "tabChosenBy": "app" }
 ```
 
 | Field | Values |
@@ -90,8 +93,16 @@ recording stops.
 | `reason` | `null`, or why the state changed: `attached` (a tab was added), `target_closed`, `runEnded`, `stoppedByUser` (popup button or the browser's debugging bar), `tabClosed`, `replaced` (a new `runStarted`), `appRestarted`, `disconnected`, `noTab`, `attachFailed` |
 | `error` | message for `attachFailed` (for example DevTools blocked by policy), else `null` |
 | `since` | when recording of this run started, ms epoch |
-| `tabs` | tabs recorded now; the first is the tab under test; URLs are masked |
-| `calls`, `console` | counts sent for this run |
+| `tabs` | tabs recorded now; the first is the tab under test; URLs and titles are masked |
+| `calls`, `console` | counts sent for this run (kept when the tester switches tabs within a run) |
+| `stopped` | `true` when the run is still open in the app but this browser is not recording it: `reason` is `stoppedByUser`, `tabClosed`, `attachFailed` or `noTab`. The tester can start again with **Record this tab**. `false` otherwise (added in 0.1.2, F11-2) |
+| `stoppedAt` | when recording stopped or failed, ms epoch, or `null` |
+| `lastTabs` | with `stopped`: the tabs that were recorded (or the tab that failed to attach), masked like `tabs`; else `[]` |
+| `tabChosenBy` | who picked the tab under test: `app` (`runStarted.tabId`), `active` (the active tab when the run started) or `tester` (popup **Record this tab**, F11-22); `null` before any run |
+
+When the tester clicks **Record this tab**, the extension detaches the old tab and sends one
+`status` `recording` (reason `attached`, `tabChosenBy: "tester"`) with no `idle` in between.
+`since` is then when this tab's recording started.
 
 ### `calls` (batch)
 
@@ -131,7 +142,8 @@ full, when the next call would not fit, 500 ms after its first call, and at run 
     "bodySize": 21,
     "bodyTruncated": false
   },
-  "_masked": ["url:api_key", "request.headers:Authorization", "request.body:$.card"]
+  "_masked": ["url:api_key", "request.headers:Authorization", "request.body:$.card"],
+  "_maskedReasons": ["card", "secret"]
 }
 ```
 
@@ -149,17 +161,20 @@ full, when the next call would not fit, 500 ms after its first call, and at run 
 | `response.bodyEncoding` | `text`, or `binary` (body omitted, size only) |
 | `response.bodySize` | bytes before cutting, `null` when unknown |
 | `*.bodyTruncated` | the body was cut at 1 MiB of UTF-8 (or shorter so the call fits one message) |
-| `_masked` | every masked place, `<where>:<name or JSON path>`. `where` is `url`, `redirect`, `request.headers`, `request.body`, `response.headers` or `response.body`. JSON paths look like `$.user.cards[0].cvv`. Multipart bodies give `multipart` |
+| `_masked` | every masked place once, `<where>:<name or JSON path>`. `where` is `url`, `redirect`, `request.headers`, `request.body`, `response.headers` or `response.body`. JSON paths look like `$.user.cards[0].cvv`; data found in text gives its kind (`response.body:email`). Multipart bodies give `multipart` |
+| `_maskedReasons` | the kinds of data masked, sorted (see Masking), for the preview's "masked (email, card)" |
 
 ### `console` (batch)
 
 ```json
 { "runId": "run-1", "entries": [{ "tabId": 412, "level": "error", "source": "console",
-  "text": "checkout failed password=•••", "textTruncated": false, "url": "https://shop.test/app.js",
-  "line": 120, "at": 1766131925301, "_masked": ["text:password"] }] }
+  "id": "run-1/console/1", "suggested": true, "text": "checkout failed password=•••", "textTruncated": false, "url": "https://shop.test/app.js",
+  "line": 120, "at": 1766131925301, "_masked": ["text:password"], "_maskedReasons": ["password"] }] }
 ```
 
-`level` is `error` or `warning`. `source` is `console`, `exception`, or the CDP `Log` source
+`id` is unique within the run (`{runId}/console/{n}`). `suggested` is `true` for errors and
+exceptions and `false` for warnings: the app shows the entries for the tester to choose, ticking
+the suggested ones (F11-7); the extension does not decide what is attached. `level` is `error` or `warning`. `source` is `console`, `exception`, or the CDP `Log` source
 (`network`, `javascript`, `violation`, …). `line` is 0-based or `null`. `text` is masked and cut at
 16 KiB. Batched like calls (50 per batch, 1 MiB).
 
@@ -180,19 +195,96 @@ full, when the next call would not fit, 500 ms after its first call, and at run 
 
 ## Masking (done in the extension before sending)
 
-Masked values become `"•••"` and are listed in `_masked`.
+Masked values become `"•••"`. `_masked` lists each masked place once; `_maskedReasons` lists the
+kinds of data masked in the call or console entry, sorted, from: `secret`, `password`, `otp`,
+`pin`, `cvv`, `card`, `email`, `phone`, `address`, `postcode`, `iban`, `account`, `upi`, `pan`,
+`aadhaar`, `national-id`, `dob`, `multipart`. The rules live in `mask.js`; the seeded corpus is
+`test/pii-corpus.json` (AC-S07.N1, AC-S07.N2).
 
-- **Names** (headers, query and form fields, multipart parts, JSON keys at any depth, `name=value`
-  in text): any name containing `token`, `secret`, `password`, `apikey`, `authorization` or
-  `cookie` once separators are removed (so `Set-Cookie`, `x-api-key`, `access_token`), and any
-  word of the name that starts or ends with `otp`, `card`, `cvv` or `cvc` (`otpCode`,
-  `card_number`, `creditcard`; not `footprint`). A JSON key that matches masks its whole value,
-  even an object or array; `null` stays `null`.
-- **Values** anywhere: JWTs, `Bearer …` and Luhn-valid 14–19 digit card numbers.
-- **Bodies**: JSON is parsed and masked (re-serialised compactly only when something was masked);
-  `x-www-form-urlencoded` per field; multipart keeps only `name (filename): N bytes` per part;
-  any other text is masked as free text.
-- Order: mask first, then cut at 1 MiB.
+- **Names** (headers, query and form fields, JSON keys at any depth including GraphQL variables,
+  `name=value` / `"name": "value"` in text). The name is split into words (camelCase, `snake_case`,
+  `kebab-case`), case-insensitive:
+  - anywhere once separators are removed: `token`, `secret`, `password`, `passwd`, `passcode`,
+    `apikey`, `authorization`, `cookie`, `codeverifier`, `signature`, `credential`, `accesskey`,
+    `privatekey`, `assertion`, `csrf`, `xsrf`, `subscriptionkey` (so `Set-Cookie`, `x-api-key`,
+    `access_token`, `X-Amz-Signature`, `X-Amz-Credential`, `client_assertion`, `X-CSRF-Token`);
+  - session IDs: a word containing `sessionid` (`JSESSIONID`, `ASPSESSIONID…`) or ending in
+    `sessid` (`PHPSESSID`), the words `session id` / `session key` (`session_id`, `sessionId`,
+    `ASP.NET_SessionId`), and `sid` as the whole name, `X-Sid` or `connect.sid`. Not masked by
+    name: a bare `session` (often an object of settings) and `…Sid` ids such as `MessageSid`;
+  - `key` (a name that is `key` or ends in `-key`/`_key`/`Key`) only in query strings, form fields
+    and headers (`?key=` Google API keys); JSON `key` fields (i18n, list keys) stay;
+  - `code`, as an OAuth authorization code, only when the same query, fragment or form has
+    `state` or `grant_type=authorization_code`, the URL path contains `callback` or `oauth`, or a
+    JSON object has `grant_type: "authorization_code"`, `code_verifier` or `redirect_uri`. `state`
+    itself is not masked;
+  - a word that starts or ends with: `otp`, `cvv`, `cvc`, `card`, `ccnum`, `email`, `phone`,
+    `mobile`, `msisdn`, `telephone`, `iban`, `account`, `aadhaar`, `passport`, `birth`, `postcode`,
+    `pincode`, `zipcode`, `address`, `street`, `pwd`;
+  - a whole word: `upi`, `vpa`, `pan`, `ssn`, `nin`, `dob`, `tel`, `mail`, `zip`, `addr`, `acct`,
+    `pin`, `mpin`, `expiry`, `pass` (not `passenger`, `bypass`, `compass`), `sig`, `auth` (not `author`, `oauth`); or two words together: `national id`, `postal code`, `cc number`,
+    `exp month`/`year`, `upi id`.
+  - **Not masked:** network addresses (`ipAddress`, `remote_addr`, `macAddress`, `serverAddress`,
+    any address word after `ip`, `mac`, `host`, `server`, `remote`, …); words such as `wildcard`,
+    `discard`, `iphone`; and settings about personal data, where the last word is a qualifier such
+    as `type`, `brand`, `status`, `verified`, `format`, `country`, `count` (`cardType`,
+    `emailVerified`, `accountStatus`). Qualifiers never unmask secrets, passwords, OTPs, PINs or CVVs.
+  - A matching JSON key masks its whole value, even an object or array, but only a string or
+    number: `null`, booleans and empty strings stay. A phone name needs at least 6 digits in the
+    value (`"mobile": "ios"` and `sec-ch-ua-mobile: ?0` stay).
+  - In text, a quoted value (also `\"…\"` from JSON logged as a string) is masked whole; an
+    unquoted address or postcode runs to the end of the line; other unquoted values up to the next
+    space or delimiter. A value that is itself `name=value` (`set: JSESSIONID=…`) is searched again.
+  - **Name/value lists:** in an object with `value`/`val`/`values`, the name is read from `name`,
+    `key`, `field`, `fieldName`, `field_name` or `label` (`{"name":"password","value":"•••"}`,
+    HAR headers); a 2-item `["password", "x"]` array masks its second item.
+  - **Keys as data:** a JSON key or query/form name that holds an email, phone or other detectable
+    value becomes `•••` (`•••#2`, … for more in the same object), and `_masked` paths use the masked
+    key, so the metadata never carries the data.
+  - **XML and HTML:** `<password>x</password>` (any namespace prefix) and `<input name="…" value="…">`
+    (also `textarea`, `select`, `option`, `meta`, `param`, `button`; `name` or `id`) with a
+    sensitive name mask the content or `value`.
+- **Values** anywhere (header values, query and form values, URL path segments after decoding,
+  JSON strings, plain-text and HTML bodies, console text):
+  - JWTs and `Bearer …`;
+  - credentials after `Authorization` or `Proxy-Authorization` in text (`: `, `=` or JSON-quoted):
+    the credential after `Bearer`, `Basic`, `Token` or `ApiKey` (one token), or everything after
+    `Digest` to the end of the line, is masked and the scheme stays (`Authorization: Basic •••`).
+    "Basic" or "Token" elsewhere in text is left alone;
+  - emails in any script (accented, Hindi, Tamil, IDN domains), `%40` and double-encoded `%2540`
+    too; not file names such as `logo@2x.png`;
+  - base64-encoded JSON: one `eyJ…` segment of 16+ characters (no dots, so not a JWT) is decoded;
+    when it is a JSON object with anything to mask, the whole segment becomes `•••` (place
+    `base64-json`, with the inner reasons);
+  - UPI IDs `name@handle`, where the handle has no dot and is a known payment handle (`ok…`,
+    `…bank`, `ybl`, `ibl`, `axl`, `paytm`, …), so `lodash@latest` stays;
+  - card numbers: 13–19 digits with optional spaces or dashes, starting 2–6 or 8, passing Luhn;
+    13 digits only with separators, so epoch-millisecond timestamps stay; not when preceded by a
+    digit or `.` or followed by `.` and a digit, so amounts such as `4111111111111111.50` stay;
+  - IBANs: upper-case country, 2 check digits, 11–30 more, optional spaces, passing mod-97;
+  - Aadhaar: 4-4-4 digits with spaces or dashes, or 12 digits without separators, first digit 2–9,
+    passing Verhoeff (owner decision P2-11);
+  - PAN: `AAAAA9999A` with a valid holder-type letter in place 4;
+  - phones: `+` and 8–15 digits with optional separators; or 8–12 digits in groups joined by single
+    spaces or dashes or with a bracketed area code, where the last group has 3+ digits and there
+    are 3+ groups or 10+ digits. So dates, times, `2023-2024`, ZIP+4, thousands such as
+    `12 345 678`, UUIDs, versions and IPs (dots are not phone separators) stay. An unspaced Indian
+    mobile (6–9 then 9 digits) is masked with a `+91`, `91` or `0` prefix. A bare 10-digit number
+    with no name is not masked: it cannot be told from an id.
+- **URLs**: user info is masked and the host stays readable (`https://•••@a.test/`, reason
+  `secret`); the scheme and host are never run through the value patterns; path segments are
+  decoded before matching; the query is masked field by field; the fragment is run through the
+  value patterns and then masked field by field (`#id_token=•••&state=x`, `#/route?token=•••`). A
+  web address inside a header value or text (`Referer: https://a.test/r?token=•••`) has its query
+  and fragment masked by name too, including the first field after `?` or `#`.
+- **Bodies**: JSON is parsed and masked (re-serialised compactly only when something was masked;
+  numbers keep their exact text, so `12345678901234567891` and `1.50` are not changed);
+  `x-www-form-urlencoded` per field (a field whose value holds detected data is masked whole);
+  multipart keeps only `name (filename): N bytes` per part; any other text is masked as free text.
+- **Tab titles** in `status.tabs` and `lastTabs` are masked as free text.
+- Order: mask first, then cut at 1 MiB. Masking 1 MiB takes about 3–25 ms on a laptop
+  (JSON ~22 ms, HTML full of links ~15 ms, logs ~14 ms, all digit groups ~16 ms; every pattern
+  stays linear in the text length).
 
 ## Decisions the core must match
 

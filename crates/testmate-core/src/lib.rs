@@ -10,6 +10,7 @@ pub mod eventlog;
 pub mod host;
 pub mod import;
 pub mod jira;
+pub mod limits;
 pub mod manifest;
 pub mod mask;
 pub mod model;
@@ -19,6 +20,7 @@ pub mod report;
 pub mod result;
 pub mod run;
 pub mod timefmt;
+pub mod verify;
 
 pub use model::*;
 pub use result::overall_result;

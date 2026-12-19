@@ -23,12 +23,14 @@ export function button(text, cls, onClick, label) {
   return b;
 }
 
+// F09-8: each status also has a shape (CSS draws it from data-glyph), so the colour is
+// never the only cue; Skipped has its own look, apart from Not run.
 export const STATUS = {
-  pass: { label: 'Pass', cls: 'ok' },
-  fail: { label: 'Fail', cls: 'bad' },
-  blocked: { label: 'Blocked', cls: 'warn' },
-  skipped: { label: 'Skipped', cls: 'skip' },
-  notRun: { label: 'Not run', cls: 'skip' },
+  pass: { label: 'Pass', cls: 'ok', glyph: '✓' },
+  fail: { label: 'Fail', cls: 'bad', glyph: '✕' },
+  blocked: { label: 'Blocked', cls: 'warn', glyph: '■' },
+  skipped: { label: 'Skipped', cls: 'skip skipped', glyph: '↷' },
+  notRun: { label: 'Not run', cls: 'skip notrun', glyph: '○' },
 };
 
 export const OVERALL = {
@@ -48,6 +50,7 @@ export const CATEGORY = {
 
 export function chip(info, extraCls) {
   const c = el('span', `chip ${info.cls}${extraCls ? ' ' + extraCls : ''}`, info.label);
+  if (info.glyph) c.dataset.glyph = info.glyph;
   return c;
 }
 
@@ -147,4 +150,136 @@ export function bytes(n) {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export const IS_MAC = /Mac|iPhone|iPad/.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent);
+// U13: case-insensitive, so "macOS" (userAgentData.platform) counts too.
+export const IS_MAC = /mac|iphone|ipad/i.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent);
+
+// ---------- one Jira key rule (U8) ----------
+export const KEY_RE = /^[A-Z][A-Z0-9_]+-[1-9][0-9]*$/;
+export const KEY_HELP = 'Use the format ABC-123 for the Jira key: project key, dash, number.'; // B_KEY
+/**
+ * Trim, then capitals (" qa-12 " → "QA-12"). F18-9: a pasted issue link
+ * (…/browse/QA-12, …?selectedIssue=QA-12) gives its key.
+ */
+export function normKey(v) {
+  const t = String(v ?? '').trim();
+  const m = /\/browse\/([A-Za-z][A-Za-z0-9_]+-\d+)/.exec(t) ?? /[?&]selectedIssue=([A-Za-z][A-Za-z0-9_]+-\d+)/.exec(t);
+  if (m) return m[1].toUpperCase();
+  if (/^https?:\/\//i.test(t)) {
+    const keys = t.match(/\b[A-Za-z][A-Za-z0-9_]+-\d+\b/g) ?? [];
+    if (keys.length === 1) return keys[0].toUpperCase();
+  }
+  return t.toUpperCase();
+}
+
+// ---------- text limits (E8, U11, K-R2 7): read once, never cut ----------
+// `limits` → { title, tester, env, stepText, expected, actual, reason, bugSummary, bugText, search }.
+// Read on the first focus of a counted field (not at start); the defaults are the same table.
+let LIMITS = { title: 200, tester: 80, env: 200, stepText: 2000, expected: 2000, actual: 5000, reason: 1000, bugSummary: 255, bugText: 5000, search: 200 };
+let limitsLoad = null;
+const limitsWaiting = new Set(); // counters drawn before the table came
+export function loadLimits() {
+  limitsLoad ??= Promise.resolve()
+    .then(() => invoke('limits'))
+    .then((l) => { if (l && typeof l === 'object') LIMITS = { ...LIMITS, ...l }; }, () => { /* keep the defaults */ })
+    .then(() => { for (const update of limitsWaiting) update(); limitsWaiting.clear(); });
+  return limitsLoad;
+}
+/**
+ * Characters as the backend counts them: Unicode scalars after trimming. A
+ * bug summary counts UTF-16 units of the collapsed text, as Jira does (F19 P2-3).
+ */
+export function textLength(v, limit) {
+  if (limit === 'bugSummary') return String(v ?? '').trim().replace(/\s+/g, ' ').length;
+  return [...String(v ?? '').trim()].length;
+}
+/** The K-R3 "len" text, or '' when the value fits. */
+export function tooLong(value, limit, field) {
+  const max = LIMITS[limit];
+  const n = textLength(value, limit);
+  return max && n > max ? `${field} is too long (${n} / ${max}).` : '';
+}
+
+/**
+ * A live counter for a text field: hidden below 90% of the limit, then "n / max",
+ * marked when over. Returns check() → the "len" text or ''. The counter sits
+ * after `after` (default: the field) and is read out with the field.
+ */
+export function counter(input, limitOf, fieldOf, after = input) {
+  const limitKey = () => (typeof limitOf === 'function' ? limitOf() : limitOf);
+  const fieldName = () => (typeof fieldOf === 'function' ? fieldOf() : fieldOf);
+  const c = el('span', 'counter');
+  c.id = `${input.id || `f${Math.random().toString(36).slice(2, 8)}`}-count`;
+  c.setAttribute('aria-live', 'polite');
+  c.hidden = true;
+  after.after(c);
+  const desc = input.getAttribute('aria-describedby');
+  input.setAttribute('aria-describedby', desc ? `${desc} ${c.id}` : c.id);
+  const update = () => {
+    const max = LIMITS[limitKey()];
+    const n = textLength(input.value, limitKey());
+    c.hidden = !max || n < max * 0.9;
+    c.textContent = c.hidden ? '' : `${n} / ${max}`;
+    c.classList.toggle('over', !!max && n > max);
+  };
+  input.addEventListener('input', update);
+  if (!limitsLoad) {
+    limitsWaiting.add(update);
+    input.addEventListener('focus', loadLimits, { once: true });
+  }
+  update();
+  return { update, check: () => tooLong(input.value, limitKey(), fieldName()), node: c };
+}
+
+// ---------- dialogs from lazy modules ----------
+
+/** A module loader that loads once; a failed load is not kept, so the next call tries again. */
+export function lazyModule(load) {
+  let p = null;
+  return () => (p ??= load().catch((e) => { p = null; throw e; }));
+}
+
+// One pending open at a time: a newer click replaces an older one (latest click wins).
+let pendingOpen = null;
+
+/**
+ * Opens a dialog whose module may still be loading. While it loads, the opener is aria-busy and,
+ * after 150 ms, the pointer shows a wait cursor. The open is dropped when Esc is pressed, another
+ * lazy dialog is asked for, the screen changes, or the opener is gone (a redrawn row is found again
+ * by its data-focus-key). `open(m, opener)` runs with the loaded module.
+ */
+export function openLazy(load, opener, open) {
+  pendingOpen?.cancel();
+  const root = document.documentElement;
+  const screen = document.body.dataset.screen;
+  const key = opener?.dataset?.focusKey;
+  let done = false;
+  const timer = setTimeout(() => root.classList.add('loading-wait'), 150);
+  const onKey = (ev) => {
+    if (ev.key !== 'Escape') return;
+    ev.preventDefault();
+    ev.stopPropagation(); // the dialog would have taken this Esc
+    finish();
+  };
+  const me = { cancel: () => finish() };
+  function finish() {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    root.classList.remove('loading-wait');
+    opener?.removeAttribute?.('aria-busy');
+    document.removeEventListener('keydown', onKey, true);
+    if (pendingOpen === me) pendingOpen = null;
+  }
+  pendingOpen = me;
+  opener?.setAttribute?.('aria-busy', 'true');
+  document.addEventListener('keydown', onKey, true);
+  return load().then((m) => {
+    if (done) return undefined;
+    finish();
+    if (document.body.dataset.screen !== screen) return undefined;
+    let from = opener;
+    if (from && !from.isConnected) from = key ? document.querySelector(`[data-focus-key="${CSS.escape(key)}"]`) : null;
+    if (opener && !from) return undefined;
+    return open(m, from);
+  }, (e) => { finish(); throw e; });
+}

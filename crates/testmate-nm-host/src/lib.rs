@@ -13,6 +13,9 @@
 
 use std::path::PathBuf;
 
+#[cfg(windows)]
+pub mod winsec;
+
 use base64::Engine as _;
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
@@ -367,7 +370,18 @@ async fn connect_app() -> std::io::Result<tokio::net::windows::named_pipe::Named
     let name = pipe_name();
     for _ in 0..20 {
         match ClientOptions::new().open(&name) {
-            Ok(c) => return Ok(c),
+            Ok(c) => {
+                // The name is guessable: before sending anything, check that
+                // the app at the other end runs as this user.
+                use std::os::windows::io::AsRawHandle;
+                return match winsec::server_is_current_user(c.as_raw_handle()) {
+                    Ok(true) => Ok(c),
+                    Ok(false) => Err(std::io::Error::other("the pipe belongs to another user")),
+                    Err(e) => Err(std::io::Error::other(format!(
+                        "the pipe's owner could not be checked: {e}"
+                    ))),
+                };
+            }
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }

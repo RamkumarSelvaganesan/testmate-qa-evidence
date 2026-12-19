@@ -79,6 +79,20 @@ pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
     b.create(path)
 }
 
+/// Make a folder and any missing parents owner-only (0700 on Unix, PRD
+/// Security: data at rest). An existing folder is left as it is.
+pub(crate) fn create_private_dir_all(path: &Path) -> io::Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut))] // `mode` is set on Unix only
+    let mut b = fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.create(path)
+}
+
 /// Flush a folder entry so a rename inside it survives a power loss.
 fn sync_dir(dir: &Path) {
     #[cfg(unix)]
@@ -92,6 +106,13 @@ fn sync_dir(dir: &Path) {
 /// Write `bytes` to `dest` through a temp file in the same folder: write,
 /// flush, rename. With `overwrite` false an existing `dest` is an error.
 pub(crate) fn write_file_atomic(dest: &Path, bytes: &[u8], overwrite: bool) -> Result<(), StorageError> {
+    let dir = write_unsynced_dir(dest, bytes, overwrite)?;
+    sync_dir(dir);
+    Ok(())
+}
+
+/// [`write_file_atomic`] without the final folder flush; returns the folder.
+fn write_unsynced_dir<'a>(dest: &'a Path, bytes: &[u8], overwrite: bool) -> Result<&'a Path, StorageError> {
     let dir = dest
         .parent()
         .ok_or_else(|| StorageError::BadPath(dest.display().to_string()))?;
@@ -118,8 +139,106 @@ pub(crate) fn write_file_atomic(dest: &Path, bytes: &[u8], overwrite: bool) -> R
             source: e,
         });
     }
-    sync_dir(dir);
-    Ok(())
+    Ok(dir)
+}
+
+/// Write many files as [`write_file_atomic`] does (each one written to a
+/// temp file, flushed and renamed), on up to 8 threads, then flush each
+/// folder once. On return every file is as safe on disk as after
+/// `write_file_atomic`; a full flush costs milliseconds per call on macOS,
+/// so this is much faster for the 20+ originals of an export. The first
+/// error in `files` order is returned.
+pub(crate) fn write_files_atomic<B: AsRef<[u8]> + Sync>(
+    files: &[(PathBuf, B)],
+    overwrite: bool,
+) -> Result<(), StorageError> {
+    let threads = std::thread::available_parallelism().map_or(1, usize::from).clamp(1, 8);
+    let per = files.len().div_ceil(threads).max(1);
+    let results: Vec<Result<(), StorageError>> = std::thread::scope(|s| {
+        let jobs: Vec<_> = files
+            .chunks(per)
+            .map(|chunk| {
+                s.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|(dest, bytes)| write_unsynced_dir(dest, bytes.as_ref(), overwrite).map(|_| ()))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        jobs.into_iter()
+            .flat_map(|j| {
+                j.join().unwrap_or_else(|_| {
+                    vec![Err(StorageError::Io {
+                        path: PathBuf::new(),
+                        source: io::Error::other("a file writer stopped"),
+                    })]
+                })
+            })
+            .collect()
+    });
+    let mut dirs: Vec<&Path> = files.iter().filter_map(|(d, _)| d.parent()).collect();
+    dirs.sort();
+    dirs.dedup();
+    for dir in dirs {
+        sync_dir(dir);
+    }
+    results.into_iter().collect()
+}
+
+/// Whether the last byte of a file of length `len` is `\n` (an unreadable
+/// end counts as no, which only adds a harmless empty line).
+fn ends_with_newline(f: &mut fs::File, len: u64) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut last = [0u8; 1];
+    f.seek(SeekFrom::Start(len - 1)).is_ok() && f.read_exact(&mut last).is_ok() && last[0] == b'\n'
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam (F10-20): the next append writes only this many bytes, then
+    /// fails with the OS disk-full error.
+    static SHORT_WRITE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Make the next `append_line` on this thread a short write of `n` bytes.
+#[cfg(test)]
+pub(crate) fn short_write_next_append(n: usize) {
+    SHORT_WRITE.with(|c| c.set(Some(n)));
+}
+
+fn write_append(f: &mut fs::File, buf: &[u8]) -> io::Result<()> {
+    #[cfg(test)]
+    if let Some(n) = SHORT_WRITE.with(|c| c.take()) {
+        f.write_all(&buf[..n.min(buf.len())])?;
+        return Err(io::Error::from_raw_os_error(if cfg!(windows) { 112 } else { 28 }));
+    }
+    f.write_all(buf)
+}
+
+impl StorageError {
+    /// The disk (or quota) is full (F10-21): ENOSPC/EDQUOT on Unix,
+    /// ERROR_DISK_FULL / ERROR_HANDLE_DISK_FULL on Windows.
+    pub(crate) fn is_disk_full(&self) -> bool {
+        let StorageError::Io { source, .. } = self else {
+            return false;
+        };
+        io_disk_full(source)
+    }
+}
+
+/// Whether an OS error means the disk (or the user's quota) is full.
+pub(crate) fn io_disk_full(source: &io::Error) -> bool {
+    // By code: `ErrorKind::StorageFull` needs Rust 1.83 (MSRV is 1.82).
+    // ENOSPC, plus EDQUOT (69 on macOS, 122 on Linux); Windows disk-full codes.
+    let full: &[i32] = if cfg!(windows) {
+        &[112, 39]
+    } else if cfg!(target_os = "macos") {
+        &[28, 69]
+    } else {
+        &[28, 122]
+    };
+    source.raw_os_error().is_some_and(|c| full.contains(&c))
 }
 
 /// The live folder of one run.
@@ -158,27 +277,66 @@ impl FsStorage {
     }
 }
 
+/// A run's `session.jsonl`, read the one lenient way (F12 P2-1) by Home,
+/// Resume, Review, delete and Open folder alike: a cut inside a multi-byte
+/// character never hides the run. `Ok(None)` when there is no log.
+pub(crate) fn read_run_log(dir: &Path) -> Result<Option<String>, StorageError> {
+    FsStorage::new(dir).read_to_string(testmate_core::eventlog::LOG_FILE)
+}
+
+/// Why a save failed, in tester words (F12-4); the path and the OS text
+/// go to the app log only.
+pub(crate) fn save_failure_reason(source: &io::Error) -> &'static str {
+    // EROFS on Unix, ERROR_WRITE_PROTECT on Windows (ErrorKind::ReadOnlyFilesystem needs Rust 1.83).
+    let read_only = if cfg!(windows) { 19 } else { 30 };
+    if source.raw_os_error() == Some(read_only) {
+        "Testmate's data folder is on a read-only disk"
+    } else if source.kind() == io::ErrorKind::PermissionDenied {
+        "no permission to write to Testmate's data folder"
+    } else if source.kind() == io::ErrorKind::NotFound {
+        "the run's folder is missing from Testmate's data folder"
+    } else {
+        "the disk refused the write"
+    }
+}
+
 impl Storage for FsStorage {
     type Error = StorageError;
 
+    /// One line, durably (F10-20). A torn line can never swallow the next
+    /// event: on any write or sync error the file is cut back to its length
+    /// before the write, and if an earlier crash left a fragment with no
+    /// newline, this line starts on a fresh line.
     fn append_line(&mut self, rel_path: &str, line: &str) -> Result<(), StorageError> {
         let path = self.resolve(rel_path)?;
         let mut f = OpenOptions::new()
             .create(true)
+            .read(true)
             .append(true)
             .open(&path)
             .map_err(io_err(&path))?;
-        let mut buf = Vec::with_capacity(line.len() + 1);
+        let before = f.metadata().map_err(io_err(&path))?.len();
+        let mut buf = Vec::with_capacity(line.len() + 2);
+        if before > 0 && !ends_with_newline(&mut f, before) {
+            buf.push(b'\n');
+        }
         buf.extend_from_slice(line.as_bytes());
         buf.push(b'\n');
-        f.write_all(&buf).map_err(io_err(&path))?;
-        f.sync_all().map_err(io_err(&path))
+        let written = write_append(&mut f, &buf).and_then(|()| f.sync_all());
+        if let Err(e) = written {
+            // Roll back so the log holds whole lines only; then make the cut durable.
+            if f.set_len(before).is_ok() {
+                let _ = f.sync_all();
+            }
+            return Err(StorageError::Io { path, source: e });
+        }
+        Ok(())
     }
 
     fn read_to_string(&self, rel_path: &str) -> Result<Option<String>, StorageError> {
         let path = self.resolve(rel_path)?;
         match fs::read(&path) {
-            Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+            Ok(bytes) => Ok(Some(testmate_core::eventlog::log_text(&bytes).into_owned())),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(StorageError::Io { path, source: e }),
         }
@@ -284,6 +442,81 @@ mod tests {
         assert!(s.write_atomic("x.txt", b"ok").is_ok());
     }
 
+    // ---- F10-20 / F10-21: a failed append never swallows the next event ----
+
+    #[test]
+    fn star_short_write_is_rolled_back_so_the_next_event_survives_f10_20() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = EventWriter::new(FsStorage::new(dir.path()), 0);
+        w.append(stamp(0), Run::start(header())).unwrap();
+        let path = dir.path().join(LOG_FILE);
+        let len = fs::metadata(&path).unwrap().len();
+        short_write_next_append(12); // disk full partway through the line
+        let err = w.append(stamp(1), EventKind::Navigated { index: 1 }).unwrap_err();
+        match err {
+            testmate_core::eventlog::LogError::Storage(e) => assert!(e.is_disk_full(), "{e}"),
+            e => panic!("{e}"),
+        }
+        assert_eq!(fs::metadata(&path).unwrap().len(), len, "the fragment is cut off");
+        // Space freed: the tester saves again.
+        w.append(stamp(2), EventKind::Navigated { index: 1 }).unwrap();
+        let rec = read_log(&fs::read_to_string(&path).unwrap());
+        assert!(rec.dropped_lines.is_empty(), "{:?}", rec.dropped_lines);
+        assert_eq!(Run::replay(&rec.events).unwrap().cursor, 1);
+    }
+
+    #[test]
+    fn star_append_after_a_crash_fragment_starts_a_fresh_line_f10_20() {
+        // A crash (no chance to roll back) left half a line with no newline.
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = EventWriter::new(FsStorage::new(dir.path()), 0);
+        w.append(stamp(0), Run::start(header())).unwrap();
+        let path = dir.path().join(LOG_FILE);
+        let mut f = OpenOptions::new().append(true).open(&path).unwrap();
+        f.write_all(b"{\"seq\":1,\"at\":{\"utc").unwrap();
+        drop(f);
+        w.append(stamp(1), EventKind::Navigated { index: 1 }).unwrap();
+        let rec = read_log(&fs::read_to_string(&path).unwrap());
+        assert_eq!(rec.dropped_lines, vec![2], "only the fragment");
+        assert_eq!(rec.events.len(), 2, "the saved event is kept");
+        assert_eq!(Run::replay(&rec.events).unwrap().cursor, 1);
+    }
+
+    #[test]
+    fn reader_recovers_an_event_glued_to_a_fragment_f10_20() {
+        // A log written before the fix: the next event was appended to the fragment.
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = EventWriter::new(FsStorage::new(dir.path()), 0);
+        let first = w.append(stamp(0), Run::start(header())).unwrap();
+        let next = serde_json::to_string(&testmate_core::eventlog::Event {
+            seq: 1,
+            at: stamp(1),
+            kind: EventKind::Navigated { index: 1 },
+        })
+        .unwrap();
+        let text = format!(
+            "{}\n{{\"seq\":1,\"at\":{{\"utc{next}\n",
+            serde_json::to_string(&first).unwrap()
+        );
+        let rec = read_log(&text);
+        assert_eq!(rec.dropped_lines, vec![2]);
+        assert_eq!(Run::replay(&rec.events).unwrap().cursor, 1, "the glued event is kept");
+    }
+
+    #[test]
+    fn disk_full_codes_are_recognised_f10_21() {
+        let full = |c| StorageError::Io {
+            path: PathBuf::from("x"),
+            source: io::Error::from_raw_os_error(c),
+        };
+        assert!(full(if cfg!(windows) { 112 } else { 28 }).is_disk_full());
+        assert!(
+            !full(if cfg!(windows) { 5 } else { 13 }).is_disk_full(),
+            "access denied is not disk full"
+        );
+        assert!(!StorageError::BadPath("x".into()).is_disk_full());
+    }
+
     #[test]
     fn atomic_write_replaces_whole_file_and_leaves_no_temp() {
         let dir = tempfile::tempdir().unwrap();
@@ -323,6 +556,30 @@ mod tests {
         assert!(matches!(s.resolve("../etc/passwd"), Err(StorageError::BadPath(_))));
         assert!(matches!(s.resolve("/etc/passwd"), Err(StorageError::BadPath(_))));
         assert!(matches!(s.resolve(""), Err(StorageError::BadPath(_))));
+    }
+
+    #[test]
+    fn batch_write_is_atomic_and_never_overwrites() {
+        let dir = tempfile::tempdir().unwrap();
+        let files: Vec<(PathBuf, Vec<u8>)> = (0..30)
+            .map(|i| (dir.path().join(format!("images/f{i}.png")), vec![i as u8; 1000 + i]))
+            .collect();
+        write_files_atomic(&files, false).unwrap();
+        for (p, b) in &files {
+            assert_eq!(&fs::read(p).unwrap(), b);
+        }
+        let again = [(files[3].0.clone(), vec![9u8])];
+        assert!(matches!(
+            write_files_atomic(&again, false),
+            Err(StorageError::Exists(_))
+        ));
+        assert_eq!(fs::read(&files[3].0).unwrap(), files[3].1, "not overwritten");
+        let left: Vec<_> = fs::read_dir(dir.path().join("images"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(left.is_empty(), "no temp files left");
     }
 
     #[test]

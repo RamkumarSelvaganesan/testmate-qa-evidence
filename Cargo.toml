@@ -20,6 +20,8 @@ uuid = { version = "1", features = ["v4", "serde", "js"] }
 csv = "1"
 calamine = { version = "0.40", default-features = false }
 unicode-normalization = "0.1"
+# Free (Apache-2.0/MIT + BSD-3-Clause data), no OS calls; already pulled in by calamine.
+encoding_rs = "0.8"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
