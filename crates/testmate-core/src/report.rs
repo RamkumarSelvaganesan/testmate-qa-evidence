@@ -132,7 +132,12 @@ pub struct ReportImage {
     /// `Fig 3.2 · 14:41:08 +05:30`.
     pub caption: String,
     pub sha256: String,
+    /// Left out at the privacy check: the report shows a placeholder.
+    pub withheld: bool,
 }
+
+/// The placeholder text of an image left out before upload (spec J3).
+pub const WITHHELD: &str = "Removed before upload";
 
 /// One attempt line.
 #[derive(Debug, Clone, PartialEq)]
@@ -214,6 +219,7 @@ impl Report {
                         file: e.file.clone(),
                         caption: format!("Fig {}.{} · {}", i + 1, k + 1, style.time_s(&e.captured_at)),
                         sha256: e.sha256.clone(),
+                        withheld: false,
                     })
                     .collect();
                 let attempts = if s.attempts.len() > 1 {
@@ -332,6 +338,21 @@ impl Report {
     }
 
     /// Page title: `Quick run · <title>` or `<case> · <title>` (G5).
+    /// Leave images (by evidence ID) and API or console files (by path) out
+    /// of this report version (spec J3, J-R1 item 5). Images keep their
+    /// figure number with a "Removed before upload" placeholder.
+    pub fn withhold(&mut self, images: &std::collections::HashSet<Uuid>, files: &std::collections::HashSet<String>) {
+        for s in &mut self.steps {
+            for img in &mut s.images {
+                img.withheld |= images.contains(&img.evidence_id);
+            }
+            s.api_calls.retain(|c| !files.contains(&c.file));
+            if s.console.as_ref().is_some_and(|c| files.contains(&c.file)) {
+                s.console = None;
+            }
+        }
+    }
+
     pub fn heading(&self) -> String {
         if self.quick {
             format!("Quick run · {}", self.title)

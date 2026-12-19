@@ -13,7 +13,7 @@ const BACKDROP: Rgba<u8> = Rgba([20, 22, 28, 255]);
 /// Draw `text` on `img`: in a strip under the image (`Below`) or in a dark
 /// box in a corner. The text height follows the image width so it stays
 /// readable when the page scales the image down.
-pub fn draw(img: RgbaImage, text: &str, pos: StampPosition) -> RgbaImage {
+pub(crate) fn draw(img: RgbaImage, text: &str, pos: StampPosition) -> RgbaImage {
     let Ok(font) = FontRef::try_from_slice(FONT) else {
         return img;
     };

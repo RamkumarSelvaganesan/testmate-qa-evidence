@@ -17,13 +17,13 @@ use crate::session::{Engine, EnvView, ExportResult, ExportView, StartRequest};
 use crate::storage::sha256_file;
 
 /// The bundled sample case (PRD Test case input formats).
-pub const SAMPLE_CSV: &str = include_str!("../../../samples/TC-014.csv");
+pub(crate) const SAMPLE_CSV: &str = include_str!("../../../samples/TC-014.csv");
 /// The bundled plain-text sample.
-pub const SAMPLE_TXT: &str = include_str!("../../../samples/TC-014.txt");
+pub(crate) const SAMPLE_TXT: &str = include_str!("../../../samples/TC-014.txt");
 
 /// One verified fact.
 #[derive(Debug, Clone, Serialize)]
-pub struct Check {
+pub(crate) struct Check {
     pub name: String,
     pub ok: bool,
     pub detail: String,
@@ -32,7 +32,7 @@ pub struct Check {
 /// What a check of an export folder found.
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Verified {
+pub(crate) struct Verified {
     pub docx_bytes: u64,
     pub docx_images: usize,
     pub pdf_bytes: u64,
@@ -44,7 +44,7 @@ pub struct Verified {
 }
 
 /// Text of `word/document.xml` and the number of images in `word/media/`.
-pub fn read_docx(path: &Path) -> Result<(String, usize), String> {
+pub(crate) fn read_docx(path: &Path) -> Result<(String, usize), String> {
     let f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut z = zip::ZipArchive::new(f).map_err(|e| format!("{}: {e}", path.display()))?;
     let media = z
@@ -68,24 +68,102 @@ fn removed_count(path: &Path) -> Result<usize, String> {
 }
 
 /// Page count and text of a PDF.
-pub fn read_pdf(path: &Path) -> Result<(usize, String, Vec<u8>), String> {
+pub(crate) fn read_pdf(path: &Path) -> Result<(usize, String, Vec<u8>), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if !bytes.starts_with(b"%PDF-") {
         return Err("the PDF does not start with %PDF-".into());
     }
-    let doc = printpdf::PdfDocument::parse(&bytes, &Default::default(), &mut Vec::new())?;
-    let text = doc
-        .extract_text()
-        .into_iter()
-        .map(|page| page.join(" "))
-        .collect::<Vec<_>>()
+    // lopdf (printpdf's own PDF layer) reads the pages without decoding the
+    // images, so the app links no JPEG decoder for this check.
+    let doc = lopdf::Document::load_mem(&bytes).map_err(|e| format!("the PDF could not be read: {e}"))?;
+    let pages = doc.get_pages();
+    let text = pages
+        .values()
+        .map(|&page| page_text(&doc, page))
+        .collect::<Result<Vec<_>, _>>()?
         .join("\n");
-    Ok((doc.page_count(), text, bytes))
+    Ok((pages.len(), text, bytes))
+}
+
+/// The text shown on one page: the trimmed text of each BT..ET block, the
+/// blocks joined by spaces (as printpdf's `extract_text` gives it). Codes go through each font's ToUnicode CMap (printpdf writes one
+/// for every font); Type0 fonts use two-byte codes, others one.
+fn page_text(doc: &lopdf::Document, page: lopdf::ObjectId) -> Result<String, String> {
+    use lopdf::Object;
+    let e2s = |e: lopdf::Error| format!("the PDF text could not be read: {e}");
+    let mut fonts = std::collections::BTreeMap::new();
+    for (name, font) in doc.get_page_fonts(page).map_err(e2s)? {
+        let two_byte = font
+            .get(b"Subtype")
+            .and_then(Object::as_name)
+            .is_ok_and(|s| s == b"Type0");
+        let cmap = font
+            .get_deref(b"ToUnicode", doc)
+            .and_then(Object::as_stream)
+            .ok()
+            .and_then(|s| s.decompressed_content().or_else(|_| s.get_plain_content()).ok())
+            .and_then(|raw| printpdf::cmap::ToUnicodeCMap::parse(&String::from_utf8_lossy(&raw)).ok());
+        fonts.insert(name, (two_byte, cmap));
+    }
+    let content = lopdf::content::Content::decode(&doc.get_page_content(page)).map_err(e2s)?;
+    let mut font = None;
+    let mut items = Vec::new();
+    let mut item = String::new();
+    for op in &content.operations {
+        let strings: Vec<&[u8]> = match op.operator.as_str() {
+            "BT" => {
+                item.clear();
+                continue;
+            }
+            "ET" => {
+                if !item.is_empty() {
+                    items.push(item.trim().to_string());
+                    item.clear();
+                }
+                continue;
+            }
+            "Tf" => {
+                font = op
+                    .operands
+                    .first()
+                    .and_then(|o| o.as_name().ok())
+                    .and_then(|n| fonts.get(n));
+                continue;
+            }
+            "Tj" | "'" => op.operands.iter().filter_map(|o| o.as_str().ok()).collect(),
+            "\"" => op.operands.get(2).and_then(|o| o.as_str().ok()).into_iter().collect(),
+            "TJ" => op
+                .operands
+                .first()
+                .and_then(|o| o.as_array().ok())
+                .map(|a| a.iter().filter_map(|o| o.as_str().ok()).collect())
+                .unwrap_or_default(),
+            _ => continue,
+        };
+        let Some((two_byte, cmap)) = font else { continue };
+        for raw in strings {
+            let codes: Vec<u32> = if *two_byte {
+                raw.chunks(2)
+                    .map(|c| c.iter().fold(0, |acc, &b| (acc << 8) | u32::from(b)))
+                    .collect()
+            } else {
+                raw.iter().map(|&b| u32::from(b)).collect()
+            };
+            for code in codes {
+                match cmap.as_ref().and_then(|m| m.lookup_string(code)) {
+                    Some(t) => item.push_str(&t),
+                    None if !*two_byte => item.push(char::from(code as u8)),
+                    None => item.push('\u{fffd}'),
+                }
+            }
+        }
+    }
+    Ok(items.join(" "))
 }
 
 /// Check an export: both reports exist and hold the title, step texts and
 /// result; every image is in the DOCX; the manifest hash of every file matches.
-pub fn verify_export(v: &ExportView, title: &str, step_texts: &[String]) -> Result<Verified, String> {
+pub(crate) fn verify_export(v: &ExportView, title: &str, step_texts: &[String]) -> Result<Verified, String> {
     let folder = PathBuf::from(&v.folder);
     let (xml, media) = read_docx(&folder.join(&v.docx))?;
     for needle in std::iter::once(title).chain(step_texts.iter().map(String::as_str)) {
@@ -155,7 +233,7 @@ fn e2s<E: std::fmt::Display>(e: E) -> String {
 /// Result of the synthetic run.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Synthetic {
+pub(crate) struct Synthetic {
     pub checks: Vec<Check>,
     pub overall: String,
     pub folder: String,
@@ -167,7 +245,7 @@ pub struct Synthetic {
 
 /// The scripted run: TC-014 from the bundled sample, every status, a retry,
 /// Stop/Finish, export, re-export (`_v2`), retest and a quick run.
-pub fn synthetic(base: &Path) -> Result<Synthetic, String> {
+pub(crate) fn synthetic(base: &Path) -> Result<Synthetic, String> {
     let mut checks = Vec::new();
     let mut ok = |name: &str, detail: String| {
         checks.push(Check {
@@ -448,7 +526,7 @@ pub fn synthetic(base: &Path) -> Result<Synthetic, String> {
 /// and whether everything passed.
 /// `host_exe`: the executable to start as the native-messaging host (the
 /// app itself in `--selftest`); `None` relays in-process.
-pub fn run(precheck: Option<serde_json::Value>, host_exe: Option<PathBuf>) -> (serde_json::Value, bool) {
+pub(crate) fn run(precheck: Option<serde_json::Value>, host_exe: Option<PathBuf>) -> (serde_json::Value, bool) {
     let started = std::time::Instant::now();
     let base = std::env::temp_dir().join(format!("testmate-selftest-{}", uuid::Uuid::new_v4().simple()));
     let result = std::fs::create_dir_all(&base)
@@ -456,7 +534,8 @@ pub fn run(precheck: Option<serde_json::Value>, host_exe: Option<PathBuf>) -> (s
         .and_then(|()| synthetic(&base));
     // The real host path: this executable, started as Chrome would start it.
     let api = api_evidence(&base.join("api"), host_exe.as_deref());
-    let ok = result.is_ok() && api.is_ok();
+    let jira = jira_offline(&base.join("jira"));
+    let ok = result.is_ok() && api.is_ok() && jira.is_ok();
     let summary = serde_json::json!({
         "selftest": if ok { "passed" } else { "failed" },
         "app": format!("Testmate QA Evidence {}", env!("CARGO_PKG_VERSION")),
@@ -470,13 +549,114 @@ pub fn run(precheck: Option<serde_json::Value>, host_exe: Option<PathBuf>) -> (s
             Ok(a) => serde_json::to_value(a).unwrap_or_default(),
             Err(e) => serde_json::json!({ "error": e }),
         },
+        "jiraOffline": match &jira {
+            Ok(c) => serde_json::to_value(c).unwrap_or_default(),
+            Err(e) => serde_json::json!({ "error": e }),
+        },
         "tempFolder": base.display().to_string(),
         "elapsedMs": started.elapsed().as_millis() as u64,
     });
-    if ok {
+    // TESTMATE_SELFTEST_KEEP=1 keeps the files of a passing run for inspection.
+    if ok && std::env::var_os("TESTMATE_SELFTEST_KEEP").is_none() {
         let _ = std::fs::remove_dir_all(&base);
     }
     (summary, ok)
+}
+
+// ------------------------------------------------ Jira, offline (spec J)
+
+/// Spec J without a network or the real keychain: the token store, config
+/// level rules, the upload comment, and a report version with an image left
+/// out (placeholder and `excludedFromUpload`).
+pub(crate) fn jira_offline(base: &Path) -> Result<Vec<Check>, String> {
+    use crate::jira::token::{account, MemoryStore, TokenStore};
+    let mut checks = Vec::new();
+    let mut ok = |name: &str, detail: String| {
+        checks.push(Check {
+            name: name.into(),
+            ok: true,
+            detail,
+        })
+    };
+    let store = MemoryStore::default();
+    let acct = account("https://acme.atlassian.net", "qa@example.com");
+    store.set(&acct, "selftest-token").map_err(e2s)?;
+    if store.get(&acct).map_err(e2s)?.as_deref() != Some("selftest-token") {
+        return Err("the token store did not keep the token".into());
+    }
+    ok("tokenStore", "in-memory store keyed by site and email".into());
+
+    std::fs::create_dir_all(base).map_err(e2s)?;
+    let proj = base.join("testmate.yml");
+    std::fs::write(
+        &proj,
+        "stamp: true\nuseJira: true\njiraSite: https://evil.example.com\n",
+    )
+    .map_err(e2s)?;
+    let level = crate::config::read_level(crate::config::Level::Project, &proj).ok_or("project file not read")?;
+    let merged = crate::config::merge(&crate::settings::Settings::default(), &[&level]);
+    if !merged.settings.stamp || merged.settings.use_jira || !merged.settings.jira_site.is_empty() {
+        return Err("a project file set Jira keys".into());
+    }
+    ok(
+        "configLevels",
+        "project file: stamp applied; useJira and jiraSite ignored".into(),
+    );
+
+    let clock = SystemClock::new();
+    let mut cap = FakeCapturer::new(&clock);
+    let mut eng = Engine::new(
+        base.join("runs"),
+        base.join("results"),
+        Box::new(clock),
+        "selftest".into(),
+    );
+    eng.import_bytes("TC-014.csv", SAMPLE_CSV.as_bytes()).map_err(e2s)?;
+    eng.start(StartRequest {
+        case_id: Some("TC-014".into()),
+        tester: "Selftest".into(),
+        ..Default::default()
+    })
+    .map_err(e2s)?;
+    eng.capture(&mut cap).map_err(e2s)?;
+    let second = eng.capture(&mut cap).map_err(e2s)?.evidence_id;
+    eng.stop(None).map_err(e2s)?;
+    eng.export(true).map_err(e2s)?;
+    let opts = crate::session::ExportOptions {
+        images: [second].into(),
+        ..Default::default()
+    };
+    let v = match eng.export_with(true, &opts).map_err(e2s)? {
+        ExportResult::Done(v) => *v,
+        ExportResult::NeedsConfirm { .. } => return Err("export asked to confirm".into()),
+    };
+    let folder = PathBuf::from(&v.folder);
+    let (text, _) = read_docx(&folder.join(&v.docx))?;
+    if !text.contains(testmate_core::report::WITHHELD) {
+        return Err("the Word report has no \"Removed before upload\" placeholder".into());
+    }
+    let m: Manifest = serde_json::from_slice(&std::fs::read(folder.join(MANIFEST_FILE)).map_err(e2s)?).map_err(e2s)?;
+    let excluded = m.files.values().filter(|f| f.excluded_from_upload).count();
+    if excluded != 1 {
+        return Err(format!("{excluded} files marked excludedFromUpload, expected 1"));
+    }
+    ok(
+        "leaveOut",
+        format!("report v{} with a placeholder; 1 file excludedFromUpload", v.version),
+    );
+
+    let run = eng.load_run(&v.run.run_id.to_string()).map_err(e2s)?;
+    let body = testmate_core::jira::comment_body(&testmate_core::jira::CommentInput {
+        run_id: run.header.id,
+        version: run.report_version,
+        ..Default::default()
+    });
+    let text = testmate_core::jira::adf_text(&body["body"]);
+    if !testmate_core::jira::has_marker(&text, &testmate_core::jira::marker(run.header.id, run.report_version)) {
+        return Err("the comment has no run marker".into());
+    }
+    ok("comment", "ADF body with testmate-run marker".into());
+    Ok(checks)
 }
 
 // ------------------------------------------------ API evidence (spec I5)
@@ -484,7 +664,7 @@ pub fn run(precheck: Option<serde_json::Value>, host_exe: Option<PathBuf>) -> (s
 /// Result of the API evidence check.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ApiCheck {
+pub(crate) struct ApiCheck {
     /// `process` (the app started as the browser would) or `inProcess`.
     pub host: String,
     pub calls: usize,
@@ -568,7 +748,7 @@ where
 
 /// Spec I5: signed messages through the host (the real executable when
 /// `exe` is given) into the app's buffer, then attach to a step and export.
-pub fn api_evidence(base: &Path, exe: Option<&Path>) -> Result<ApiCheck, String> {
+pub(crate) fn api_evidence(base: &Path, exe: Option<&Path>) -> Result<ApiCheck, String> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

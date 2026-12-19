@@ -14,7 +14,7 @@ use testmate_core::model::Rect;
 
 /// Why a capture failed. The message is shown to the tester as is.
 #[derive(Debug, thiserror::Error)]
-pub enum CaptureError {
+pub(crate) enum CaptureError {
     #[error("No screen was found to capture.")]
     NoMonitor,
     #[error("Screen Recording is off for Testmate QA Evidence. Open the pre-check to turn it on.")]
@@ -29,21 +29,27 @@ pub enum CaptureError {
     Cancelled,
 }
 
-/// Encode RGBA pixels as PNG.
-pub fn encode_png(img: &RgbaImage) -> Result<Vec<u8>, CaptureError> {
+/// Encode RGBA pixels as PNG. A fully opaque image (every screenshot) is
+/// written as RGB: the same pixels, a smaller file that encodes faster, and
+/// one the PDF report can embed without decoding it again.
+pub(crate) fn encode_png(img: &RgbaImage) -> Result<Vec<u8>, CaptureError> {
     let mut out = Cursor::new(Vec::new());
-    img.write_to(&mut out, ImageFormat::Png)
-        .map_err(|e| CaptureError::Encode(e.to_string()))?;
+    let written = if img.as_raw().chunks_exact(4).all(|p| p[3] == u8::MAX) {
+        image::buffer::ConvertBuffer::<image::RgbImage>::convert(img).write_to(&mut out, ImageFormat::Png)
+    } else {
+        img.write_to(&mut out, ImageFormat::Png)
+    };
+    written.map_err(|e| CaptureError::Encode(e.to_string()))?;
     Ok(out.into_inner())
 }
 
 /// The black-image text shown with [Remove] and [Keep] (AC-M05.N1).
-pub const MOSTLY_BLACK_MESSAGE: &str =
+pub(crate) const MOSTLY_BLACK_MESSAGE: &str =
     "This screenshot is almost all black. Protected video (Netflix, Prime Video) and some apps block screenshots.";
 
 /// True when over 99% of pixels have luminance ≤ 5 (AC-M05.N1). Samples
 /// about 200,000 pixels on a grid, so a 5K screen costs a few milliseconds.
-pub fn mostly_black(img: &RgbaImage) -> bool {
+pub(crate) fn mostly_black(img: &RgbaImage) -> bool {
     let (w, h) = img.dimensions();
     if w == 0 || h == 0 {
         return false;
@@ -67,7 +73,7 @@ pub fn mostly_black(img: &RgbaImage) -> bool {
 
 /// Refuse before touching the capture API when permission is off: on macOS
 /// calling it would make the system prompt appear in the middle of a test.
-pub fn permission_gate(granted: bool) -> Result<(), CaptureError> {
+pub(crate) fn permission_gate(granted: bool) -> Result<(), CaptureError> {
     if granted {
         Ok(())
     } else {
@@ -76,7 +82,7 @@ pub fn permission_gate(granted: bool) -> Result<(), CaptureError> {
 }
 
 /// Turn a raw capture-backend error into a message a tester can act on.
-pub fn friendly_error(raw: &str) -> CaptureError {
+pub(crate) fn friendly_error(raw: &str) -> CaptureError {
     let l = raw.to_lowercase();
     if ["permission", "denied", "not authorized", "not permitted", "tcc"]
         .iter()
@@ -94,7 +100,7 @@ pub fn friendly_error(raw: &str) -> CaptureError {
 
 /// Captures one display at native resolution: the one under the mouse
 /// pointer (where the app under test is), else the primary display.
-pub struct ScreenCapturer<'a> {
+pub(crate) struct ScreenCapturer<'a> {
     clock: &'a dyn Clock,
     granted: fn() -> bool,
     /// Pointer position in the capture library's coordinates (macOS: global
@@ -107,7 +113,7 @@ pub struct ScreenCapturer<'a> {
 
 /// A display in the capture library's coordinates.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Display {
+pub(crate) struct Display {
     pub id: String,
     pub x: i32,
     pub y: i32,
@@ -132,7 +138,7 @@ impl Display {
 /// it is such a screen, else the main one, else the first); with one screen,
 /// or when the bar's place is unknown, the screen under the pointer, else
 /// the main one. `Main`: the main screen. `All`: every screen.
-pub fn choose_displays(
+pub(crate) fn choose_displays(
     list: &[Display],
     choice: ScreenChoice,
     bar: Option<(i32, i32)>,
@@ -163,7 +169,7 @@ pub fn choose_displays(
 /// A box drawn on the region overlay, in CSS pixels of that window, turned
 /// into image pixels of its display and kept inside the image. `None` when
 /// nothing is left (AC-M05.4).
-pub fn css_rect_to_pixels(css: (f64, f64, f64, f64), scale: f64, img_w: u32, img_h: u32) -> Option<Rect> {
+pub(crate) fn css_rect_to_pixels(css: (f64, f64, f64, f64), scale: f64, img_w: u32, img_h: u32) -> Option<Rect> {
     let (x, y, w, h) = css;
     if ![x, y, w, h, scale].iter().all(|v| v.is_finite()) || scale <= 0.0 {
         return None;
@@ -183,7 +189,7 @@ pub fn css_rect_to_pixels(css: (f64, f64, f64, f64), scale: f64, img_w: u32, img
 
 /// Enter may reuse the last box only when it was drawn on the same display,
 /// at the same scale, and still fits inside it (AC-M05.4).
-pub fn region_reusable(last: &RegionRef, display_id: &str, scale: f32, img_w: u32, img_h: u32) -> bool {
+pub(crate) fn region_reusable(last: &RegionRef, display_id: &str, scale: f32, img_w: u32, img_h: u32) -> bool {
     let r = last.rect;
     last.display_id == display_id
         && (last.scale - scale).abs() < 0.01
@@ -196,7 +202,7 @@ pub fn region_reusable(last: &RegionRef, display_id: &str, scale: f32, img_w: u3
 }
 
 /// Cut `rect` (image pixels) out of a frozen display image.
-pub fn crop(img: &RgbaImage, rect: Rect) -> Result<RgbaImage, CaptureError> {
+pub(crate) fn crop(img: &RgbaImage, rect: Rect) -> Result<RgbaImage, CaptureError> {
     let (iw, ih) = img.dimensions();
     let x = rect.x.max(0).unsigned_abs().min(iw);
     let y = rect.y.max(0).unsigned_abs().min(ih);
@@ -209,7 +215,7 @@ pub fn crop(img: &RgbaImage, rect: Rect) -> Result<RgbaImage, CaptureError> {
 }
 
 /// One frozen display image, taken before the region overlay opens.
-pub struct Frozen {
+pub(crate) struct Frozen {
     pub display: Display,
     pub image: RgbaImage,
     pub scale: f32,
@@ -217,7 +223,7 @@ pub struct Frozen {
 }
 
 /// A captured region of a frozen display image.
-pub fn region_image(f: &Frozen, rect: Rect) -> Result<CapturedImage, CaptureError> {
+pub(crate) fn region_image(f: &Frozen, rect: Rect) -> Result<CapturedImage, CaptureError> {
     let img = crop(&f.image, rect)?;
     Ok(CapturedImage {
         png: encode_png(&img)?,
@@ -230,7 +236,7 @@ pub fn region_image(f: &Frozen, rect: Rect) -> Result<CapturedImage, CaptureErro
 }
 
 /// A capturer that hands over images taken earlier (region capture).
-pub struct Prepared(pub Vec<CapturedImage>);
+pub(crate) struct Prepared(pub Vec<CapturedImage>);
 
 impl Capturer for Prepared {
     type Error = CaptureError;
@@ -245,7 +251,7 @@ impl Capturer for Prepared {
 
 impl<'a> ScreenCapturer<'a> {
     /// A capturer that stamps shutter time from `clock`.
-    pub fn new(clock: &'a dyn Clock) -> Self {
+    pub(crate) fn new(clock: &'a dyn Clock) -> Self {
         ScreenCapturer {
             clock,
             granted: crate::probes::screen_recording_granted,
@@ -256,14 +262,14 @@ impl<'a> ScreenCapturer<'a> {
     }
 
     /// Settings → Which screen, and where the bar is.
-    pub fn with_screen(mut self, screen: ScreenChoice, bar: Option<(i32, i32)>) -> Self {
+    pub(crate) fn with_screen(mut self, screen: ScreenChoice, bar: Option<(i32, i32)>) -> Self {
         self.screen = screen;
         self.bar = bar;
         self
     }
 
     /// Every display, frozen now (region capture: before the overlay opens).
-    pub fn freeze_all(&self) -> Result<Vec<Frozen>, CaptureError> {
+    pub(crate) fn freeze_all(&self) -> Result<Vec<Frozen>, CaptureError> {
         self.ready()?;
         let monitors = xcap::Monitor::all().map_err(|e| friendly_error(&e.to_string()))?;
         let mut out = Vec::with_capacity(monitors.len());
@@ -283,20 +289,20 @@ impl<'a> ScreenCapturer<'a> {
     }
 
     /// Capture the display under this point.
-    pub fn with_cursor(mut self, cursor: Option<(i32, i32)>) -> Self {
+    pub(crate) fn with_cursor(mut self, cursor: Option<(i32, i32)>) -> Self {
         self.cursor = cursor;
         self
     }
 
     /// Replace the permission probe (tests).
     #[cfg(test)]
-    pub fn with_permission(mut self, granted: fn() -> bool) -> Self {
+    pub(crate) fn with_permission(mut self, granted: fn() -> bool) -> Self {
         self.granted = granted;
         self
     }
 
     /// Ok when a capture may run now; checked before the window hides.
-    pub fn ready(&self) -> Result<(), CaptureError> {
+    pub(crate) fn ready(&self) -> Result<(), CaptureError> {
         permission_gate((self.granted)())
     }
 }
@@ -352,7 +358,7 @@ impl Capturer for ScreenCapturer<'_> {
 
 /// A generated image instead of the screen: a gradient with a band whose
 /// position changes per shot, so every image (and hash) differs.
-pub struct FakeCapturer<'a> {
+pub(crate) struct FakeCapturer<'a> {
     clock: &'a dyn Clock,
     /// Displays it pretends to have (`AllScreens` returns one image each).
     screens: u32,
@@ -363,7 +369,7 @@ pub struct FakeCapturer<'a> {
 
 impl<'a> FakeCapturer<'a> {
     /// A fake 1280 × 800 display.
-    pub fn new(clock: &'a dyn Clock) -> Self {
+    pub(crate) fn new(clock: &'a dyn Clock) -> Self {
         FakeCapturer {
             clock,
             screens: 1,
@@ -375,19 +381,19 @@ impl<'a> FakeCapturer<'a> {
 
     /// Pretend to have `n` displays.
     #[cfg(test)]
-    pub fn with_screens(mut self, n: u32) -> Self {
+    pub(crate) fn with_screens(mut self, n: u32) -> Self {
         self.screens = n.max(1);
         self
     }
 
     /// Shots taken so far.
-    pub fn count(&self) -> u32 {
+    pub(crate) fn count(&self) -> u32 {
         self.count
     }
 }
 
 /// Make the fake image for shot `n`.
-pub fn fake_image(width: u32, height: u32, n: u32) -> RgbaImage {
+pub(crate) fn fake_image(width: u32, height: u32, n: u32) -> RgbaImage {
     let band = (n * 97) % height.max(1);
     RgbaImage::from_fn(width, height, |x, y| {
         if y >= band && y < band + 40 {

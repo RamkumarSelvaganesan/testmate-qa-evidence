@@ -3,9 +3,12 @@
 //! every machine (EC-8.07). Same content and order as the Word report.
 //! PDF/A-2b is not produced yet.
 
+use std::collections::BTreeMap;
+
 use printpdf::{
-    Color, FontId, ImageCompression, ImageOptimizationOptions, Mm, Op, ParsedFont, PdfDocument, PdfFontHandle, PdfPage,
-    PdfSaveOptions, Point, Pt, RawImage, Rgb, TextItem, XObjectTransform,
+    Color, DictItem, ExternalStream, ExternalXObject, FontId, ImageCompression, ImageOptimizationOptions, Mm, Op,
+    ParsedFont, PdfDocument, PdfFontHandle, PdfPage, PdfSaveOptions, Point, Pt, Px, RawImage, RawImageData,
+    RawImageFormat, Rgb, TextItem, XObjectTransform,
 };
 use testmate_core::model::{OverallResult, StepStatus};
 use testmate_core::report::Report;
@@ -121,10 +124,12 @@ struct Writer {
     pages: Vec<Vec<Op>>,
     ops: Vec<Op>,
     y: f32,
+    /// Report images as JPEG 90: printpdf encodes them at save.
+    jpeg: bool,
 }
 
 impl Writer {
-    fn new(title: &str) -> Result<Writer, ExportError> {
+    fn new(title: &str, jpeg: bool) -> Result<Writer, ExportError> {
         let mut doc = PdfDocument::new(title);
         doc.metadata.info.document_title = title.to_string();
         let regular = Font::load(&mut doc, REGULAR)?;
@@ -136,6 +141,7 @@ impl Writer {
             pages: Vec::new(),
             ops: Vec::new(),
             y: TOP,
+            jpeg,
         })
     }
 
@@ -235,9 +241,26 @@ impl Writer {
         Self::draw(&mut self.ops, &self.bold, word, size, MARGIN + w, self.y, color);
     }
 
-    fn image(&mut self, png: &[u8], w_px: u32, h_px: u32, caption: &str) -> Result<(), ExportError> {
-        let raw = RawImage::decode_from_bytes(png, &mut Vec::new()).map_err(ExportError::Pdf)?;
-        let id = self.doc.add_image(&raw);
+    fn image(
+        &mut self,
+        png: &[u8],
+        jpeg: Option<&[u8]>,
+        w_px: u32,
+        h_px: u32,
+        caption: &str,
+    ) -> Result<(), ExportError> {
+        // Images go in as their PNG data, or as the JPEG 90 the Word report
+        // also uses, so nothing is encoded again at save; transparent and
+        // unusual PNGs go through printpdf's own encoder.
+        let ready = if self.jpeg {
+            jpeg.and_then(|j| jpeg_image(png, j))
+        } else {
+            flate_image(png)
+        };
+        let id = match ready {
+            Some(x) => self.doc.add_xobject(&x),
+            None => self.doc.add_image(&raw_image(png).map_err(ExportError::Pdf)?),
+        };
         let (wp, hp) = (w_px.max(1) as f32, h_px.max(1) as f32);
         let max_h = TOP - BOTTOM - 30.0;
         let mut scale = CONTENT_W / wp;
@@ -263,7 +286,7 @@ impl Writer {
         Ok(())
     }
 
-    fn finish(mut self, header: &str, footer: &str, jpeg: bool) -> Vec<u8> {
+    fn finish(mut self, header: &str, footer: &str) -> Vec<u8> {
         if !self.ops.is_empty() || self.pages.is_empty() {
             self.pages.push(std::mem::take(&mut self.ops));
         }
@@ -283,8 +306,157 @@ impl Writer {
             Self::draw(&mut ops, &self.regular, &f, 8.0, MARGIN, MARGIN - 14.0, MUTED);
             pages.push(PdfPage::new(Mm(210.0), Mm(297.0), ops));
         }
-        self.doc.with_pages(pages).save(&save_options(jpeg), &mut Vec::new())
+        self.doc
+            .with_pages(pages)
+            .save(&save_options(self.jpeg), &mut Vec::new())
     }
+}
+
+/// The zlib stream and layout of an 8-bit, non-interlaced grey or RGB PNG
+/// without transparency: `(width, height, colours, data)`. `None` for any
+/// other PNG. The chunk checksums are not checked: originals are verified
+/// against their SHA-256 before export.
+fn png_parts(png: &[u8]) -> Option<(u32, u32, u8, Vec<u8>)> {
+    let be32 = |b: &[u8], at: usize| {
+        b.get(at..at + 4)
+            .and_then(|s| s.try_into().ok())
+            .map(u32::from_be_bytes)
+    };
+    let mut rest = png.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
+    let mut ihdr = None;
+    let mut idat = Vec::with_capacity(png.len());
+    while let Some(len) = be32(rest, 0) {
+        let len = usize::try_from(len).ok()?;
+        let kind = rest.get(4..8)?;
+        let data = rest.get(8..8 + len)?;
+        rest = rest.get(12 + len..)?;
+        match kind {
+            b"IHDR" => ihdr = Some(data),
+            b"IDAT" => idat.extend_from_slice(data),
+            b"PLTE" | b"tRNS" => return None,
+            b"IEND" => break,
+            _ => {}
+        }
+    }
+    let h = ihdr?;
+    let (width, height) = (be32(h, 0)?, be32(h, 4)?);
+    let colours = match h.get(8..13)? {
+        // depth 8, grey or RGB, deflate, adaptive filtering, no interlace
+        [8, 0, 0, 0, 0] => 1,
+        [8, 2, 0, 0, 0] => 3,
+        _ => return None,
+    };
+    (width > 0 && height > 0 && !idat.is_empty()).then_some((width, height, colours, idat))
+}
+
+/// A PNG as a PDF image whose data is the PNG's own compressed pixels
+/// (FlateDecode with the PNG predictors), so nothing is decoded or
+/// compressed again. An RGBA PNG that is fully opaque (every screenshot) is
+/// first written as RGB with the capture encoder. `None` when the PNG has
+/// real transparency or another layout: printpdf then handles it.
+fn flate_image(png: &[u8]) -> Option<ExternalXObject> {
+    let (w, h, colours, data) = png_parts(png).or_else(|| {
+        let rgba = match super::decode_png(png).ok()? {
+            image::DynamicImage::ImageRgba8(b) => b,
+            _ => return None,
+        };
+        if !rgba.as_raw().chunks_exact(4).all(|p| p[3] == 255) {
+            return None;
+        }
+        let rgb = image::DynamicImage::ImageRgba8(rgba).into_rgb8();
+        let mut out = std::io::Cursor::new(Vec::new());
+        rgb.write_to(&mut out, image::ImageFormat::Png).ok()?;
+        png_parts(&out.into_inner())
+    })?;
+    let int = |n: u32| DictItem::Int(i64::from(n));
+    let parms = BTreeMap::from([
+        ("Predictor".to_string(), int(15)),
+        ("Colors".to_string(), int(u32::from(colours))),
+        ("BitsPerComponent".to_string(), int(8)),
+        ("Columns".to_string(), int(w)),
+    ]);
+    Some(image_xobject(w, h, colours, "FlateDecode", Some(parms), data))
+}
+
+/// The JPEG 90 of an opaque RGB PNG as a PDF image (DCTDecode), the same
+/// bytes printpdf's JPEG option writes for it. `None` for other PNGs.
+fn jpeg_image(png: &[u8], jpeg: &[u8]) -> Option<ExternalXObject> {
+    let (w, h, 3, _) = png_parts(png)? else {
+        return None;
+    };
+    Some(image_xobject(w, h, 3, "DCTDecode", None, jpeg.to_vec()))
+}
+
+/// An image XObject of already encoded data, painted `w` × `h` pixels.
+fn image_xobject(
+    w: u32,
+    h: u32,
+    colours: u8,
+    filter: &str,
+    parms: Option<BTreeMap<String, DictItem>>,
+    content: Vec<u8>,
+) -> ExternalXObject {
+    let name = |n: &str| DictItem::Name(n.as_bytes().to_vec());
+    let int = |n: u32| DictItem::Int(i64::from(n));
+    let mut dict = BTreeMap::from([
+        ("Type".to_string(), name("XObject")),
+        ("Subtype".to_string(), name("Image")),
+        ("Width".to_string(), int(w)),
+        ("Height".to_string(), int(h)),
+        ("BitsPerComponent".to_string(), int(8)),
+        (
+            "ColorSpace".to_string(),
+            name(if colours == 1 { "DeviceGray" } else { "DeviceRGB" }),
+        ),
+        ("Interpolate".to_string(), DictItem::Bool(false)),
+        ("Filter".to_string(), name(filter)),
+    ]);
+    if let Some(map) = parms {
+        dict.insert("DecodeParms".to_string(), DictItem::Dict { map });
+    }
+    ExternalXObject {
+        stream: ExternalStream {
+            dict,
+            content,
+            compress: false,
+        },
+        width: Some(Px(w as usize)),
+        height: Some(Px(h as usize)),
+        dpi: None,
+    }
+}
+
+/// A PNG as printpdf's raw pixels, the same as `RawImage::decode_from_bytes`
+/// with its limits (512 MiB, 2^20 px a side), but through the PNG decoder
+/// alone so no other image decoder is linked in.
+fn raw_image(png: &[u8]) -> Result<RawImage, String> {
+    use image::DynamicImage as D;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(512 * 1024 * 1024);
+    limits.max_image_width = Some(1 << 20);
+    limits.max_image_height = Some(1 << 20);
+    let im = super::decode_png_with(png, limits).map_err(|e| e.to_string())?;
+    let (width, height) = (im.width() as usize, im.height() as usize);
+    let (pixels, data_format) = match im {
+        D::ImageLuma8(b) => (RawImageData::U8(b.into_raw()), RawImageFormat::R8),
+        D::ImageLumaA8(b) => (RawImageData::U8(b.into_raw()), RawImageFormat::RG8),
+        D::ImageRgb8(b) => (RawImageData::U8(b.into_raw()), RawImageFormat::RGB8),
+        D::ImageRgba8(b) => (RawImageData::U8(b.into_raw()), RawImageFormat::RGBA8),
+        D::ImageLuma16(b) => (RawImageData::U16(b.into_raw()), RawImageFormat::R16),
+        D::ImageLumaA16(b) => (RawImageData::U16(b.into_raw()), RawImageFormat::RG16),
+        D::ImageRgb16(b) => (RawImageData::U16(b.into_raw()), RawImageFormat::RGB16),
+        D::ImageRgba16(b) => (RawImageData::U16(b.into_raw()), RawImageFormat::RGBA16),
+        D::ImageRgb32F(b) => (RawImageData::F32(b.into_raw()), RawImageFormat::RGBF32),
+        D::ImageRgba32F(b) => (RawImageData::F32(b.into_raw()), RawImageFormat::RGBAF32),
+        _ => return Err("invalid raw image format".to_string()),
+    };
+    Ok(RawImage {
+        pixels,
+        width,
+        height,
+        data_format,
+        tag: Vec::new(),
+    })
 }
 
 /// Save options. printpdf's defaults shrink every image to about 2 MB of
@@ -312,7 +484,7 @@ fn save_options(jpeg: bool) -> PdfSaveOptions {
 ///
 /// Images keep their full resolution; with `jpeg` they are stored as JPEG
 /// quality 90 (Settings: report images), otherwise lossless.
-pub fn render(
+pub(crate) fn render(
     report: &Report,
     images: &Renditions,
     consoles: &super::Consoles,
@@ -320,7 +492,7 @@ pub fn render(
 ) -> Result<Vec<u8>, ExportError> {
     let r = report;
     let title = r.heading();
-    let mut w = Writer::new(&title)?;
+    let mut w = Writer::new(&title, jpeg)?;
 
     // ---- Cover ----
     w.para(None, &title, 20.0, true, INK);
@@ -436,7 +608,14 @@ pub fn render(
         w.gap(6.0);
         for img in &s.images {
             match images.get(&img.evidence_id) {
-                Some(rd) => w.image(&rd.png, rd.width, rd.height, &img.caption)?,
+                _ if img.withheld => w.para(
+                    None,
+                    &format!("{} · {}", img.caption, testmate_core::report::WITHHELD),
+                    10.0,
+                    false,
+                    MUTED,
+                ),
+                Some(rd) => w.image(&rd.png, rd.jpeg.as_deref(), rd.width, rd.height, &img.caption)?,
                 None => w.para(
                     None,
                     &format!("{} · image file missing: {}", img.caption, img.file),
@@ -510,7 +689,7 @@ pub fn render(
     }
 
     let footer = format!("Run {} · Generated {}", r.run_id, r.generated);
-    Ok(w.finish(&title, &footer, jpeg))
+    Ok(w.finish(&title, &footer))
 }
 
 #[cfg(test)]
@@ -528,5 +707,36 @@ mod tests {
         assert_eq!(lines.join(" "), text);
         let long = "x".repeat(400);
         assert!(wrap(&f, &long, 11.0, 100.0).len() > 3);
+    }
+
+    /// The PDF image is the PNG's own data and decodes to the same pixels.
+    #[test]
+    fn png_data_goes_into_the_pdf_as_it_is_and_decodes_to_the_same_pixels() {
+        use crate::capture::{encode_png, fake_image};
+        let rgba = fake_image(640, 400, 3);
+        let rgb = image::DynamicImage::ImageRgba8(rgba.clone()).into_rgb8();
+        let mut rgb_png = std::io::Cursor::new(Vec::new());
+        rgb.write_to(&mut rgb_png, image::ImageFormat::Png).unwrap();
+        let rgb_png = rgb_png.into_inner();
+        for png in [encode_png(&rgba).unwrap(), rgb_png.clone()] {
+            let x = flate_image(&png).expect("opaque PNGs pass through");
+            assert_eq!((x.width, x.height), (Some(Px(640)), Some(Px(400))));
+            assert_eq!(x.stream.decompressed_content(), rgb.as_raw().as_slice());
+        }
+        // An RGB PNG is used byte for byte, without decoding.
+        assert_eq!(
+            flate_image(&rgb_png).unwrap().stream.content,
+            png_parts(&rgb_png).unwrap().3
+        );
+        // Real transparency and broken data go to printpdf.
+        let mut see_through = rgba;
+        see_through.put_pixel(1, 1, image::Rgba([0, 0, 0, 10]));
+        assert!(flate_image(&encode_png(&see_through).unwrap()).is_none());
+        assert!(flate_image(b"not a png").is_none());
+        // JPEG 90: the shared JPEG bytes, for opaque RGB PNGs only.
+        let j = super::super::jpeg90(&rgb_png).unwrap();
+        let x = jpeg_image(&rgb_png, &j).unwrap();
+        assert_eq!(x.stream.content, j);
+        assert!(jpeg_image(&encode_png(&see_through).unwrap(), &j).is_none());
     }
 }

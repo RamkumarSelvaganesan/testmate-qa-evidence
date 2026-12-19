@@ -13,8 +13,8 @@ use serde::Serialize;
 use testmate_nm_host::{EXTENSION_ID, HOST_NAME};
 
 /// Folder under the home folder that holds the unpacked extension.
-pub const INSTALL_PARENT: &str = "Testmate QA Evidence";
-pub const INSTALL_NAME: &str = "Browser extension";
+pub(crate) const INSTALL_PARENT: &str = "Testmate QA Evidence";
+pub(crate) const INSTALL_NAME: &str = "Browser extension";
 
 /// Set when a start-up refresh replaced an older installed copy.
 static REFRESHED_AT_START: AtomicBool = AtomicBool::new(false);
@@ -22,7 +22,7 @@ static REFRESHED_AT_START: AtomicBool = AtomicBool::new(false);
 /// `extension_install` answer.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct InstallResult {
+pub(crate) struct InstallResult {
     pub path: String,
     pub version: String,
     /// An older copy was replaced: the tester must click Reload in the browser.
@@ -32,7 +32,7 @@ pub struct InstallResult {
 /// `extension_status` answer.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ExtensionStatus {
+pub(crate) struct ExtensionStatus {
     /// The app refreshed an older copy at start-up.
     pub updated: bool,
     pub installed: bool,
@@ -44,19 +44,19 @@ pub struct ExtensionStatus {
 }
 
 /// `~/Testmate QA Evidence/Browser extension` (also under `%USERPROFILE%`).
-pub fn install_dir(home: &Path) -> PathBuf {
+pub(crate) fn install_dir(home: &Path) -> PathBuf {
     home.join(INSTALL_PARENT).join(INSTALL_NAME)
 }
 
 /// The `version` in a folder's `manifest.json`.
-pub fn version_of(dir: &Path) -> Option<String> {
+pub(crate) fn version_of(dir: &Path) -> Option<String> {
     let text = std::fs::read_to_string(dir.join("manifest.json")).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
     v.get("version")?.as_str().map(str::to_string)
 }
 
 /// Compare dotted versions numerically (`0.10.0` > `0.9.1`).
-pub fn newer(a: &str, b: &str) -> bool {
+pub(crate) fn newer(a: &str, b: &str) -> bool {
     let parse = |s: &str| -> Vec<u64> { s.split('.').map(|p| p.trim().parse().unwrap_or(0)).collect() };
     let (a, b) = (parse(a), parse(b));
     for i in 0..a.len().max(b.len()) {
@@ -97,7 +97,7 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 /// Copy the bundled extension to `target` when it is missing, older or
 /// `force`d. A copy goes to a temp folder first and then replaces the old
 /// one, so a failed copy leaves the working version in place.
-pub fn install(bundled: &Path, target: &Path, force: bool) -> Result<InstallResult, String> {
+pub(crate) fn install(bundled: &Path, target: &Path, force: bool) -> Result<InstallResult, String> {
     let version =
         version_of(bundled).ok_or_else(|| format!("The app's extension copy is missing ({}).", bundled.display()))?;
     let installed = version_of(target);
@@ -121,7 +121,7 @@ pub fn install(bundled: &Path, target: &Path, force: bool) -> Result<InstallResu
 }
 
 /// At start-up: refresh an installed copy that is older than the bundled one.
-pub fn refresh_at_start(bundled: &Path, target: &Path) {
+pub(crate) fn refresh_at_start(bundled: &Path, target: &Path) {
     if version_of(target).is_some() {
         if let Ok(r) = install(bundled, target, false) {
             REFRESHED_AT_START.store(r.updated, Ordering::Relaxed);
@@ -129,7 +129,7 @@ pub fn refresh_at_start(bundled: &Path, target: &Path) {
     }
 }
 
-pub fn status(bundled: &Path, target: &Path) -> ExtensionStatus {
+pub(crate) fn status(bundled: &Path, target: &Path) -> ExtensionStatus {
     let version = version_of(target);
     ExtensionStatus {
         updated: REFRESHED_AT_START.load(Ordering::Relaxed),
@@ -143,7 +143,7 @@ pub fn status(bundled: &Path, target: &Path) -> ExtensionStatus {
 // ------------------------------------------------------- host registration
 
 /// The host manifest Chrome and Edge read.
-pub fn host_manifest(exe: &Path) -> serde_json::Value {
+pub(crate) fn host_manifest(exe: &Path) -> serde_json::Value {
     serde_json::json!({
         "name": HOST_NAME,
         "description": "Testmate QA Evidence: records API calls and console errors for test evidence",
@@ -156,7 +156,7 @@ pub fn host_manifest(exe: &Path) -> serde_json::Value {
 /// Per-browser folders for host manifests (macOS and Linux): the folder of
 /// each browser profile root that exists; Chrome's when none exists yet.
 #[cfg(not(windows))]
-pub fn manifest_dirs(home: &Path) -> Vec<PathBuf> {
+pub(crate) fn manifest_dirs(home: &Path) -> Vec<PathBuf> {
     let roots: Vec<PathBuf> = if cfg!(target_os = "macos") {
         let s = home.join("Library/Application Support");
         vec![s.join("Google/Chrome"), s.join("Microsoft Edge"), s.join("Chromium")]
@@ -177,7 +177,7 @@ pub fn manifest_dirs(home: &Path) -> Vec<PathBuf> {
 
 /// Register `exe` as the host for Chrome, Edge (and Chromium).
 #[cfg(not(windows))]
-pub fn register_host(home: &Path, _data: &Path, exe: &Path) -> Result<String, String> {
+pub(crate) fn register_host(home: &Path, _data: &Path, exe: &Path) -> Result<String, String> {
     let body = serde_json::to_vec_pretty(&host_manifest(exe)).map_err(|e| e.to_string())?;
     let mut done = Vec::new();
     for dir in manifest_dirs(home) {
@@ -191,7 +191,7 @@ pub fn register_host(home: &Path, _data: &Path, exe: &Path) -> Result<String, St
 
 /// True when a host manifest points at `exe`.
 #[cfg(not(windows))]
-pub fn host_registered(home: &Path, _data: &Path, exe: &Path) -> bool {
+pub(crate) fn host_registered(home: &Path, _data: &Path, exe: &Path) -> bool {
     manifest_dirs(home)
         .iter()
         .any(|d| manifest_points_at(&d.join(format!("{HOST_NAME}.json")), exe))

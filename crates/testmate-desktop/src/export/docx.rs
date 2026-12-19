@@ -63,7 +63,7 @@ fn head_cell(s: &str) -> TableCell {
 /// Render the report as `.docx` bytes.
 ///
 /// With `jpeg`, images go in as JPEG quality 90 (Settings: report images).
-pub fn render(
+pub(crate) fn render(
     report: &Report,
     images: &Renditions,
     consoles: &super::Consoles,
@@ -207,6 +207,10 @@ pub fn render(
             }
         }
         for img in &s.images {
+            if img.withheld {
+                doc = doc.add_paragraph(text(&format!("{} · {}", img.caption, testmate_core::report::WITHHELD)));
+                continue;
+            }
             let Some(rd) = images.get(&img.evidence_id) else {
                 doc = doc.add_paragraph(text(&format!("{} · image file missing: {}", img.caption, img.file)));
                 continue;
@@ -219,7 +223,11 @@ pub fn render(
                 w = w * MAX_H_EMU / h;
                 h = MAX_H_EMU;
             }
-            let bytes = if jpeg { super::jpeg90(&rd.png)? } else { rd.png.clone() };
+            let bytes = match (jpeg, &rd.jpeg) {
+                (true, Some(j)) => j.clone(),
+                (true, None) => super::jpeg90(&rd.png)?,
+                (false, _) => rd.png.clone(),
+            };
             let pic = Pic::new_with_dimensions(bytes, rd.width, rd.height).size(
                 u32::try_from(w).unwrap_or(u32::MAX),
                 u32::try_from(h).unwrap_or(u32::MAX),

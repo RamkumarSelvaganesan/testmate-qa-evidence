@@ -33,11 +33,11 @@ const SCREEN_SETTINGS: &str = "x-apple.systempreferences:com.apple.preference.se
 static SCREEN_SETTINGS_OPENED: AtomicBool = AtomicBool::new(false);
 
 /// True when the Screen Recording fix should now restart the app.
-pub fn screen_restart_pending() -> bool {
+pub(crate) fn screen_restart_pending() -> bool {
     SCREEN_SETTINGS_OPENED.load(Ordering::Relaxed)
 }
 
-pub struct Context<'a> {
+pub(crate) struct Context<'a> {
     app: &'a AppHandle,
     home: Option<PathBuf>,
 }
@@ -55,7 +55,7 @@ fn action(detail: impl Into<String>) -> Status {
 }
 
 impl<'a> Context<'a> {
-    pub fn new(app: &'a AppHandle) -> Self {
+    pub(crate) fn new(app: &'a AppHandle) -> Self {
         Context {
             app,
             home: app.path().home_dir().ok(),
@@ -63,11 +63,11 @@ impl<'a> Context<'a> {
     }
 
     /// The default results folder (PRD Configuration: Output folder).
-    pub fn output_dir(&self) -> Option<PathBuf> {
+    pub(crate) fn output_dir(&self) -> Option<PathBuf> {
         self.home.as_ref().map(|h| h.join("Testmate QA Evidence Results"))
     }
 
-    pub fn probe(&self, id: CheckId) -> Status {
+    pub(crate) fn probe(&self, id: CheckId) -> Status {
         match id {
             CheckId::OsVersion => os_version(),
             CheckId::ScreenRecordingPermission => screen_recording(),
@@ -84,7 +84,7 @@ impl<'a> Context<'a> {
         }
     }
 
-    pub fn fix(&self, id: CheckId) -> Result<String, String> {
+    pub(crate) fn fix(&self, id: CheckId) -> Result<String, String> {
         let check = precheck::checks_for(platform())
             .into_iter()
             .find(|c| c.id == id)
@@ -151,7 +151,7 @@ impl<'a> Context<'a> {
     }
 
     /// Run the second action of a row (`secondaryFix`).
-    pub fn secondary_fix(&self, id: CheckId) -> Result<String, String> {
+    pub(crate) fn secondary_fix(&self, id: CheckId) -> Result<String, String> {
         match id {
             CheckId::ScreenRecordingPermission => self.reset_screen_permission(),
             _ => Err("This check has no second action.".into()),
@@ -372,13 +372,13 @@ mod screen {
     }
 
     /// True when the app may capture the screen. Reads the TCC state only.
-    pub fn granted() -> bool {
+    pub(super) fn granted() -> bool {
         // SAFETY: CoreGraphics function with no arguments and no side effects (macOS 10.15+).
         unsafe { CGPreflightScreenCaptureAccess() }
     }
 
     /// Adds the app to the Screen Recording list and shows the system prompt once.
-    pub fn request() {
+    pub(super) fn request() {
         // SAFETY: CoreGraphics function with no arguments (macOS 10.15+); the result is re-read by `granted`.
         let _ = unsafe { CGRequestScreenCaptureAccess() };
     }
@@ -403,7 +403,7 @@ mod screen {
 
     /// Mouse pointer in global display points (top-left origin), the space
     /// the capture library uses to find a display.
-    pub fn cursor() -> Option<(i32, i32)> {
+    pub(super) fn cursor() -> Option<(i32, i32)> {
         // SAFETY: a NULL source is allowed; the event is checked for NULL and
         // released exactly once with CFRelease (Create rule).
         unsafe {
@@ -421,7 +421,7 @@ mod screen {
 /// The mouse pointer in the capture library's coordinates: global points on
 /// macOS, physical pixels on Windows.
 #[cfg(target_os = "macos")]
-pub fn cursor_point(_app: &AppHandle) -> Option<(i32, i32)> {
+pub(crate) fn cursor_point(_app: &AppHandle) -> Option<(i32, i32)> {
     screen::cursor()
 }
 
@@ -436,7 +436,7 @@ pub fn cursor_point(app: &AppHandle) -> Option<(i32, i32)> {
 
 /// Centre of `w` in the capture library's coordinates (global points on
 /// macOS, physical pixels elsewhere): which screen the bar is on.
-pub fn window_centre(w: &tauri::WebviewWindow) -> Option<(i32, i32)> {
+pub(crate) fn window_centre(w: &tauri::WebviewWindow) -> Option<(i32, i32)> {
     let pos = w.outer_position().ok()?;
     let size = w.outer_size().ok()?;
     let (cx, cy) = (
@@ -453,7 +453,7 @@ pub fn window_centre(w: &tauri::WebviewWindow) -> Option<(i32, i32)> {
 
 /// True when the app may capture the screen (always true off macOS).
 #[cfg(target_os = "macos")]
-pub fn screen_recording_granted() -> bool {
+pub(crate) fn screen_recording_granted() -> bool {
     screen::granted()
 }
 
@@ -490,7 +490,7 @@ fn request_screen_recording() {}
 use testmate_core::timefmt::is_zone_abbreviation;
 
 /// The computer's time style now: 12/24-hour, short zone name, offset.
-pub fn system_time_style() -> testmate_core::timefmt::TimeStyle {
+pub(crate) fn system_time_style() -> testmate_core::timefmt::TimeStyle {
     let offset_min = i16::try_from(chrono::Local::now().offset().local_minus_utc() / 60).unwrap_or(0);
     testmate_core::timefmt::TimeStyle {
         hour12: clockfmt::hour12(),
@@ -565,7 +565,7 @@ mod clockfmt {
     /// The System Settings "24-hour time" switch (stored as
     /// AppleICUForce24HourTime / AppleICUForce12HourTime), else the locale's
     /// hour pattern from the "j" template ("h a" = 12-hour, "HH" = 24-hour).
-    pub fn hour12() -> bool {
+    pub(super) fn hour12() -> bool {
         if global_pref_true("AppleICUForce24HourTime") {
             return false;
         }
@@ -589,7 +589,7 @@ mod clockfmt {
 
     /// The zone's short name: current locale, then the locales above, then
     /// the zone's abbreviation (e.g. IST).
-    pub fn zone_label() -> Option<String> {
+    pub(super) fn zone_label() -> Option<String> {
         // SAFETY: CoreFoundation calls; Copy results are owned and released by `Owned`.
         unsafe {
             CFTimeZoneResetSystem();

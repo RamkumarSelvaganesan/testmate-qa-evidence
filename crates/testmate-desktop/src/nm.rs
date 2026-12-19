@@ -64,7 +64,7 @@ struct StatusPayload {
 /// A recorded tab (URL masked by the extension).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct TabInfo {
+pub(crate) struct TabInfo {
     id: i64,
     title: String,
     url: String,
@@ -115,7 +115,7 @@ struct State {
 }
 
 /// The browser connection hub, shared by the socket server and commands.
-pub struct Hub {
+pub(crate) struct Hub {
     secret: Vec<u8>,
     state: Mutex<State>,
 }
@@ -139,13 +139,13 @@ fn display_name(id: &str) -> &'static str {
 
 impl Hub {
     /// A hub with a new random session secret.
-    pub fn new() -> Result<Self, String> {
+    pub(crate) fn new() -> Result<Self, String> {
         let mut secret = vec![0u8; 32];
         getrandom::fill(&mut secret).map_err(|e| format!("no random source: {e}"))?;
         Ok(Hub::with_secret(secret))
     }
 
-    pub fn with_secret(secret: Vec<u8>) -> Self {
+    pub(crate) fn with_secret(secret: Vec<u8>) -> Self {
         Hub {
             secret,
             state: Mutex::new(State::default()),
@@ -167,7 +167,7 @@ impl Hub {
     }
 
     /// The connection log, oldest first.
-    pub fn log_lines(&self) -> Vec<String> {
+    pub(crate) fn log_lines(&self) -> Vec<String> {
         let st = self.lock();
         let mut v: Vec<String> = st.log.iter().cloned().collect();
         v.push(format!("rejected messages: {}", st.rejected));
@@ -175,7 +175,7 @@ impl Hub {
     }
 
     /// Write the secret for the host: `<dir>/nm-secret`, readable by this user only.
-    pub fn write_secret(&self, dir: &Path) -> std::io::Result<PathBuf> {
+    pub(crate) fn write_secret(&self, dir: &Path) -> std::io::Result<PathBuf> {
         std::fs::create_dir_all(dir)?;
         let path = dir.join(SECRET_FILE);
         let tmp = dir.join(format!(".{SECRET_FILE}.tmp"));
@@ -196,7 +196,7 @@ impl Hub {
     }
 
     /// Serve one connection from the host (already checked to be this user).
-    pub async fn serve<S>(self: Arc<Self>, stream: S)
+    pub(crate) async fn serve<S>(self: Arc<Self>, stream: S)
     where
         S: AsyncRead + AsyncWrite + Send + 'static,
     {
@@ -397,7 +397,7 @@ impl Hub {
     /// Follow the app's open run: a new active run starts recording in the
     /// default browser; an ended or closed run stops it and clears the
     /// buffers (I3: memory only, cleared at run end).
-    pub fn sync_run(&self, active: Option<String>) {
+    pub(crate) fn sync_run(&self, active: Option<String>) {
         {
             let mut st = self.lock();
             let current = st.run.as_ref().map(|r| r.run_id.clone());
@@ -419,7 +419,7 @@ impl Hub {
     // ------------------------------------------------------------ views
 
     /// `api_status`.
-    pub fn status(&self, style: &testmate_core::timefmt::TimeStyle, offset_min: i16) -> ApiStatus {
+    pub(crate) fn status(&self, style: &testmate_core::timefmt::TimeStyle, offset_min: i16) -> ApiStatus {
         let st = self.lock();
         let connected: Vec<&Browser> = st.browsers.values().filter(|b| b.conn.is_some()).collect();
         let run = st.run.as_ref();
@@ -446,7 +446,12 @@ impl Hub {
     }
 
     /// `api_calls {query}`.
-    pub fn calls(&self, query: &str, style: &testmate_core::timefmt::TimeStyle, offset_min: i16) -> Vec<CallView> {
+    pub(crate) fn calls(
+        &self,
+        query: &str,
+        style: &testmate_core::timefmt::TimeStyle,
+        offset_min: i16,
+    ) -> Vec<CallView> {
         let st = self.lock();
         let Some(r) = st.run.as_ref() else { return Vec::new() };
         let picked = api::select(&r.calls, query, now_ms());
@@ -476,14 +481,14 @@ impl Hub {
     }
 
     /// `api_call {id}`: the masked call as sent.
-    pub fn call(&self, id: &str) -> Option<serde_json::Value> {
+    pub(crate) fn call(&self, id: &str) -> Option<serde_json::Value> {
         let st = self.lock();
         let c = st.run.as_ref()?.calls.iter().find(|c| c.head.id == id)?;
         serde_json::from_str(&c.json).ok()
     }
 
     /// The chosen calls and a copy of the console buffer, for `api_attach`.
-    pub fn take_for_attach(&self, ids: &[String]) -> (Vec<CallRecord>, Ring<ConsoleRecord>) {
+    pub(crate) fn take_for_attach(&self, ids: &[String]) -> (Vec<CallRecord>, Ring<ConsoleRecord>) {
         let st = self.lock();
         let Some(r) = st.run.as_ref() else {
             return (Vec::new(), Ring::new(1, 1));
@@ -496,7 +501,7 @@ impl Hub {
     }
 
     /// `browsers_list`.
-    pub fn browsers(&self, extension_installed: bool) -> Vec<BrowserView> {
+    pub(crate) fn browsers(&self, extension_installed: bool) -> Vec<BrowserView> {
         let st = self.lock();
         let mut ids: Vec<String> = vec!["chrome".into(), "edge".into()];
         for k in st.browsers.keys() {
@@ -541,7 +546,7 @@ impl Hub {
     }
 
     /// `browser_test {id}`: ping and wait for pong.
-    pub async fn test(&self, id: &str) -> Result<String, String> {
+    pub(crate) async fn test(&self, id: &str) -> Result<String, String> {
         let nonce = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = oneshot::channel();
         {
@@ -569,7 +574,7 @@ impl Hub {
 
     /// `browser_disconnect {id}`: stop recording, close, and refuse it until
     /// the app restarts (the extension may reconnect on its own).
-    pub fn disconnect(&self, id: &str) {
+    pub(crate) fn disconnect(&self, id: &str) {
         let mut st = self.lock();
         st.refused.insert(id.to_string());
         Hub::send(&st, id, "disconnect", "{}".into());
@@ -586,7 +591,7 @@ impl Hub {
     }
 
     /// Some browser is connected now (pre-check).
-    pub fn connected_browsers(&self) -> Vec<String> {
+    pub(crate) fn connected_browsers(&self) -> Vec<String> {
         self.lock()
             .browsers
             .values()
@@ -607,7 +612,7 @@ fn stamp(utc_ms: i64, offset_min: i16) -> testmate_core::model::Stamp {
 /// `api_status` answer.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ApiStatus {
+pub(crate) struct ApiStatus {
     /// Some browser is connected.
     pub connected: bool,
     /// The recording browser, else the first connected one.
@@ -631,7 +636,7 @@ pub struct ApiStatus {
 /// One call in the API tab list.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CallView {
+pub(crate) struct CallView {
     pub id: String,
     pub method: String,
     pub url: String,
@@ -651,7 +656,7 @@ pub struct CallView {
 /// One row of Settings → API evidence.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BrowserView {
+pub(crate) struct BrowserView {
     pub id: String,
     pub name: String,
     /// `connected`, `notConnected` or `notInstalled`.
@@ -663,7 +668,7 @@ pub struct BrowserView {
 
 /// Rotate the secret, then serve the local socket for the host. Runs for
 /// the life of the app.
-pub fn start(hub: Arc<Hub>, dir: PathBuf) {
+pub(crate) fn start(hub: Arc<Hub>, dir: PathBuf) {
     match hub.write_secret(&dir) {
         Ok(_) => hub.log("session secret rotated"),
         Err(e) => hub.log(format!("could not write the session secret: {e}")),
@@ -678,7 +683,7 @@ pub fn start(hub: Arc<Hub>, dir: PathBuf) {
 /// Accept host connections on `<dir>/nm.sock` (Unix) or the pipe `pipe`
 /// (Windows) and serve each one.
 #[cfg(unix)]
-pub async fn listen(hub: Arc<Hub>, dir: &Path, _pipe: &str) -> std::io::Result<()> {
+pub(crate) async fn listen(hub: Arc<Hub>, dir: &Path, _pipe: &str) -> std::io::Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let path = dir.join(testmate_nm_host::SOCKET_FILE);
     let _ = std::fs::remove_file(&path);

@@ -38,3 +38,44 @@ unwrap_used = "warn"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
+
+# Dependencies are optimised for size, except the ones on the capture and
+# export path (pixels, compression, hashing, the report writers), which stay
+# at full speed. Measured: about 0.5 MB smaller with no change in --selftest
+# time; opt-level "s" for everything was 2.5 MB smaller but 11% slower.
+# Workspace crates keep opt-level 3.
+[profile.release.package."*"]
+opt-level = "s"
+
+[profile.release.package.image]
+opt-level = 3
+[profile.release.package.png]
+opt-level = 3
+[profile.release.package.fdeflate]
+opt-level = 3
+[profile.release.package.zlib-rs]
+opt-level = 3
+[profile.release.package.flate2]
+opt-level = 3
+[profile.release.package.miniz_oxide]
+opt-level = 3
+[profile.release.package.crc32fast]
+opt-level = 3
+[profile.release.package.adler2]
+opt-level = 3
+[profile.release.package.simd-adler32]
+opt-level = 3
+[profile.release.package.sha2]
+opt-level = 3
+[profile.release.package.zune-jpeg]
+opt-level = 3
+[profile.release.package.ab_glyph_rasterizer]
+opt-level = 3
+[profile.release.package.printpdf]
+opt-level = 3
+[profile.release.package.lopdf]
+opt-level = 3
+[profile.release.package.docx-rs]
+opt-level = 3
+[profile.release.package.zip]
+opt-level = 3

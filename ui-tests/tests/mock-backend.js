@@ -19,6 +19,28 @@
 //   apiCalls:    'demo' | 'none'    what the API-call ring buffer holds (I3)
 //   fixResolves: boolean            precheck_fix on Screen Recording turns 'blocking' into 'ready'
 //                                   (default false: like the real app, the row then asks for a restart)
+//   configError: string | null      YAML error notice with file and line (AC-M11.N1, J-R1 11)
+// Section J + J-R1 + J-R2 (Jira, privacy check, hotkeys, config levels):
+//   jira:        boolean            Jira set up: useJira on, https site, email and a token in the keychain
+//   jiraHasToken: boolean           override whether the keychain holds a token (default = jira)
+//   jiraExpiry:  'soon' | 'expired' token expiry 7 days ahead / 1 day ago (mock "today" is 2026-12-19)
+//   jiraError:   '401' | '403' | '404' | '413' | '429' | '500' | 'offline' | 'attachmentsOff' | 'noPermission' | 'missingScope'
+//                jira_upload resolves { status: 'queued', reasonCode, reason } and queues the run:
+//                  offline/500 network, 429 rateLimited → 'queued'; 401 auth → 'reconnect';
+//                  403 forbidden, 404 notFound, 413 tooLarge, attachmentsOff → 'needsAction'
+//                noPermission: jira_prepare rejects; 401/403/offline/missingScope: jira_test fails
+//   jiraErrorAt: 'upload' | 'prepare'   'prepare' makes 401/403/404 reject in jira_prepare instead (nothing sent)
+//   jiraQueued:  false | true | 'queued' | 'needsCheck' | 'needsAction' | 'reconnect'   past-2 (TC-011, QA-1399) queued
+//   jiraUploadDelayMs: number       pause before each file (to test Cancel → status 'cancelled'), default 0
+//   jiraUploadLimitUnknown: boolean jira_prepare returns uploadLimit null (J-R2 5)
+//   firstKeyCheckDone: boolean      first-launch Capture key check already done (default true)
+//   hotkeyConflict: [string]        keys (last accelerator part, e.g. 'F9', 'F12') "used by another app";
+//                                   rows with those keys are 'conflict' and count in hotkeyFailures
+//   userConfigError: {file, line, message}   the user file failed to parse: settings_set/hotkey_set refused until Reset
+//   projectConfig: 'untrusted' | 'trusted' | 'ignored'   a testmate.yml next to the case file (shows after import_open)
+//   sources:     object             { key: path } values set above the user file (e.g. --config) from boot
+// Events: the UI listens via __TAURI_INTERNALS__ ('plugin:event|listen' + transformCallback); tests fire one with
+//   window.__MOCK_EMIT__(event, payload), e.g. ('hotkey', { action: 'pass' }) or ('hotkey-check', { ok: true }).
 // Every call is recorded in window.__MOCK_CALLS__ as { cmd, args }.
 // Rules follow the PRD and the core: Fail and Blocked need an actual result,
 // Blocked a category, Skipped a reason; overall result per M6. Like the real
@@ -43,6 +65,17 @@ function installMockBackend(scenario) {
       settings: {},
       apiPaired: true,
       apiCalls: 'demo',
+      jira: false,
+      jiraExpiry: null,
+      jiraError: null,
+      jiraErrorAt: 'upload',
+      jiraQueued: false,
+      jiraUploadDelayMs: 0,
+      firstKeyCheckDone: true,
+      hotkeyConflict: [],
+      projectConfig: null,
+      sources: {},
+      today: '2026-12-19',
     },
     scenario || {},
     window.__MOCK__ || {},
@@ -173,10 +206,30 @@ function installMockBackend(scenario) {
   window.__MOCK_T__ = T;
   const recent = cfg.pastRuns
     ? [
-        { runId: 'past-1', caseId: 'TC-010', title: 'Sign up with email', startedAt: `17 Dec 2026, ${T(16, 20)}`, state: 'exported', overall: 'passed', steps: 4, screenshots: 6, reports: 1 },
-        { runId: 'past-2', caseId: 'TC-011', title: 'Reset the password', startedAt: `17 Dec 2026, ${T(9, 5)}`, state: 'ended', overall: 'failed', steps: 3, screenshots: 2, reports: 0 },
+        { runId: 'past-1', caseId: 'TC-010', title: 'Sign up with email', startedAt: `17 Dec 2026, ${T(16, 20)}`, state: 'exported', overall: 'passed', steps: 4, screenshots: 6, reports: 1, jira: { issueKey: 'QA-1388', state: 'uploaded' } },
+        cfg.jiraQueued
+          ? { runId: 'past-2', caseId: 'TC-011', title: 'Reset the password', startedAt: `17 Dec 2026, ${T(9, 5)}`, state: 'exported', overall: 'failed', steps: 3, screenshots: 2, reports: 1, jira: { issueKey: 'QA-1399', state: 'queued' } }
+          : { runId: 'past-2', caseId: 'TC-011', title: 'Reset the password', startedAt: `17 Dec 2026, ${T(9, 5)}`, state: 'ended', overall: 'failed', steps: 3, screenshots: 2, reports: 0, jira: { issueKey: '', state: 'none' } },
       ]
     : [];
+  // J2 / J-R1 4: the upload queue (<app data>/jira-queue.json in the real app).
+  const QUEUE_REASON = {
+    queued: "Can't reach https://demo.atlassian.net: no network.",
+    needsCheck: 'The run was exported again: check it before upload.',
+    reconnect: 'Jira refused the token (401): reconnect in Settings → Jira.',
+    needsAction: "Issue QA-1399 not found or you can't see it",
+  };
+  const qState = cfg.jiraQueued === true ? 'queued' : cfg.jiraQueued;
+  const jiraQueue = cfg.pastRuns && qState
+    ? [{ runId: 'past-2', title: 'Reset the password', issueKey: 'QA-1399', reason: QUEUE_REASON[qState], since: `17 Dec 2026, ${T(9, 40)}`, state: qState }]
+    : [];
+  // Images of past runs, so jira_retry can show the privacy check for them.
+  const PAST_IMAGES = {
+    'past-2': [
+      { evidenceId: 'past-2-ev-1', fig: 'Fig 1.1', thumbId: 'past-2-ev-1' },
+      { evidenceId: 'past-2-ev-2', fig: 'Fig 2.1', thumbId: 'past-2-ev-2' },
+    ],
+  };
   function recentList() {
     if (run) {
       const r = recent.find((x) => x.runId === run.runId);
@@ -278,7 +331,7 @@ function installMockBackend(scenario) {
     firstExportOverall = null;
     run.changedSinceExport = false;
     run.reopenedAt = [];
-    recent.unshift({ runId: run.runId, caseId: run.caseId, title: run.title, startedAt: `18 Dec 2026, ${T(14, 5)}`, state: 'active', overall: null, steps: 0, screenshots: 0, reports: 0 });
+    recent.unshift({ runId: run.runId, caseId: run.caseId, title: run.title, startedAt: `18 Dec 2026, ${T(14, 5)}`, state: 'active', overall: null, steps: 0, screenshots: 0, reports: 0, jira: { issueKey: run.jiraKey || '', state: 'none' } });
     return view();
   }
 
@@ -301,6 +354,11 @@ function installMockBackend(scenario) {
     import_open: () => {
       if (cfg.importView === 'cancel') return null;
       loaded = FILES[cfg.importView] || FILES.tc014;
+      // J5: a testmate.yml next to the case file; trusted null = not asked yet.
+      if (cfg.projectConfig && !project) {
+        const trusted = { untrusted: null, trusted: true, ignored: false }[cfg.projectConfig];
+        project = { path: PROJECT_PATH, trusted: trusted === undefined ? null : trusted, ignoredKeys: ['tester', 'jiraSite', 'hotkeys'], contents: PROJECT_CONTENTS };
+      }
       return { fileName: loaded.fileName, cases: loaded.cases.map((c) => ({ caseId: c.caseId, title: c.title, steps: c.steps.length })), badRows: loaded.badRows };
     },
     samples_open: () => '/Users/demo/Testmate QA Evidence Results/samples',
@@ -452,6 +510,7 @@ function installMockBackend(scenario) {
       if (run && run.runId === runId) throw 'Finish or close this run first.';
       if (cfg.runDeleteFails) throw `Could not move "/Users/demo/Testmate QA Evidence Results/2026-12-17/${recent[i].caseId}" to the Trash: permission denied.`;
       recent.splice(i, 1);
+      dropQueued(runId); // J-R1 14: deleting a run removes its queue item
       return recentList();
     },
     run_finish: () => {
@@ -469,6 +528,7 @@ function installMockBackend(scenario) {
       return view();
     },
     evidence_thumb: ({ evidenceId }) => {
+      if (Object.values(PAST_IMAGES).some((l) => l.some((i) => i.thumbId === evidenceId))) return PNG;
       need();
       if (!run.steps.some((s) => s.images.some((i) => i.evidenceId === evidenceId))) throw 'No such image.';
       return PNG;
@@ -516,6 +576,7 @@ function installMockBackend(scenario) {
     // ---------- H1. settings ----------
     settings_get: () => settingsView(),
     settings_set: ({ patch } = {}) => {
+      if (userConfigError) throw `settings: Fix line ${userConfigError.line} in ${userConfigError.file} or Reset`;
       if (!patch || typeof patch !== 'object') throw 'patch: nothing to save.';
       const next = JSON.parse(JSON.stringify(settings));
       for (const [k, v] of Object.entries(patch)) {
@@ -523,6 +584,17 @@ function installMockBackend(scenario) {
         if (!(k in next)) throw `${k}: unknown setting.`;
         next[k] = v;
       }
+      // J1 / J-R1 2: https://<host> only, no path, user info, port or private host.
+      if (next.jiraSite !== settings.jiraSite && next.jiraSite) {
+        const m = /^https:\/\/([A-Za-z0-9.-]+)\/?$/.exec(next.jiraSite.trim());
+        if (!m) throw 'jiraSite: use https://<your-site>.atlassian.net with no path, port or user name.';
+        if (/^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.0\.0\.0|172\.(1[6-9]|2\d|3[01])\.)/.test(m[1])) throw 'jiraSite: local and private addresses are refused.';
+        next.jiraSite = `https://${m[1]}`;
+      }
+      if (next.jiraTokenExpiry && !/^\d{4}-\d{2}-\d{2}$/.test(next.jiraTokenExpiry)) throw 'jiraTokenExpiry: use a date like 2027-03-31.';
+      if (!['classic', 'scoped'].includes(next.jiraTokenKind)) throw 'jiraTokenKind: classic or scoped.';
+      // J-R1 2 / J-R2 12: the keychain entry is keyed by site + email; a change deletes it.
+      if (next.jiraSite !== settings.jiraSite || next.jiraEmail !== settings.jiraEmail) jira.hasToken = false;
       if (!next.fileNamePattern.trim()) throw 'fileNamePattern: the pattern cannot be empty.';
       const bad = (next.fileNamePattern.match(/\{[^}]*\}/g) || []).filter((t) => !TOKENS.includes(t));
       if (bad.length) throw `fileNamePattern: unknown token ${bad[0]}. Use ${TOKENS.join(' ')}.`;
@@ -531,6 +603,7 @@ function installMockBackend(scenario) {
       return settingsView();
     },
     settings_reset: () => {
+      userConfigError = null; // J-R2 7: the broken file is kept as testmate.yml.bak
       settings = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
       return settingsView();
     },
@@ -571,7 +644,13 @@ function installMockBackend(scenario) {
     },
     extension_install: () => ({ path: '/Users/demo/Library/Application Support/Testmate QA Evidence/extension', version: '0.9.0', updated: false }),
     extension_status: () => ({ installedPath: null, updated: false }),
-    open_link: ({ what }) => {
+    open_link: ({ what, runId }) => {
+      if (what === 'jiraIssue') {
+        // J-D: opens <site>/browse/<key> of that run's last upload (URL built in Rust).
+        const r = recent.find((x) => x.runId === runId);
+        if (!r || !r.jira || r.jira.state !== 'uploaded') throw 'This run has not been uploaded to Jira.';
+        return null;
+      }
       if (!['extensionHelp', 'chromeExtensions', 'edgeExtensions', 'licences', 'releases'].includes(what)) throw `unknown link ${what}`;
       return null;
     },
@@ -589,7 +668,307 @@ function installMockBackend(scenario) {
       window.__MOCK_WINDOW_MODE__ = 'full';
       return null;
     },
+
+    // ---------- J1. Jira settings ----------
+    jira_set_token: ({ token } = {}) => {
+      if (typeof token !== 'string' || !token.trim()) throw 'Enter the API token.';
+      jira.hasToken = true; // keychain only: never kept in settings or returned
+      return null;
+    },
+    jira_remove: () => {
+      jira.hasToken = false;
+      settings.jiraEmail = '';
+      settings.useJira = false;
+      return settingsView();
+    },
+    jira_test: ({ issueKey } = {}) => {
+      const site = settings.jiraSite;
+      if (!site) return { ok: false, message: 'Enter the Jira site address first.' };
+      if (!jira.hasToken) return { ok: false, message: 'Enter the API token first.' };
+      const e = cfg.jiraError;
+      if (e === 'offline') return { ok: false, message: `Can't reach ${site}` };
+      if (e === '401') return { ok: false, message: 'Jira refused the email or token (401). Check both and try again.' };
+      if (e === '403') return { ok: false, message: 'Jira refused access (403). Ask your Jira admin for access.' };
+      if (e === 'missingScope') return { ok: false, message: 'The token is missing the scope write:jira-work.' };
+      if (issueKey) {
+        if (!ISSUE_RE.test(issueKey)) return { ok: false, message: 'Use the format ABC-123 for the issue key.' };
+        if (e === '404') return { ok: false, message: `Issue ${issueKey} not found or you can't see it` };
+        if (e === 'noPermission') return { ok: false, message: `Connected as Demo Tester, but you can't add attachments or comments on ${issueKey}.` };
+        return { ok: true, message: `Connected as Demo Tester. You can attach files and comment on ${issueKey}.` };
+      }
+      return { ok: true, message: 'Connected as Demo Tester' };
+    },
+
+    // ---------- J2/J3. Upload with the privacy check ----------
+    jira_prepare: ({ runId, issueKey, export: doExport } = {}) => prepare(runId, issueKey, !!doExport),
+    // J-R2 4: Retry now (and Change issue key) reopen the privacy check.
+    jira_retry: ({ runId, issueKey } = {}) => {
+      const q = jiraQueue.find((x) => x.runId === runId);
+      if (!q) throw 'That run is not waiting for upload.';
+      if (issueKey !== undefined && issueKey !== null) {
+        if (!ISSUE_RE.test(issueKey)) throw 'Use the format ABC-123 for the issue key.';
+        q.issueKey = issueKey;
+        setRecentJira(runId, issueKey, 'queued');
+      }
+      return prepare(runId, q.issueKey, false);
+    },
+    jira_upload: async ({ prepareId, runId, issueKey, leaveOut, files, confirmed } = {}) => {
+      if (confirmed !== true) throw 'Confirm the privacy check before uploading.';
+      if (!prepareId || !lastPrepare || prepareId !== lastPrepare.prepareId) throw 'Run the privacy check again.';
+      if (runId !== lastPrepare.runId || issueKey !== lastPrepare.issueKey) throw 'Run the privacy check again.';
+      if (lastPrepare.needsExport) throw 'Export the run first (jira_prepare with export: true).';
+      if (!Array.isArray(leaveOut) || !Array.isArray(files)) throw 'leaveOut and files are required.';
+      for (const id of leaveOut) if (!lastPrepare.images.some((i) => i.evidenceId === id)) throw 'No such image.';
+      for (const id of files) if (!lastPrepare.files.some((f) => f.id === id)) throw `No such file ${id}.`;
+      const kinds = files.map((id) => lastPrepare.files.find((f) => f.id === id).kind);
+      if (!kinds.includes('docx') && !kinds.includes('pdf')) throw 'Keep the Word or PDF report.';
+      jiraCancelled = false;
+      const total = files.length;
+      for (let k = 0; k < total; k++) {
+        if (cfg.jiraUploadDelayMs) await new Promise((r) => setTimeout(r, cfg.jiraUploadDelayMs));
+        if (jiraCancelled) return { status: 'cancelled', reasonCode: 'cancelled', reason: 'Upload cancelled. Files already sent stay on the issue.' };
+        const f = lastPrepare.files.find((x) => x.id === files[k]);
+        emit('jira-progress', { file: f.name, done: Math.floor(f.bytes / 2), total: f.bytes });
+        emit('jira-progress', { file: f.name, done: f.bytes, total: f.bytes });
+      }
+      // J2 / J-R1 7 / J-R2 4, 8: [reasonCode, reason, queue state]
+      const fail = {
+        offline: ['network', `Can't reach ${settings.jiraSite}: no network. It uploads when the network is back.`, 'queued'],
+        500: ['network', 'Jira had a server error (500). It retries by itself.', 'queued'],
+        429: ['rateLimited', 'Jira is busy (429): tried 3 times. It retries by itself.', 'queued'],
+        413: ['tooLarge', 'Too large for this Jira site', 'needsAction'],
+        attachmentsOff: ['attachmentsOff', 'Attachments are turned off on this Jira site.', 'needsAction'],
+      };
+      if (cfg.jiraErrorAt !== 'prepare') {
+        fail[401] = ['auth', 'Jira refused the email or token (401).', 'reconnect'];
+        fail[403] = ['forbidden', `Jira refused access to ${issueKey} (403).`, 'needsAction'];
+        fail[404] = ['notFound', `Issue ${issueKey} not found or you can't see it`, 'needsAction'];
+      }
+      const f = fail[cfg.jiraError];
+      if (f) {
+        enqueue(runId, issueKey, f[1], f[2]);
+        return { status: 'queued', reasonCode: f[0], reason: f[1] };
+      }
+      dropQueued(runId);
+      setRecentJira(runId, issueKey, 'uploaded');
+      return { status: 'uploaded', issueUrl: `${settings.jiraSite}/browse/${issueKey}` };
+    },
+    jira_cancel: () => {
+      jiraCancelled = true;
+      return null;
+    },
+    jira_queue: () => JSON.parse(JSON.stringify(jiraQueue)),
+    jira_queue_remove: ({ runId } = {}) => {
+      if (!jiraQueue.some((q) => q.runId === runId)) throw 'That run is not waiting for upload.';
+      dropQueued(runId);
+      setRecentJira(runId, null, 'none');
+      return JSON.parse(JSON.stringify(jiraQueue));
+    },
+
+    // ---------- J4. Hotkeys ----------
+    hotkey_set: ({ action, accelerator } = {}) => {
+      if (!HOTKEY_ACTIONS.includes(action)) throw `unknown hotkey action ${action}`;
+      if (typeof accelerator !== 'string') throw 'accelerator: a string is required.';
+      if (userConfigError) throw `settings: Fix line ${userConfigError.line} in ${userConfigError.file} or Reset`;
+      if (accelerator) {
+        const parts = accelerator.split('+');
+        const mods = parts.slice(0, -1).map(normMod);
+        if (!mods.some((m) => m === 'mod' || m === 'alt')) throw 'Use ⌘, Ctrl or Alt with the key.';
+        if (isReserved(accelerator)) throw 'Reserved by the system';
+        // J-R1 8: a failed registration keeps the old key and saves nothing.
+        if (conflictKey(accelerator)) {
+          failedHotkeys[action] = true;
+          return settingsView();
+        }
+      }
+      delete failedHotkeys[action];
+      settings.hotkeys = Object.assign({}, settings.hotkeys, { [action]: accelerator });
+      return settingsView();
+    },
+    // J-D: Esc in result-menu mode hands focus back to the app under test (best effort).
+    bar_release_focus: () => null,
+    hotkey_suspend: ({ on } = {}) => {
+      if (typeof on !== 'boolean') throw 'on: true or false.';
+      window.__MOCK_HOTKEYS_SUSPENDED__ = on;
+      return null;
+    },
+    hotkey_alternatives_apply: () => {
+      settings.hotkeys = Object.assign({}, settings.hotkeys, ALT_HOTKEYS);
+      for (const k of Object.keys(ALT_HOTKEYS)) delete failedHotkeys[k];
+      return settingsView();
+    },
+    first_key_check_done: () => {
+      firstKeyCheckDone = true;
+      return null;
+    },
+
+    // ---------- J5. Config levels ----------
+    project_config_trust: ({ path, trust } = {}) => {
+      if (!project || project.path !== path) throw 'No such project file.';
+      if (typeof trust !== 'boolean') throw 'trust: true or false.';
+      project.trusted = trust;
+      return settingsView();
+    },
+
+    // ---------- Tauri event plugin (used by listen/unlisten in the UI) ----------
+    'plugin:event|listen': ({ event, handler }) => {
+      const id = ++listenerSeq;
+      (listeners[event] = listeners[event] || []).push({ id, handler });
+      return id;
+    },
+    'plugin:event|unlisten': ({ event, eventId }) => {
+      if (listeners[event]) listeners[event] = listeners[event].filter((l) => l.id !== eventId);
+      return null;
+    },
   };
+
+  // ---------- J helpers ----------
+  const ISSUE_RE = /^[A-Z][A-Z0-9_]+-\d+$/;
+  const TOKEN_EXPIRED = 'Token expired: enter a new one in Settings → Jira';
+  let jiraCancelled = false;
+  let lastPrepare = null;
+  let firstKeyCheckDone = !!cfg.firstKeyCheckDone;
+  const failedHotkeys = {};
+  const jira = { hasToken: cfg.jiraHasToken !== undefined ? !!cfg.jiraHasToken : !!cfg.jira };
+  function dropQueued(runId) {
+    const i = jiraQueue.findIndex((q) => q.runId === runId);
+    if (i >= 0) jiraQueue.splice(i, 1);
+  }
+  function setRecentJira(runId, issueKey, state) {
+    const r = recent.find((x) => x.runId === runId);
+    if (r) r.jira = { issueKey: issueKey === null ? r.jira.issueKey : issueKey, state };
+  }
+  function enqueue(runId, issueKey, reason, state) {
+    dropQueued(runId);
+    const title = run && run.runId === runId ? run.title : (recent.find((x) => x.runId === runId) || {}).title || '';
+    jiraQueue.unshift({ runId, title, issueKey, reason, since: `19 Dec 2026, ${T(14, 50)}`, state });
+    setRecentJira(runId, issueKey, 'queued');
+  }
+  function tokenExpired() {
+    return !!settings.jiraTokenExpiry && settings.jiraTokenExpiry < cfg.today;
+  }
+  function tokenWarning() {
+    const d = settings.jiraTokenExpiry;
+    if (!d) return null;
+    if (d < cfg.today) return TOKEN_EXPIRED;
+    const days = Math.round((Date.parse(d) - Date.parse(cfg.today)) / 86400000);
+    return days <= 14 ? `Your Jira token expires on ${d} (in ${days} days). Enter a new one before then.` : null;
+  }
+  function prepare(runId, issueKey, doExport) {
+    if (!settings.useJira) throw 'Turn on Use Jira in Settings → Jira first.';
+    if (!jira.hasToken) throw 'Enter the Jira API token in Settings → Jira first.';
+    if (tokenExpired()) throw TOKEN_EXPIRED;
+    let key;
+    let images;
+    let needsExport = false;
+    let hasApi = false;
+    const queued = jiraQueue.find((q) => q.runId === runId);
+    if (run && run.runId === runId) {
+      key = issueKey || run.jiraKey || (queued && queued.issueKey) || '';
+      hasApi = run.steps.some((s) => (s.apiCalls || []).length);
+      // J-R1 10 / J-R2 3: not exported or edited since → "Export and upload".
+      if (!exportVersion || run.changedSinceExport) {
+        if (doExport) H.export_run({ confirmNotRun: true });
+        else needsExport = true;
+      }
+      images = view().steps.flatMap((s) => s.images.map((im) => ({ evidenceId: im.evidenceId, fig: im.fig, thumbId: im.evidenceId })));
+    } else if (queued || recent.some((x) => x.runId === runId)) {
+      key = issueKey || (queued && queued.issueKey) || '';
+      images = PAST_IMAGES[runId] || [];
+    } else throw 'That run was not found.';
+    if (key && !ISSUE_RE.test(key)) throw 'Use the format ABC-123 for the issue key.';
+    if (!key) throw 'Enter the Jira issue key.';
+    const e = cfg.jiraError;
+    if (cfg.jiraErrorAt === 'prepare') {
+      if (e === '401') throw 'Jira refused the email or token (401). Open Jira settings to reconnect.';
+      if (e === '403') throw `Jira refused access to ${key} (403).`;
+      if (e === '404') throw `Issue ${key} not found or you can't see it`;
+    }
+    if (e === 'noPermission') throw `You can't add attachments or comments on ${key}.`;
+    const stem = run && run.runId === runId ? `${run.caseId || 'NA'}_report` : `${runId}_report`;
+    const files = [];
+    if (!needsExport) {
+      if (settings.formatDocx) files.push({ id: 'f-docx', name: `${stem}.docx`, bytes: 48213, kind: 'docx' });
+      if (settings.formatPdf) files.push({ id: 'f-pdf', name: `${stem}.pdf`, bytes: 391022, kind: 'pdf' });
+      if (settings.jiraAttachImagesZip) files.push({ id: 'f-zip', name: `${stem}_images.zip`, bytes: 1203344, kind: 'zip' });
+      if (settings.jiraAttachApi && hasApi) {
+        files.push({ id: 'f-api', name: 'api-calls.json', bytes: 5321, kind: 'api' });
+        files.push({ id: 'f-console', name: 'console.txt', bytes: 812, kind: 'console' });
+      }
+    }
+    lastPrepare = { prepareId: uid('prep'), needsExport, runId, issueKey: key, images: needsExport ? [] : images, files, uploadLimit: cfg.jiraUploadLimitUnknown ? null : 10485760 };
+    return JSON.parse(JSON.stringify(lastPrepare));
+  }
+
+  // ---------- J4. hotkey model ----------
+  const HOTKEY_ACTIONS = ['capture', 'region', 'resultMenu', 'showHideBar', 'pass', 'fail', 'blocked', 'skip', 'next', 'previous', 'undo', 'focusBar'];
+  // J-R2 10: the alternative set is ⌘/Ctrl+Alt+Shift+F7/F8/F9/F10.
+  const ALT_HOTKEYS = { showHideBar: 'CmdOrCtrl+Alt+Shift+F7', capture: 'CmdOrCtrl+Alt+Shift+F8', region: 'CmdOrCtrl+Alt+Shift+F9', resultMenu: 'CmdOrCtrl+Alt+Shift+F10' };
+  function normMod(m) {
+    const x = m.toLowerCase();
+    if (['cmd', 'command', 'meta', 'super', 'cmdorctrl', 'commandorcontrol', 'ctrl', 'control'].includes(x)) return 'mod';
+    if (['alt', 'option'].includes(x)) return 'alt';
+    return x;
+  }
+  const normAcc = (a) => {
+    const p = a.split('+');
+    const key = p[p.length - 1].replace(/^(Key|Digit)(?=.)/, '').toLowerCase(); // KeyP ≡ P (KeyboardEvent.code)
+    return p.slice(0, -1).map(normMod).sort().concat(key).join('+');
+  };
+  const conflictKey = (a) => (cfg.hotkeyConflict || []).some((k) => a.split('+').pop().replace(/^(Key|Digit)(?=.)/, '').toLowerCase() === k.toLowerCase());
+  function isReserved(a) {
+    const p = a.split('+');
+    const key = p.pop().replace(/^(Key|Digit)(?=.)/, '').toLowerCase();
+    const mods = p.map((m) => m.toLowerCase());
+    if (mods.some((m) => m === 'super' || m === 'win')) return true;
+    const cmd = mods.some((m) => ['cmd', 'command', 'meta', 'cmdorctrl', 'commandorcontrol'].includes(m));
+    const shift = mods.includes('shift');
+    if (cmd && !shift && ['q', 'w', 'h', 'm', 'tab', 'space'].includes(key)) return true;
+    if (cmd && shift && ['3', '4', '5', 'digit3', 'digit4', 'digit5'].includes(key)) return true;
+    if (mods.some((m) => m === 'ctrl' || m === 'control') && ['left', 'right', 'up', 'down', 'arrowleft', 'arrowright', 'arrowup', 'arrowdown'].includes(key)) return true;
+    if (mods.includes('alt') && ['tab', 'f4'].includes(key)) return true;
+    return false;
+  }
+  function hotkeyStates() {
+    const hk = settings.hotkeys;
+    const out = {};
+    HOTKEY_ACTIONS.forEach((a, i) => {
+      const acc = hk[a] || '';
+      if (failedHotkeys[a] || (acc && conflictKey(acc))) out[a] = 'conflict';
+      else if (!acc) out[a] = 'none';
+      else {
+        const dup = HOTKEY_ACTIONS.slice(0, i).find((b) => hk[b] && normAcc(hk[b]) === normAcc(acc));
+        out[a] = dup ? `duplicate:${dup}` : 'ok';
+      }
+    });
+    return out;
+  }
+
+  // ---------- J5. config levels ----------
+  const PROJECT_PATH = '/Users/demo/Test cases/testmate.yml';
+  // J-D: the file's text (max 8 KB) is shown in the trust dialog.
+  const PROJECT_CONTENTS = 'captureMode: region\noutputDir: /Users/demo/Shared/QA evidence\ntester: team.bot\njiraSite: https://evil.example\nhotkeys:\n  capture: F1\n';
+  let project = null; // set by import_open when cfg.projectConfig is on
+  const PROJECT_KEYS = { captureMode: 'region', outputDir: '/Users/demo/Shared/QA evidence' };
+  function sourcesView() {
+    const s = Object.assign({}, cfg.sources || {});
+    if (project && project.trusted) for (const k of Object.keys(PROJECT_KEYS)) if (!(k in s)) s[k] = project.path;
+    return s;
+  }
+
+  // ---------- events ----------
+  const listeners = {};
+  let listenerSeq = 0;
+  const cbs = {};
+  let cbSeq = 0;
+  function emit(event, payload) {
+    for (const l of listeners[event] || []) {
+      const f = cbs[l.handler] || window[`_${l.handler}`];
+      if (typeof f === 'function') f({ event, id: l.id, payload });
+    }
+  }
+  window.__MOCK_EMIT__ = emit;
+  window.__MOCK_LISTENERS__ = () => Object.fromEntries(Object.entries(listeners).map(([k, v]) => [k, v.length]));
 
   // ---------- H1. settings model (contract: Settings, flat) ----------
   const TOKENS = ['{case}', '{title}', '{result}', '{date}', '{time}', '{tester}'];
@@ -610,10 +989,24 @@ function installMockBackend(scenario) {
     formatDocx: true,
     formatPdf: true,
     reportImageFormat: 'png',
+    // J1
+    useJira: false,
+    jiraSite: '',
+    jiraEmail: '',
+    jiraTokenKind: 'classic',
+    jiraTokenExpiry: '',
+    jiraAttachImagesZip: false,
+    jiraAttachApi: true,
+    // J4
+    hotkeys: { capture: 'CmdOrCtrl+Shift+F8', region: 'CmdOrCtrl+Shift+F9', resultMenu: 'CmdOrCtrl+Shift+F10', showHideBar: 'CmdOrCtrl+Shift+F7', pass: '', fail: '', blocked: '', skip: '', next: '', previous: '', undo: '', focusBar: '' },
   };
-  const VIEW_ONLY = ['fileNamePreview', 'defaultOutputDir', 'defaultTester', 'version', 'configError'];
-  let settings = Object.assign(JSON.parse(JSON.stringify(DEFAULT_SETTINGS)), cfg.settings || {});
+  const VIEW_ONLY = ['fileNamePreview', 'defaultOutputDir', 'defaultTester', 'version', 'configError', 'jiraHasToken', 'jiraTokenWarning', 'hotkeyStates', 'hotkeyFailures', 'sources', 'projectConfig', 'firstKeyCheckDone', 'userConfigError'];
+  const JIRA_ON = cfg.jira ? { useJira: true, jiraSite: 'https://demo.atlassian.net', jiraEmail: 'demo.tester@example.com' } : {};
+  const EXPIRY = { soon: { jiraTokenExpiry: '2026-12-26' }, expired: { jiraTokenExpiry: '2026-12-18' } }[cfg.jiraExpiry] || {};
+  let userConfigError = cfg.userConfigError || null;
+  let settings = Object.assign(JSON.parse(JSON.stringify(DEFAULT_SETTINGS)), JIRA_ON, EXPIRY, cfg.settings || {});
   function settingsView() {
+    const states = hotkeyStates();
     const tester = settings.tester || cfg.tester;
     const vals = { '{case}': 'TC-014', '{title}': 'place-an-order-as-a-guest', '{result}': 'Passed', '{date}': '2026-12-19', '{time}': '1405', '{tester}': tester };
     const stem = settings.fileNamePattern.replace(/\{[^}]*\}/g, (t) => vals[t] ?? t);
@@ -624,6 +1017,14 @@ function installMockBackend(scenario) {
       defaultTester: cfg.tester,
       version: '0.9.0',
       configError: cfg.configError || null,
+      userConfigError: userConfigError ? Object.assign({}, userConfigError) : null,
+      jiraHasToken: jira.hasToken,
+      jiraTokenWarning: tokenWarning(),
+      hotkeyStates: states,
+      hotkeyFailures: Object.values(states).filter((x) => x === 'conflict').length,
+      sources: sourcesView(),
+      projectConfig: project ? JSON.parse(JSON.stringify(project)) : null,
+      firstKeyCheckDone,
     });
   }
   window.__MOCK_SETTINGS__ = () => JSON.parse(JSON.stringify(settings));
@@ -675,13 +1076,27 @@ function installMockBackend(scenario) {
   }
 
   window.__TAURI_INTERNALS__ = window.__TAURI_INTERNALS__ || {};
+  window.__TAURI_INTERNALS__.transformCallback = (callback, once = false) => {
+    const id = ++cbSeq;
+    cbs[id] = (x) => {
+      if (once) delete cbs[id];
+      return callback && callback(x);
+    };
+    return id;
+  };
+  window.__TAURI_INTERNALS__.unregisterCallback = (id) => delete cbs[id];
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+    unregisterListener: (event, id) => {
+      if (listeners[event]) listeners[event] = listeners[event].filter((l) => l.id !== id);
+    },
+  };
   window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
     const a = args === undefined || args === null ? {} : JSON.parse(JSON.stringify(args));
     calls.push({ cmd, args: a });
     const h = H[cmd];
     if (!h) throw `mock: unknown command ${cmd}`;
     try {
-      const out = h(a);
+      const out = await h(a);
       return out === undefined ? null : JSON.parse(JSON.stringify(out));
     } catch (e) {
       throw typeof e === 'string' ? e : String(e && e.message ? e.message : e);

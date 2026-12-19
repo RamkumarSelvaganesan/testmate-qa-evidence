@@ -8,9 +8,14 @@
 // advanceOnPass, stamp, stampPosition, outputDir, folderLayout ("dateCase" |
 // "caseDate" | "flat"), fileNamePattern, fileNamePreview, formatDocx,
 // formatPdf, reportImageFormat ("png" | "jpeg90"), version, configError.
+// Spec J: useJira, jiraSite, jiraEmail, jiraTokenKind, jiraTokenExpiry,
+// jiraAttachImagesZip, jiraAttachApi; read-only jiraHasToken, jiraTokenWarning,
+// hotkeys, hotkeyStates, hotkeyFailures, sources { key: path }, projectConfig
+// { path, trusted, ignoredKeys } | null, userConfigError { file, line, message } | null.
 
-import { invoke, $, el, button } from './dom.js';
+import { invoke, $, el, button, modalKeys, onEsc } from './dom.js';
 import { openExtensionGuide } from './extension.js';
+import { initHotkeys, renderHotkeys } from './hotkeys.js';
 
 let ctx = null;      // { show, showError, toast, back, openPrecheck }
 let settings = null;
@@ -32,14 +37,23 @@ export async function loadTheme() {
   }
 }
 
+/** The latest Settings view (fetched again), or the cached one when that fails. */
+export async function fetchSettings() {
+  try { settings = await invoke('settings_get'); } catch { /* keep the cached view */ }
+  return settings;
+}
+export const currentSettings = () => settings;
+
 // ---------- open and render ----------
 
 export async function openSettings(tab = 'general') {
   ctx.show('settings');
   selectTab(tab, false);
+  $('jira-test-result').textContent = '';
   try {
     settings = await invoke('settings_get');
     render();
+    checkProjectTrust(settings);
   } catch (e) {
     ctx.showError(e);
   }
@@ -51,6 +65,11 @@ function render() {
   const s = settings;
   if (!s) return;
   applyTheme(s.theme);
+  // Undo the last render's override and lock states; renderLevels sets them again.
+  for (const n of $('settings').querySelectorAll('[data-overridden], [data-locked]')) {
+    n.disabled = false;
+    delete n.dataset.locked;
+  }
   for (const input of $('settings').querySelectorAll('[data-key]')) {
     const v = s[input.dataset.key];
     if (input.type === 'radio') input.checked = input.value === v;
@@ -76,6 +95,152 @@ function render() {
   $('settings-config-error').textContent = s.configError
     ? `${s.configError} The app started with default settings; saving a change writes a fresh file.`
     : '';
+  renderJira(s);
+  renderHotkeys(s);
+  renderLevels(s);
+}
+
+// ---------- config levels (spec J5, J-R2 item 7) ----------
+
+// Where a hint goes for a key: under its labelled field or its group.
+function holderOf(input) {
+  return input.closest('fieldset.f') ?? input.closest('label.f, label.check, .f') ?? input.parentElement;
+}
+
+function renderLevels(s) {
+  const root = $('settings');
+  for (const h of root.querySelectorAll('.override-hint')) h.remove();
+  for (const n of root.querySelectorAll('[data-overridden]')) {
+    delete n.dataset.overridden;
+    if (n.dataset.desc) n.setAttribute('aria-describedby', n.dataset.desc);
+    else n.removeAttribute('aria-describedby');
+  }
+  const sources = s.sources ?? {};
+  for (const [key, path] of Object.entries(sources)) {
+    const inputs = [...root.querySelectorAll(`[data-key="${CSS.escape(key)}"]`)];
+    if (!inputs.length) continue;
+    const hint = el('span', 'hint override-hint', `Overridden by ${path}`);
+    hint.id = `override-${key}`;
+    holderOf(inputs[0]).append(hint);
+    for (const i of inputs) {
+      i.disabled = true;
+      i.dataset.overridden = '1';
+      i.dataset.desc = i.getAttribute('aria-describedby') ?? '';
+      i.setAttribute('aria-describedby', `${i.dataset.desc} ${hint.id}`.trim());
+    }
+  }
+  const pc = s.projectConfig;
+  $('settings-project').hidden = !pc;
+  $('settings-project-text').textContent = !pc ? ''
+    : pc.trusted === false ? `Project settings file ignored: ${pc.path}`
+      : `Project settings file in use: ${pc.path}. Values it sets are marked below.`;
+  const ignored = pc?.ignoredKeys ?? [];
+  $('settings-project-ignored').hidden = !ignored.length;
+  $('settings-project-ignored').textContent = ignored.length
+    ? `Ignored there (only your own settings can set them): ${ignored.join(', ')}` : '';
+  // A user file that failed to parse is never overwritten: only Reset works.
+  const ue = s.userConfigError;
+  $('settings-user-error').hidden = !ue;
+  $('settings-user-error').textContent = ue
+    ? `Fix line ${ue.line} in ${ue.file} or Reset.${ue.message ? ` ${ue.message}` : ''}` : '';
+  root.classList.toggle('locked', !!ue);
+  if (ue) {
+    for (const n of root.querySelectorAll('.pane input, .pane select, .pane button')) {
+      if (n.disabled || ['settings-reset', 'reset-yes', 'reset-no'].includes(n.id) || n.closest('#pane-about')) continue;
+      n.disabled = true;
+      n.dataset.locked = '1';
+    }
+  }
+}
+
+// First use of a project file asks once (spec J5).
+let trustAsked = '';
+export function checkProjectTrust(s) {
+  const pc = s?.projectConfig;
+  if (!pc || pc.trusted !== null || trustAsked === pc.path || !$('trust-modal').hidden) return;
+  trustAsked = pc.path;
+  trustOpener = document.activeElement;
+  $('trust-path').textContent = pc.path;
+  $('trust-contents').textContent = pc.contents ?? '';
+  $('trust-contents').hidden = !pc.contents;
+  const ignored = pc.ignoredKeys ?? [];
+  $('trust-ignored').hidden = !ignored.length;
+  $('trust-ignored').textContent = ignored.length ? `It can't set these, so they are ignored: ${ignored.join(', ')}.` : '';
+  $('trust-error').textContent = '';
+  $('trust-modal').hidden = false;
+  $('trust-ignore').focus();
+}
+
+let trustOpener = null;
+async function answerTrust(trust) {
+  try {
+    settings = await invoke('project_config_trust', { path: trustAsked, trust });
+    $('trust-modal').hidden = true;
+    if (!$('settings').hidden) render();
+    trustOpener?.focus?.();
+  } catch (e) {
+    $('trust-error').textContent = String(e);
+  }
+}
+
+// ---------- Jira tab (spec J1) ----------
+
+function renderJira(s) {
+  if (!('useJira' in s)) return;
+  const warn = s.jiraTokenWarning;
+  $('jira-warning').hidden = !warn;
+  $('jira-warning').textContent = warn ?? '';
+  $('jira-token-state').textContent = s.jiraHasToken ? '✓ Token saved' : 'No token saved';
+  $('jira-token-state').classList.toggle('none', !s.jiraHasToken);
+  $('jira-token').placeholder = s.jiraHasToken ? 'Paste a new token to replace it' : 'Paste your API token';
+  $('jira-remove').disabled = !s.jiraHasToken && !s.jiraEmail;
+  $('jira-scopes').hidden = s.jiraTokenKind !== 'scoped';
+}
+
+function wireJira() {
+  $('jira-token-save').addEventListener('click', async () => {
+    const token = $('jira-token').value.trim();
+    fieldError('jiraToken', '');
+    if (!token) { fieldError('jiraToken', 'Paste the token first.'); $('jira-token').focus(); return; }
+    try {
+      await invoke('jira_set_token', { token });
+      $('jira-token').value = '';
+      settings = await invoke('settings_get');
+      render();
+      $('jira-token-state').textContent = '✓ Token saved';
+    } catch (e) {
+      fieldError('jiraToken', String(e?.message ?? e));
+    }
+  });
+  $('jira-token').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); $('jira-token-save').click(); } });
+  $('jira-test').addEventListener('click', async () => {
+    const b = $('jira-test');
+    const issueKey = $('jira-check-issue').value.trim().toUpperCase();
+    b.disabled = true;
+    $('jira-test-result').className = 'msg';
+    $('jira-test-result').textContent = 'Testing…';
+    try {
+      const r = await invoke('jira_test', issueKey ? { issueKey } : {});
+      $('jira-test-result').className = `msg ${r?.ok ? 'ok' : 'bad'}`;
+      $('jira-test-result').textContent = `${r?.ok ? '✓ ' : ''}${r?.message ?? ''}`;
+    } catch (e) {
+      $('jira-test-result').className = 'msg bad';
+      $('jira-test-result').textContent = String(e?.message ?? e);
+    }
+    b.disabled = false;
+  });
+  $('jira-remove').addEventListener('click', () => { $('jira-remove-confirm').hidden = false; $('jira-remove-no').focus(); });
+  $('jira-remove-no').addEventListener('click', () => { $('jira-remove-confirm').hidden = true; $('jira-remove').focus(); });
+  onEsc($('jira-remove-confirm'), () => $('jira-remove-no').click());
+  $('jira-remove-yes').addEventListener('click', async () => {
+    try {
+      settings = await invoke('jira_remove');
+      $('jira-remove-confirm').hidden = true;
+      $('jira-test-result').textContent = 'Jira credentials removed.';
+      render();
+      $('jira-use').focus();
+    } catch (e) { ctx.showError(e); }
+  });
 }
 
 // ---------- save as you go ----------
@@ -145,7 +310,7 @@ function wire() {
   });
   // Text fields also save while typing, so the file name preview stays live.
   root.addEventListener('input', (ev) => {
-    const input = ev.target.closest('input[data-key]:not([type=radio]):not([type=checkbox])');
+    const input = ev.target.closest('input[data-key]:not([type=radio]):not([type=checkbox]):not([data-live=off])');
     if (!input) return;
     const key = input.dataset.key;
     clearTimeout(timers.get(key));
@@ -170,7 +335,7 @@ function wire() {
   $('settings-back').addEventListener('click', () => ctx.back());
   $('settings-reset').addEventListener('click', () => { $('reset-confirm').hidden = false; $('reset-no').focus(); });
   $('reset-no').addEventListener('click', () => { $('reset-confirm').hidden = true; $('settings-reset').focus(); });
-  $('reset-confirm').addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); $('reset-no').click(); } });
+  onEsc($('reset-confirm'), () => $('reset-no').click());
   $('reset-yes').addEventListener('click', async () => {
     try {
       settings = await invoke('settings_reset');
@@ -198,6 +363,11 @@ function wire() {
   $('about-licences').addEventListener('click', () => invoke('open_link', { what: 'licences' }).catch(ctx.showError));
   $('about-releases').addEventListener('click', () => invoke('open_link', { what: 'releases' }).catch(ctx.showError));
   wireBrowsers();
+  wireJira();
+  $('trust-yes').addEventListener('click', () => answerTrust(true));
+  $('trust-ignore').addEventListener('click', () => answerTrust(false));
+  // Esc decides nothing: the file is not used until trusted, and it asks again next time.
+  modalKeys($('trust-modal'), () => { $('trust-modal').hidden = true; trustOpener?.focus?.(); });
 }
 
 function selectTab(name, focus) {
@@ -277,4 +447,5 @@ function renderBrowsers(list) {
 export function initSettings(c) {
   ctx = c;
   wire();
+  initHotkeys({ view: () => settings, setView: (v) => { if (v) { settings = v; render(); } }, showError: (e) => ctx.showError(e) });
 }

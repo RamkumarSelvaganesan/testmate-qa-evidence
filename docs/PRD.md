@@ -499,7 +499,7 @@ Safety rules for config files:
 - The first time a project file is used, Testmate shows its contents and asks the tester to trust it.
 - Settings always writes to the user file. Values in a `--config` file can be marked `locked: true` (v1.1); locked values win and show as locked.
 
-Default file:
+Default file (shown nested for reading; the app reads and writes the same keys flat, e.g. `captureMode`, `fileNamePattern`: spec J5):
 
 ```yaml
 output:

@@ -75,6 +75,26 @@
       </section>
     </div>
 
+    <div class="note warn confirm" id="home-hotkey-banner" role="status" hidden>
+      <span id="home-hotkey-text"></span>
+      <button type="button" class="btn small" id="home-hotkey-settings">Open Settings</button>
+    </div>
+    <div class="note warn confirm" id="home-jira-warning" role="status" hidden>
+      <span id="home-jira-warning-text"></span>
+      <button type="button" class="btn small" id="home-jira-settings">Jira settings</button>
+    </div>
+
+    <section class="card pad stack" id="key-check" aria-labelledby="key-check-h" hidden>
+      <h2 id="key-check-h">Check the Capture key</h2>
+      <p id="key-check-text" role="status" aria-live="polite"></p>
+      <div class="actions" id="key-check-alt" hidden>
+        <span class="grow" id="key-check-alt-text"></span>
+        <button type="button" class="btn primary small" id="key-check-use">Use these</button>
+        <button type="button" class="btn small" id="key-check-later">Keep and set later</button>
+      </div>
+      <div class="actions" id="key-check-ok" hidden><button type="button" class="btn small" id="key-check-close">Done</button></div>
+    </section>
+
     <p class="msg" id="home-msg" role="status" aria-live="polite"></p>
     <p class="error" role="alert"></p>
 
@@ -109,6 +129,11 @@
       </div>
     </header>
     <p class="note bad" id="settings-config-error" hidden></p>
+    <p class="note bad" id="settings-user-error" role="alert" hidden></p>
+    <div class="notice stack" id="settings-project" hidden>
+      <span id="settings-project-text"></span>
+      <span class="hint" id="settings-project-ignored" hidden></span>
+    </div>
     <p class="error" role="alert"></p>
 
     <div class="settings-layout">
@@ -117,6 +142,7 @@
         <button type="button" role="tab" id="tab-capture" aria-controls="pane-capture" aria-selected="false" tabindex="-1">Capture</button>
         <button type="button" role="tab" id="tab-output" aria-controls="pane-output" aria-selected="false" tabindex="-1">Output and reports</button>
         <button type="button" role="tab" id="tab-api" aria-controls="pane-api" aria-selected="false" tabindex="-1">API evidence</button>
+        <button type="button" role="tab" id="tab-jira" aria-controls="pane-jira" aria-selected="false" tabindex="-1">Jira</button>
         <button type="button" role="tab" id="tab-about" aria-controls="pane-about" aria-selected="false" tabindex="-1">About</button>
       </div>
 
@@ -175,6 +201,12 @@
             <option value="bottomRight">Bottom right</option>
           </select>
         </label>
+        <div class="stack" id="hotkeys-box">
+          <h3 class="h3" id="hotkeys-h">Hotkeys</h3>
+          <p class="hint" id="hotkeys-help">Record, then press the keys with ⌘, Ctrl or Alt. Esc cancels.</p>
+          <ul class="list bordered" id="hotkey-list" aria-labelledby="hotkeys-h" aria-describedby="hotkeys-help"></ul>
+          <p class="sr-only" id="hk-live" role="status" aria-live="polite"></p>
+        </div>
       </section>
 
       <section class="card pad stack pane" role="tabpanel" id="pane-output" aria-labelledby="tab-output" hidden>
@@ -223,6 +255,67 @@
         <p class="msg" id="browser-msg" role="status" aria-live="polite"></p>
         <p class="notice" id="ext-updated" role="status" hidden>Extension updated — click <b>Reload</b> on chrome://extensions (or edge://extensions).</p>
         <div class="actions"><button type="button" class="btn primary small" id="ext-install">Install browser extension</button><button type="button" class="btn small" id="ext-howto">How to install the extension</button></div>
+      </section>
+
+      <section class="card pad stack pane" role="tabpanel" id="pane-jira" aria-labelledby="tab-jira" hidden>
+        <h2>Jira</h2>
+        <p class="sub">Upload a finished run to its Jira issue: the report as attachments and one comment. Jira Cloud only.</p>
+        <p class="note warn" id="jira-warning" role="status" hidden></p>
+        <label class="check"><input type="checkbox" data-key="useJira" id="jira-use"> Use Jira</label>
+        <label class="f">Site URL
+          <input data-key="jiraSite" data-live="off" id="jira-site" type="url" placeholder="https://your-team.atlassian.net" spellcheck="false" autocomplete="off">
+          <span class="field-error" data-for="jiraSite"></span>
+        </label>
+        <label class="f">Email
+          <input data-key="jiraEmail" data-live="off" id="jira-email" type="email" spellcheck="false" autocomplete="off">
+          <span class="field-error" data-for="jiraEmail"></span>
+        </label>
+        <fieldset class="f radios">
+          <legend>Token type</legend>
+          <label><input type="radio" name="jiraTokenKind" data-key="jiraTokenKind" value="classic"> Classic token</label>
+          <label><input type="radio" name="jiraTokenKind" data-key="jiraTokenKind" value="scoped"> Scoped token</label>
+          <span class="hint" id="jira-scopes">A scoped token needs read:jira-user, read:jira-work and write:jira-work.</span>
+        </fieldset>
+        <div class="f">
+          <label for="jira-token">API token</label>
+          <div class="actions nowrap">
+            <input id="jira-token" class="grow" type="password" autocomplete="off" spellcheck="false" aria-describedby="jira-token-state jira-token-help">
+            <button type="button" class="btn small" id="jira-token-save">Save token</button>
+          </div>
+          <span class="hint" id="jira-token-help">Kept in the system keychain and never shown again.</span>
+          <span class="saved left" id="jira-token-state" role="status" aria-live="polite"></span>
+          <span class="field-error" data-for="jiraToken"></span>
+        </div>
+        <label class="f">Token expiry date (optional)
+          <input data-key="jiraTokenExpiry" id="jira-expiry" type="date">
+          <span class="hint">You get a warning 14 days before.</span>
+          <span class="field-error" data-for="jiraTokenExpiry"></span>
+        </label>
+        <fieldset class="f">
+          <legend>Attach</legend>
+          <label class="check"><input type="checkbox" checked disabled id="jira-attach-report"> Report <span class="hint">(the formats you export)</span></label>
+          <label class="check"><input type="checkbox" data-key="jiraAttachImagesZip"> Images as a zip</label>
+          <label class="check"><input type="checkbox" data-key="jiraAttachApi"> API and console files, when present</label>
+        </fieldset>
+        <div class="f">
+          <label for="jira-check-issue">Check issue (optional)</label>
+          <div class="actions nowrap">
+            <input id="jira-check-issue" placeholder="e.g. QA-1423" autocomplete="off" spellcheck="false" aria-describedby="jira-check-help">
+            <button type="button" class="btn small" id="jira-test">Test connection</button>
+          </div>
+          <span class="hint" id="jira-check-help">With an issue key, the test also checks you can attach files and comment there.</span>
+        </div>
+        <p class="msg" id="jira-test-result" role="status" aria-live="polite"></p>
+        <div class="stack reset-box">
+          <div class="actions"><button type="button" class="btn small danger" id="jira-remove">Remove Jira credentials</button></div>
+          <div class="del-confirm" id="jira-remove-confirm" hidden>
+            <p class="q">Remove the token from the keychain and clear the email? Jira upload turns off.</p>
+            <div class="actions">
+              <button type="button" class="btn small danger-fill" id="jira-remove-yes">Remove</button>
+              <button type="button" class="btn small" id="jira-remove-no">Cancel</button>
+            </div>
+          </div>
+        </div>
       </section>
 
       <section class="card pad stack pane" role="tabpanel" id="pane-about" aria-labelledby="tab-about" hidden>
@@ -336,6 +429,7 @@
     </form>
 
     <p class="error" role="alert"></p>
+    <p class="keys-hint" id="bar-keys" role="status" aria-live="polite" hidden>Result keys: P Pass · F Fail · B Blocked · K Skip · N Next · ← → · U Undo · Esc done</p>
     <div class="perm" id="bar-perm" role="alert" hidden>
       <span id="bar-perm-text"></span>
       <button type="button" id="open-precheck">Open pre-check</button>
@@ -413,6 +507,7 @@
       <div class="actions">
         <button type="button" class="btn" id="review-back" hidden>Back to run</button>
         <button type="button" class="btn" id="review-continue">Continue testing</button>
+        <button type="button" class="btn" id="review-jira" hidden aria-describedby="review-jira-off">Upload to Jira</button>
         <button type="button" class="btn primary" id="export">Export report</button>
       </div>
     </header>
@@ -437,6 +532,7 @@
       </div>
     </div>
 
+    <p class="hint" id="review-jira-off" hidden>Token expired: enter a new one in Settings → Jira.</p>
     <p class="msg" id="review-msg" role="status" aria-live="polite"></p>
     <p class="error" role="alert"></p>
 
@@ -447,7 +543,7 @@
   <main id="done" class="screen" hidden aria-labelledby="done-title">
     <section class="card pad stack center">
       <h1 id="done-title" tabindex="-1">Report saved</h1>
-      <p class="sub">Saved on this computer only. Nothing was uploaded.</p>
+      <p class="sub" id="done-sub">Saved on this computer only. Nothing was uploaded.</p>
       <div class="actions center"><span class="chip" id="done-chip"></span><span class="hint" id="done-version"></span></div>
       <dl class="kv">
         <dt>Report (PDF)</dt><dd id="done-report"></dd>
@@ -457,7 +553,9 @@
         <button type="button" class="btn primary" id="open-report">Open report</button>
         <button type="button" class="btn" id="open-folder">Open folder</button>
         <button type="button" class="btn" id="done-review">Review and edit</button>
+        <button type="button" class="btn" id="done-jira" hidden aria-describedby="done-jira-off">Upload to Jira</button>
       </div>
+      <p class="hint" id="done-jira-off" hidden>Token expired: enter a new one in Settings → Jira.</p>
       <div class="actions center">
         <button type="button" class="btn" id="retest" hidden>Start a retest</button>
         <button type="button" class="btn" id="home-btn">Back to Home</button>
@@ -488,6 +586,80 @@
       <p class="modal-error" role="alert" id="ext-error"></p>
       <div class="actions end"><button type="button" class="btn primary" id="ext-done">Done</button></div>
     </div>
+  </div>
+
+  <!-- Jira issue key (spec J2) -->
+  <div class="modal-bg" id="jira-key-modal" hidden>
+    <form class="modal card pad stack" id="jira-key-form" role="dialog" aria-modal="true" aria-labelledby="jira-key-title" novalidate>
+      <h2 id="jira-key-title">Which Jira issue?</h2>
+      <label class="f">Jira issue key<input id="jira-key-input" placeholder="e.g. QA-1423" autocomplete="off" spellcheck="false" aria-describedby="jira-key-error"></label>
+      <p class="modal-error" id="jira-key-error" role="alert"></p>
+      <div class="actions end">
+        <button type="button" class="btn" id="jira-key-cancel">Cancel</button>
+        <button type="submit" class="btn primary" id="jira-key-ok">Continue</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Privacy check before upload (spec J3) -->
+  <div class="modal-bg" id="privacy-modal" hidden>
+    <section class="modal wide card pad stack" role="dialog" aria-modal="true" aria-labelledby="privacy-title" aria-describedby="privacy-sub">
+      <h2 id="privacy-title">Check before upload</h2>
+      <p class="sub" id="privacy-sub"></p>
+      <p class="hint" id="privacy-status" role="status" aria-live="polite"></p>
+      <div class="stack" id="privacy-body" hidden>
+        <h3 class="h3" id="privacy-images-h">Images</h3>
+        <ul class="pv-grid" id="privacy-images" aria-labelledby="privacy-images-h"></ul>
+        <h3 class="h3" id="privacy-files-h">Files</h3>
+        <ul class="list bordered" id="privacy-files" aria-labelledby="privacy-files-h"></ul>
+        <p class="hint" id="privacy-total" aria-live="polite"></p>
+        <p class="hint" id="privacy-limit"></p>
+        <label class="check pv-confirm"><input type="checkbox" id="privacy-confirm"> I checked for personal data</label>
+      </div>
+      <p class="modal-error" id="privacy-error" role="alert"></p>
+      <div class="actions end">
+        <button type="button" class="btn" id="privacy-settings" hidden>Open Jira settings</button>
+        <button type="button" class="btn" id="privacy-cancel">Cancel</button>
+        <button type="button" class="btn primary" id="privacy-export" hidden>Export and upload</button>
+        <button type="button" class="btn primary" id="privacy-upload" disabled>Upload</button>
+      </div>
+    </section>
+  </div>
+
+  <!-- Upload progress and result (spec J2) -->
+  <div class="modal-bg" id="jira-progress-modal" hidden>
+    <section class="modal card pad stack" role="dialog" aria-modal="true" aria-labelledby="jira-progress-title" aria-describedby="jira-progress-text">
+      <h2 id="jira-progress-title">Uploading</h2>
+      <ul class="pg-list" id="jira-progress-list" aria-label="Files"></ul>
+      <p id="jira-progress-text" role="status" aria-live="polite"></p>
+      <p class="hint" id="jira-progress-detail"></p>
+      <div class="actions nowrap" id="jira-result-url-row" hidden>
+        <output class="path grow mono" id="jira-result-url" aria-label="Issue link"></output>
+        <button type="button" class="btn small primary" id="jira-open-issue">Open in Jira</button>
+        <button type="button" class="btn small" id="jira-copy-link">Copy link</button>
+      </div>
+      <div class="actions end">
+        <button type="button" class="btn" id="jira-progress-settings" hidden>Open Jira settings</button>
+        <button type="button" class="btn" id="jira-cancel">Cancel</button>
+        <button type="button" class="btn primary" id="jira-progress-close" hidden>Done</button>
+      </div>
+    </section>
+  </div>
+
+  <!-- Project settings file trust (spec J5) -->
+  <div class="modal-bg" id="trust-modal" hidden>
+    <section class="modal card pad stack" role="dialog" aria-modal="true" aria-labelledby="trust-title" aria-describedby="trust-body">
+      <h2 id="trust-title">Use this project's settings?</h2>
+      <p class="sub" id="trust-body">A settings file sits next to your test cases. It can change capture, output and report settings for these runs.</p>
+      <output class="path mono" id="trust-path"></output>
+      <pre class="code-block" id="trust-contents" tabindex="0" aria-label="Contents of the file" hidden></pre>
+      <p class="hint" id="trust-ignored" hidden></p>
+      <p class="modal-error" id="trust-error" role="alert"></p>
+      <div class="actions end">
+        <button type="button" class="btn" id="trust-ignore">Ignore it</button>
+        <button type="button" class="btn primary" id="trust-yes">Trust this file</button>
+      </div>
+    </section>
   </div>
 </body>
 </html>

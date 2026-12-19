@@ -211,3 +211,54 @@ Commands:
 - `regionMode`: `"draw"` (default) | `"fixed"`.
 - `fixedRegion`: `{ displayId, x, y, w, h, scale }` | `null`. Written by the backend after the first capture in `fixed` mode; the UI only sends `null` ("Draw again").
 - `run_capture` with no `mode` follows Settings; `mode: "region"` always draws and leaves `fixedRegion` unchanged.
+
+## Section J: Jira, privacy check, hotkeys, config levels
+
+Settings view additions (flat):
+- `useJira` bool, `jiraSite` string, `jiraEmail` string, `jiraTokenExpiry` "YYYY-MM-DD" | "", `jiraAttachImagesZip` bool, `jiraAttachApi` bool.
+- Read-only view fields: `jiraHasToken` bool, `jiraTokenWarning` string | null.
+- `hotkeys` { capture, region, resultMenu, showHideBar, pass, fail, blocked, skip, next, previous, undo, focusBar }, with Tauri accelerator strings, "" = none.
+- `hotkeyStates` { <action>: "ok" | "conflict" | "duplicate:<action>" | "none" } (read-only).
+- `sources` { <key>: <path> } (read-only): only keys whose value comes from a level above the user file.
+- `projectConfig` { path, trusted: bool | null, ignoredKeys: [string] } | null (read-only).
+
+Commands:
+- `jira_set_token {token}` → (). Stores it in the keychain. Empty refused.
+- `jira_remove` → SettingsView. Deletes the token, clears the email, sets useJira false.
+- `jira_test` → { ok: bool, message } ("Connected as …" or the reason).
+- `jira_prepare {runId, issueKey?}` → { issueKey, images: [{evidenceId, fig, thumbId}], files: [{id, name, bytes, kind: "docx"|"pdf"|"zip"|"api"|"console"}], uploadLimit } or the error string (issue missing, no permission, attachments off, not exported yet).
+- `jira_upload {runId, issueKey, leaveOut: [evidenceId], files: [fileId], confirmed: true}` → { status: "uploaded" | "queued", issueUrl?, reason? }. Refused without `confirmed`. Emits `jira-progress` {file, done, total}.
+- `jira_cancel` → ().
+- `jira_queue` → [{runId, title, issueKey, reason, since}].
+- `jira_retry {runId}` → same as `jira_prepare` (the UI then shows the privacy check and calls `jira_upload`).
+- Recent runs items gain `jira`: { issueKey, state: "uploaded" | "queued" | "none" }.
+- `hotkey_set {action, accelerator}` → SettingsView (accelerator "" clears). A failed registration is saved with state "conflict".
+- `hotkey_suspend {on}` → () while Record is listening, so the keys being recorded do not fire.
+- `project_config_trust {path, trust: bool}` → SettingsView.
+- Events to the UI: `hotkey` {action} for pass/fail/blocked/skip/next/previous/undo/focusBar/resultMenu (capture, region and showHideBar act in Rust).
+
+Section J, review round 1 changes (see spec J-R1):
+- View adds `jiraTokenKind` ("classic" | "scoped") and `firstKeyCheckDone` bool.
+- `jira_test {issueKey?}`.
+- `jira_prepare` → adds `prepareId`, `needsExport` bool (true: the UI labels the button "Export and upload"; jira_prepare then exports first).
+- `jira_upload {prepareId, ...}`: `prepareId` is required.
+- `jira_queue` items carry `state`: "queued" | "needsCheck" | "reconnect".
+- New `jira_queue_remove {runId}`.
+- `hotkey_set` on failure: the old key is kept, the row state is `conflict`, and nothing is saved.
+- `hotkey_suspend` auto-ends after 10 s or on blur.
+- New `hotkey_alternatives_apply` → SettingsView (the alternative set). New `first_key_check_done` → ().
+- New event `hotkey-check` {ok: true} when the Capture key arrives during the first-launch check.
+
+Section J, review round 2 changes (see spec J-R2):
+- `jira_prepare {runId, issueKey?, export?}` → `{prepareId, needsExport, issueKey, images, files, uploadLimit|null}`.
+- `jira_queue` item `state` adds `"needsAction"`.
+- `jira_retry {runId, issueKey?}`.
+- `jira_upload` → `{status: "uploaded"|"queued"|"cancelled", reasonCode?, reason?, issueUrl?}`.
+- View adds `hotkeyFailures` (number, for the Home banner) and `userConfigError` ({file, line, message} | null; while set, `settings_set` is refused with "settings: Fix line N in <file> or Reset").
+
+Section J, after the UI build (manager decisions):
+- `open_link {what: "jiraIssue", runId}` opens `<site>/browse/<key>` for that run's last upload. The URL is built in Rust.
+- `bar_release_focus` → (): Esc in result-menu mode hands focus back to the app under test. Best effort.
+- `projectConfig.contents`: the file's text (max 8 KB) for the trust dialog.
+- Token expired: the UI works it out from `jiraTokenExpiry`; no extra flag.
+- `jira-progress` {file, done, total}: `done` and `total` are bytes of the current file.

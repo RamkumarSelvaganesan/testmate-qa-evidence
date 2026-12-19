@@ -105,6 +105,14 @@ pub enum EventKind {
         category: Option<BlockedCategory>,
     },
     DisplayChanged,
+    /// A report version was uploaded to a Jira issue (spec J2 step 5).
+    JiraUploaded {
+        issue_key: String,
+        report_version: u32,
+        attachment_ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        comment_id: Option<String>,
+    },
     /// An event type added by a later version. Replay skips it and counts
     /// it (`Recovered::unknown_events`), so older builds still open the run.
     #[serde(other)]

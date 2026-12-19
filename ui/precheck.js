@@ -2,7 +2,7 @@
 // with textContent, never as HTML.
 
 import { openExtensionGuide } from './extension.js';
-import { invoke, $, el } from './dom.js';
+import { invoke, $, el, button } from './dom.js';
 
 const NEED = {
   required: 'Required',
@@ -88,10 +88,8 @@ function renderRow(row) {
   li.append(chip, body, need);
 
   if (hasFix(row)) {
-    const b = el('button', 'btn small primary', FIX_LABEL[check.fix.kind] ?? 'Fix');
-    b.type = 'button';
-    b.setAttribute('aria-label', `${b.textContent}: ${check.title}`);
-    b.addEventListener('click', () => fix(check.id, b));
+    const label = FIX_LABEL[check.fix.kind] ?? 'Fix';
+    const b = button(label, 'btn small primary', () => fix(check.id, b), `${label}: ${check.title}`);
     li.append(b);
   }
   // A quiet second fix, e.g. "Reset permission" when macOS keeps a stale
@@ -99,10 +97,7 @@ function renderRow(row) {
   const second = row.secondaryFix ?? check.secondaryFix;
   if (second && !isPassed(status) && second.kind !== 'help') {
     const label = second.label ?? ACTION_LABEL[second.action] ?? FIX_LABEL[second.kind] ?? 'Fix';
-    const b2 = el('button', 'btn small quiet', label);
-    b2.type = 'button';
-    b2.setAttribute('aria-label', `${label}: ${check.title}`);
-    b2.addEventListener('click', () => fix(check.id, b2, true));
+    const b2 = button(label, 'btn small quiet', () => fix(check.id, b2, true), `${label}: ${check.title}`);
     li.append(b2);
     li.classList.add('two-fix');
   }

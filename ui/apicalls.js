@@ -9,7 +9,7 @@
 //   api_attach { stepId, callIds, console: boolean } → RunView
 // ApiCall = { id, method, url, status (0 = network error), durationMs, at, failed }
 
-import { invoke, $, el } from './dom.js';
+import { invoke, $, el, button } from './dom.js';
 
 let ctx = null;            // { getRun, setRun, currentStep, toast, showError, openHowTo }
 let calls = [];
@@ -158,11 +158,8 @@ function checkbox(ids, label) {
 function callRow(c, groupKey) {
   const li = el('li', `api-row${groupKey ? ' in-group' : ''}`);
   const label = `${c.method} ${c.url}, ${c.status || 'network error'}`;
-  const url = el('button', 'api-url', pathOf(c.url));
-  url.type = 'button';
+  const url = button(pathOf(c.url), 'api-url', () => preview(c), `Preview ${label}`);
   url.title = `${c.url}\nPreview (masked)`;
-  url.setAttribute('aria-label', `Preview ${label}`);
-  url.addEventListener('click', () => preview(c));
   li.append(checkbox([c.id], `Attach ${label}`), el('span', 'api-m', c.method), url, statusCell(c), el('span', 'api-t', c.at ?? ''));
   return li;
 }
@@ -170,11 +167,9 @@ function callRow(c, groupKey) {
 function groupRow(key, list) {
   const c = list[0];
   const li = el('li', 'api-row group');
-  const url = el('button', 'api-url', pathOf(c.url));
-  url.type = 'button';
+  const url = button(pathOf(c.url), 'api-url', () => { expanded.add(key); renderList(); },
+    `${c.method} ${pathOf(c.url)}, ${list.length} calls. Show each`);
   url.setAttribute('aria-expanded', 'false');
-  url.setAttribute('aria-label', `${c.method} ${pathOf(c.url)}, ${list.length} calls. Show each`);
-  url.addEventListener('click', () => { expanded.add(key); renderList(); });
   li.append(checkbox(list.map((x) => x.id), `Attach all ${list.length} calls to ${c.method} ${pathOf(c.url)}`),
     el('span', 'api-m', c.method), url, el('span', 'api-n', `×${list.length}`), statusCell(c), el('span', 'api-t', list[0].at ?? ''));
   return li;

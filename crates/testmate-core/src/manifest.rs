@@ -17,6 +17,10 @@ pub const MANIFEST_VERSION: u32 = 1;
 pub struct FileEntry {
     pub sha256: String,
     pub bytes: u64,
+    /// Left out at the pre-upload privacy check (spec J3): kept locally,
+    /// never sent to Jira, and not shown in this report version.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub excluded_from_upload: bool,
 }
 
 /// An image removed in Review: not copied, but its original checksum is kept.
@@ -74,6 +78,7 @@ mod tests {
                 FileEntry {
                     sha256: "00".repeat(32),
                     bytes: 1,
+                    excluded_from_upload: f.ends_with(".png"),
                 },
             );
         }
@@ -82,6 +87,7 @@ mod tests {
         let z = json.find("z.pdf").unwrap();
         assert!(a < z);
         assert!(json.contains("\"runId\""));
+        assert_eq!(json.matches("excludedFromUpload").count(), 1, "only when true");
         assert_eq!(serde_json::from_str::<Manifest>(&json).unwrap(), m);
     }
 }

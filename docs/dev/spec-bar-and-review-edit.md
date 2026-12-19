@@ -300,3 +300,130 @@ Store publishing, the page-hook fallback, WebSocket/SSE, HAR export and device e
 - The saved box shows as "Saved region: W × H px"; **Draw again** clears it, so the next capture draws and keeps a new one.
 - If the display, scaling or resolution changed so the box no longer fits, the overlay opens again and the new box replaces the old one.
 - ⋯ → Region ("Capture region once") always draws a one-off box and never changes the saved one.
+
+## J. Jira upload (M9), privacy check (M10), hotkeys (M4), config levels (M11)
+
+Owner request 19 Dec: build all remaining Must features except M12 (signing). PO decisions below follow the PRD (Jira integration, Hotkeys, Settings tabs, Config files); where the PRD is silent the decision is marked **Decision**.
+
+### J1. Settings → Jira tab (Cloud only)
+- Fields: Use Jira (off) · Site URL (`https://…`, required; anything not https is refused) · Email · API token · Token expiry date (optional) · Attach: Report (Word+PDF, always) / Images zip (off) / API and console files (on when present).
+- **The token lives in the OS keychain** (macOS Keychain, Windows Credential Manager; `keyring` crate, free). It is never written to testmate.yml, never logged, never sent to the UI: the UI sees `hasToken: true/false` and can only set or remove it.
+- Expiry: a warning on the Jira tab and on Home 14 days before the entered date; expired → upload is off with "Token expired: enter a new one".
+- **Test connection**: GET `/rest/api/3/myself` → "Connected as <displayName>". 401/403 → the reason in the tab. No network → "Can't reach <site>".
+- **Remove Jira credentials** (confirm) deletes the token from the keychain and clears email.
+- `jira.*` keys are read only from the user file or `--config` (never a project file, J4).
+
+### J2. Upload a run (M9)
+- Where: Done screen and Review show **Upload to Jira** when Use Jira is on. Recent runs on Home show a "Not uploaded" chip for queued runs with **Retry now**.
+- Issue key: the case's Jira column, or Run setup's "Jira issue key"; if empty, the upload dialog asks for it (pattern `[A-Z][A-Z0-9_]+-\d+`).
+- Before the privacy check: GET issue (exists), GET `/rest/api/3/mypermissions?issueKey=…&permissions=CREATE_ATTACHMENTS,ADD_COMMENTS`, GET `/rest/api/3/attachment/meta` (enabled, uploadLimit). Any failure shows its reason and stops; nothing is sent.
+- Then the privacy check (J3); then upload:
+  1. If any image is left out: export a new report version without it (a "Removed before upload" placeholder in its place); the manifest marks it `excludedFromUpload: true`.
+  2. Idempotency: GET the issue's comments and attachments; skip files already attached with the same name; skip the comment if one already contains `testmate-run:<uuid>` for this report version.
+  3. Attach as multipart POST `/rest/api/3/issue/{key}/attachments` with `X-Atlassian-Token: no-check`.
+  4. One ADF comment: overall result, counts per status, tester, date, environment (OS, app version), file names, manifest SHA-256, `testmate-run:<uuid>`; a later upload's comment names the version it replaces. Old attachments are never deleted.
+  5. A new `JiraUploaded {issueKey, reportVersion, attachmentIds, commentId}` event in session.jsonl.
+- Failures: no network / 5xx → queued ("Not uploaded", the reason, auto-retry when the network is back, Retry now); 429 → wait `Retry-After` + jitter (max 3 tries) then queue; 401/403 → open Settings → Jira with the reason; 404 → "Issue <key> not found or you can't see it"; 413 or over `uploadLimit` → PDF only, then report images as JPEG, then queue with "Too large for this Jira site".
+- **Decision:** the automatic retry sends exactly the file set confirmed in the privacy check for that queued item; **Retry now** opens the privacy check again (AC-M10.3). The queue lives in `<app data>/jira-queue.json` and survives restarts.
+- Progress: a modal with per-file progress and Cancel (cancel stops before the next request; a partial upload is completed idempotently by the next try).
+
+### J3. Pre-upload privacy check (M10)
+- A modal listing every image as a thumbnail with a **Leave out** toggle, and every file (Word report, PDF report, images zip if on, API calls, console) as a row with a toggle and its size.
+- "I checked for personal data" checkbox; **Upload** stays disabled until it is ticked; changing any toggle clears the tick.
+- Runs before every outbound call: Upload and Retry now.
+- Leaving out every report file is refused ("Keep the Word or PDF report").
+
+### J4. Hotkeys (M4)
+- Settings → Capture gets a **Hotkeys** list, one row per action: Capture (⌘⇧F8), Region (⌘⇧F9), Result menu (⌘⇧F10), Show or hide bar (⌘⇧F7), and unassigned Pass, Fail, Blocked, Skip, Next, Previous, Undo, Focus bar. Each row: the key, **Record**, **Clear**, and a state: OK / "Used by another app" / "Same as <action>".
+- Record: press a combination with at least one of ⌘/Ctrl/Alt plus a key (Shift alone is not enough; Esc cancels). The change registers at once; a failed registration keeps the row with the conflict state and the old key stays unregistered.
+- Region key captures a region (using the region setting from H2b). Result menu shows the bar with focus; inside it P Pass, F Fail, B Blocked, K Skip, N Next, ←/→ previous/next, U Undo, Esc returns focus to the app under test.
+- Pass/Fail/Blocked/Skip from a hotkey follow the same rules as the bar (Fail/Blocked open the Fail panel).
+- Stored as `hotkeys: {capture, region, resultMenu, showHideBar, pass, fail, blocked, skip, next, previous, undo, focusBar}` ("" = none).
+- AC-M04.3: the pre-check's existing hotkey row stays; no extra first-launch key test (**Decision**: the pre-check row already registers the Capture key and reports a conflict).
+
+### J5. Config levels (M11)
+- Levels, highest first: `--config <path>` · `testmate.yml` next to the loaded test-case file · the user file · defaults. Merged key by key.
+- **Decision:** files keep the flat keys Settings already writes (`captureMode`, `fileNamePattern`, …); the PRD's nested example is documentation only.
+- A project file may set only output, capture, report and import keys (`captureMode`, `regionMode`, `captureScreen`, `stamp*`, `outputDir`, `folderLayout`, `fileNamePattern`, `format*`, `reportImageFormat`, `advanceOnPass`). Other keys in it are ignored and listed in a notice. `fixedRegion` and `hotkeys` are user-only.
+- First use of a project file: a dialog shows its contents and asks **Trust this file** / **Ignore it**; the answer is remembered per file path + SHA-256 (a changed file asks again).
+- Settings shows "Overridden by <path>" under a value set by a higher level, and that control is disabled. Settings always writes the user file.
+
+### J-R1. Review round 1 amendments (19 Dec; these override J1–J5 where they differ)
+1. **AC-M04.3 restored.** First launch, after the pre-check: "Press ⌘⇧F8 once to check the Capture key". If nothing arrives in 10 s, offer the alternative set ⌘/Ctrl+Alt+Shift+F8/F9/F10 with **Use these** / **Keep and set later**. Done once, remembered.
+2. **Token safety.**
+   - The keychain entry is keyed by site+email. Changing the site or email clears `jiraHasToken`.
+   - The site must be `https://<host>` with no path, user info or port.
+   - HTTP redirects are off.
+   - Hosts that resolve to loopback, private, link-local or unspecified addresses are refused.
+   - rustls only; no certificate overrides.
+   - The token is sent only to the configured site, or to the gateway in item 3.
+3. **Scoped tokens.**
+   - Option "Scoped token" uses `https://api.atlassian.com/ex/jira/{cloudId}`.
+   - The cloudId is read from `<site>/_edge/tenant_info` at Test or first use, and stored. Classic tokens use the site.
+   - View field `jiraTokenKind: "classic" | "scoped"`.
+4. **The automatic retry amends the PRD:** it resends only the file set confirmed for that queue item. A changed run (new export) drops the item back to "Needs check", and Retry now always reopens the check.
+5. Leaving out an api or console file re-exports the report without that appendix entry.
+6. **Idempotency.**
+   - Page through comments to the end (`GET /issue/{key}/comment?startAt=…`).
+   - Read attachments with `GET /issue/{key}?fields=attachment`.
+   - The marker is `testmate-run:<uuid> v<N>`, where N is the report version.
+   - Files match on name and size.
+7. **Errors (AC-M09.N1).**
+   - 401, 403, 404 and 413 all keep the item queued with its reason.
+   - After an interactive upload, 401/403 offers **Open Jira settings**. A background 401/403 never opens anything: the item shows **Reconnect**.
+   - An expired token shows Reconnect.
+8. **Hotkey registration failure:** the old key stays registered, the row shows "Used by another app", and nothing is saved. `hotkey_set` returns the view with that row's state `conflict` and the old accelerator.
+9. **Record.**
+   - Uses `KeyboardEvent.code` (the physical key) and shows the layout's label.
+   - Refused with "Reserved by the system": ⌘Q/W/H/M/Tab/Space, ⌘⇧3/4/5, Ctrl+arrows, Alt+Tab, Alt+F4 and any Win key.
+   - `hotkey_suspend` ends by itself after 10 s or when the window loses focus.
+10. **Not exported, or edited since export:** the button reads **Export and upload**. It exports a new version first, then runs the privacy check.
+11. **Config errors and trust.** A YAML syntax error in any level gives defaults for that level plus a notice with the file and line (AC-M11.N1). Trust answers are stored in the user data folder (`trusted-configs.json`), never in the project file.
+12. **Jira API details.**
+    - The multipart field is `file`.
+    - Read `permissions.<KEY>.havePermission`.
+    - The ADF body is `{type:"doc",version:1,content:[{type:"paragraph",content:[{type:"text",text:…}]}…]}` with no empty text nodes.
+13. **Corrections.**
+    - J1 cross-reference: "never a project file, J5".
+    - J1 Attach "Report": the formats exported (Settings → Formats), not "always Word+PDF".
+14. **Contract additions.**
+    - `jira_prepare` returns `prepareId`, and `jira_upload` requires it.
+    - New `jira_queue_remove {runId}`.
+    - Deleting a run removes its queue item.
+15. **macOS conflicts:** shown when registration fails. "Used by another app" can't be detected for every case on macOS, and that is noted in the test plan.
+16. **Test connection** also runs `mypermissions` on an issue key typed into the optional "Check issue" field on the Jira tab.
+
+### J-R2. Review round 2 amendments (19 Dec; override J and J-R1 where they differ)
+1. **TLS on company networks (EC-9.13):** rustls with `rustls-platform-verifier`, so the OS certificate store is used and TLS-inspecting proxies work. The system proxy and PAC are honoured. No per-site certificate overrides.
+2. **Test-only base URL:** in debug and test builds only, `TESTMATE_JIRA_TEST_BASE` may point at `http://127.0.0.1:<port>` for the mock-Jira contract tests. It is compiled out of release builds (`cfg(any(test, debug_assertions))`).
+3. **Exporting before upload:**
+   - `jira_prepare {runId, issueKey?, export?: bool}`.
+   - With `needsExport` and no `export` flag, it returns `needsExport: true` and no files.
+   - With `export: true`, it exports a new version first.
+   - The old "not exported yet" error is removed.
+4. **Queue state `needsAction`** covers 403, 404, 413 and attachments being off. It is never retried automatically. Actions: Retry now, Change issue key, Remove. `jira_retry {runId, issueKey?}`.
+5. **Attachment limit and the 401 quirk:**
+   - A failure or 302 from `/attachment/meta` means "limit unknown", not a stop.
+   - File sizes are checked against a known limit before sending.
+   - A 401 on the attachment POST after `/myself` passed is treated as too large (JRACLOUD-75756).
+6. **AC-M04.N1 at startup:** a Home banner "N hotkeys could not be set" with **Open Settings**.
+7. **A user file that failed to parse is never overwritten.** Settings changes are blocked with "Fix line N in <file> or Reset". Reset first writes `testmate.yml.bak`.
+8. **`jira_upload` result:**
+   - Adds `reasonCode`: `network | rateLimited | auth | forbidden | notFound | tooLarge | attachmentsOff | cancelled`.
+   - `status` may be `"cancelled"`.
+9. **Scoped tokens need** `read:jira-user`, `read:jira-work` and `write:jira-work`. The help text lists them, and Test names a missing scope when Jira reports it.
+10. **First-key check:**
+    - During the check, the Capture key only emits `hotkey-check` and takes no screenshot.
+    - The alternative set is ⌘/Ctrl+Alt+Shift+F7/F8/F9/F10.
+11. **Comments:**
+    - The comment POST body is `{ "body": <ADF doc> }`.
+    - The marker search joins a comment's text nodes before matching.
+12. Changing the site or email deletes the old keychain entry.
+13. The PRD's default config file is shown in flat keys (updated in docs/PRD.md).
+
+### J-D. Manager decisions after the build (19 Dec)
+- **"Open Jira settings" is offered only for 401** (bad or expired token). A 403 is a permission problem on the issue, so it goes to needsAction (Change issue key / Remove), where Settings can't help.
+- **401/403/404 may come from `jira_prepare` or from `jira_upload`; both are handled.** A failure in prepare stops before the privacy check and queues nothing. A failure in upload queues the item with its state.
+- **The Undo hotkey** does what the bar's Undo does: it removes the last capture of the current step, within the toast's Undo rules.
+- **Expired token:** Upload is disabled with "Token expired: enter a new one in Settings → Jira", and the backend also refuses.
+- **The trust dialog shows `projectConfig.contents`** (up to 8 KB), so the tester sees what they are trusting.

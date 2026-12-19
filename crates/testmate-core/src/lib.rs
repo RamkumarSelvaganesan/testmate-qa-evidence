@@ -9,6 +9,7 @@ pub mod api;
 pub mod eventlog;
 pub mod host;
 pub mod import;
+pub mod jira;
 pub mod manifest;
 pub mod mask;
 pub mod model;

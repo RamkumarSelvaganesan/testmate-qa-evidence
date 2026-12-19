@@ -46,6 +46,15 @@ pub struct ExportInfo {
     pub stem: String,
 }
 
+/// One upload of a report version to Jira (spec J2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JiraUpload {
+    pub issue_key: String,
+    pub report_version: u32,
+    pub attachment_ids: Vec<String>,
+    pub comment_id: Option<String>,
+}
+
 /// A step deleted in Review, kept for the report audit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeletedStep {
@@ -85,6 +94,8 @@ pub struct Run {
     pub reopened_at: Vec<Stamp>,
     /// Steps deleted in Review, oldest first.
     pub deleted_steps: Vec<DeletedStep>,
+    /// Uploads to Jira, oldest first.
+    pub jira_uploads: Vec<JiraUpload>,
     pub last_seq: u64,
 }
 
@@ -131,6 +142,7 @@ impl Run {
             changed_since_export: false,
             reopened_at: Vec::new(),
             deleted_steps: Vec::new(),
+            jira_uploads: Vec::new(),
             last_seq: first.seq,
         };
         for ev in it {
@@ -602,6 +614,17 @@ impl Run {
                     });
                 }
             }
+            EventKind::JiraUploaded {
+                issue_key,
+                report_version,
+                attachment_ids,
+                comment_id,
+            } => self.jira_uploads.push(JiraUpload {
+                issue_key: issue_key.clone(),
+                report_version: *report_version,
+                attachment_ids: attachment_ids.clone(),
+                comment_id: comment_id.clone(),
+            }),
             EventKind::ClockChanged { .. } | EventKind::DisplayChanged | EventKind::Unknown => {}
         }
     }

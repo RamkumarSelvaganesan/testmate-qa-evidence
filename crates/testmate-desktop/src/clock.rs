@@ -9,13 +9,13 @@ use testmate_core::model::Stamp;
 
 /// Clock backed by `SystemTime`, the OS time zone (via chrono) and `Instant`.
 #[derive(Debug, Clone, Copy)]
-pub struct SystemClock {
+pub(crate) struct SystemClock {
     start: Instant,
 }
 
 impl SystemClock {
     /// A clock whose monotonic reading starts at zero now.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         SystemClock { start: Instant::now() }
     }
 }

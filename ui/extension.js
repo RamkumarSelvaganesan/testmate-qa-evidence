@@ -4,7 +4,7 @@
 //   extension_status → { installedPath | null, updated: boolean } (for the "click Reload" note)
 //   open_link { what: "chromeExtensions" | "edgeExtensions" }
 //   open_path { path }
-import { invoke, $ } from './dom.js';
+import { invoke, $, modalKeys } from './dom.js';
 
 let opener = null;
 let path = '';
@@ -43,11 +43,4 @@ $('ext-copy-path').addEventListener('click', () => navigator.clipboard.writeText
   () => err('Could not copy. Select the path above and copy it.')));
 $('ext-open-folder').addEventListener('click', () => invoke('open_path', { path }).catch(err));
 $('ext-done').addEventListener('click', close);
-$('ext-modal').addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape') { ev.preventDefault(); close(); return; }
-  if (ev.key !== 'Tab') return;
-  const items = [...$('ext-modal').querySelectorAll('button:not([disabled])')];
-  const i = items.indexOf(document.activeElement);
-  if (ev.shiftKey && i <= 0) { ev.preventDefault(); items[items.length - 1].focus(); }
-  else if (!ev.shiftKey && i === items.length - 1) { ev.preventDefault(); items[0].focus(); }
-});
+modalKeys($('ext-modal'), close);

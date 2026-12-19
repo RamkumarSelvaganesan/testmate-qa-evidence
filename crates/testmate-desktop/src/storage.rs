@@ -14,7 +14,7 @@ use testmate_core::host::Storage;
 
 /// A storage failure, with the path that failed.
 #[derive(Debug, thiserror::Error)]
-pub enum StorageError {
+pub(crate) enum StorageError {
     #[error("{path}: {source}")]
     Io {
         path: PathBuf,
@@ -35,12 +35,12 @@ fn io_err(path: &Path) -> impl FnOnce(io::Error) -> StorageError + '_ {
 }
 
 /// Lower-case hex SHA-256 of some bytes.
-pub fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
 /// SHA-256 and size of a file, read in chunks.
-pub fn sha256_file(path: &Path) -> io::Result<(String, u64)> {
+pub(crate) fn sha256_file(path: &Path) -> io::Result<(String, u64)> {
     let mut f = File::open(path)?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
@@ -68,7 +68,7 @@ fn hex(bytes: &[u8]) -> String {
 
 /// Make a folder that only this user can read (mode 0700 on Unix, PRD
 /// Output folder and file names: live runs). Fails if it exists.
-pub fn create_private_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
     #[cfg_attr(not(unix), allow(unused_mut))] // `mode` is set on Unix only
     let mut b = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -91,7 +91,7 @@ fn sync_dir(dir: &Path) {
 
 /// Write `bytes` to `dest` through a temp file in the same folder: write,
 /// flush, rename. With `overwrite` false an existing `dest` is an error.
-pub fn write_file_atomic(dest: &Path, bytes: &[u8], overwrite: bool) -> Result<(), StorageError> {
+pub(crate) fn write_file_atomic(dest: &Path, bytes: &[u8], overwrite: bool) -> Result<(), StorageError> {
     let dir = dest
         .parent()
         .ok_or_else(|| StorageError::BadPath(dest.display().to_string()))?;
@@ -124,23 +124,23 @@ pub fn write_file_atomic(dest: &Path, bytes: &[u8], overwrite: bool) -> Result<(
 
 /// The live folder of one run.
 #[derive(Debug, Clone)]
-pub struct FsStorage {
+pub(crate) struct FsStorage {
     root: PathBuf,
 }
 
 impl FsStorage {
     /// Storage rooted at a run folder (which must exist).
-    pub fn new(root: impl Into<PathBuf>) -> Self {
+    pub(crate) fn new(root: impl Into<PathBuf>) -> Self {
         FsStorage { root: root.into() }
     }
 
     /// The run folder.
-    pub fn root(&self) -> &Path {
+    pub(crate) fn root(&self) -> &Path {
         &self.root
     }
 
     /// Resolve a `/`-separated relative path; `..` and absolute paths are refused.
-    pub fn resolve(&self, rel: &str) -> Result<PathBuf, StorageError> {
+    pub(crate) fn resolve(&self, rel: &str) -> Result<PathBuf, StorageError> {
         let p = Path::new(rel);
         if rel.is_empty() || !p.components().all(|c| matches!(c, Component::Normal(_))) {
             return Err(StorageError::BadPath(rel.to_string()));
@@ -150,7 +150,7 @@ impl FsStorage {
 
     /// Capture pipeline (AC-M05.1): hash the bytes, write a temp file, flush,
     /// rename to `rel`. Never overwrites. Returns the SHA-256.
-    pub fn write_new_hashed(&mut self, rel: &str, bytes: &[u8]) -> Result<String, StorageError> {
+    pub(crate) fn write_new_hashed(&mut self, rel: &str, bytes: &[u8]) -> Result<String, StorageError> {
         let sha = sha256_hex(bytes);
         let dest = self.resolve(rel)?;
         write_file_atomic(&dest, bytes, false)?;

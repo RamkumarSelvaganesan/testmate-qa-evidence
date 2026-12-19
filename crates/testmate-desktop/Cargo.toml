@@ -25,24 +25,35 @@ os_info = "3"
 fs4 = "0.13"
 xcap = "0.10"
 sha2 = "0.11"
-docx-rs = "0.4"
+# No `image` feature: reports use Pic::new_with_dimensions, so docx-rs never
+# decodes (its default adds GIF, BMP and TIFF decoders to the binary).
+docx-rs = { version = "0.4", default-features = false }
 printpdf = { version = "0.13", default-features = false, features = ["png", "jpeg"] }
+# printpdf's own PDF layer (same version); the selftest reads exported PDFs
+# with it without decoding their images.
+lopdf = { version = "0.47", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 base64 = "0.23"
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
-trash = "5"
+# Default features minus `jiff` (only used to list Linux trash contents).
+trash = { version = "5", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"] }
 serde_yaml_ng = "0.10"
 ab_glyph = "0.2.33"
 getrandom = "0.3"
 tokio = { version = "1.53.4", features = ["rt", "rt-multi-thread", "net", "io-util", "sync", "time", "macros", "process"] }
 testmate-nm-host = { version = "0.1.0", path = "../testmate-nm-host" }
+# Jira Cloud (spec J, J-R2): rustls with the OS certificate store
+# (rustls-platform-verifier) and the system proxy; ring as the crypto
+# provider (installed at start, see net.rs). No certificate overrides.
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider", "json", "multipart", "query", "system-proxy", "http2", "charset"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# The Jira API token lives only in the OS keychain (macOS Keychain, Windows Credential Manager).
+keyring = { version = "3", features = ["apple-native", "windows-native"] }
 
 [dev-dependencies]
 tempfile = "3"
 
-[target.'cfg(windows)'.dependencies]
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 
 # The desktop crate needs a little FFI (macOS Screen Recording permission),
 # so it cannot use the workspace's `unsafe_code = "forbid"`. Unsafe stays
