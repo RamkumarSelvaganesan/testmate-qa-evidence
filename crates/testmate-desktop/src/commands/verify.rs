@@ -507,7 +507,8 @@ mod tests {
     }
 
     /// Run `f` on another thread; fail if it takes longer than 5 s (a FIFO
-    /// read would block forever).
+    /// read would block forever). Only the Unix FIFO/link tests use it.
+    #[cfg(unix)]
     fn within_5s<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
