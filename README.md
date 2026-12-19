@@ -51,6 +51,7 @@ The full walkthrough, with screenshots, is the [User guide](docs/USER-GUIDE.md).
 ## Documentation
 
 - [User guide](docs/USER-GUIDE.md): every screen, setting, hotkey, troubleshooting and FAQ.
+- [Project status and restart plan](docs/STATUS.md): what is done, what is open, and what to do first when work restarts.
 - [PRD](docs/PRD.md): goals, features (MoSCoW) with build status, release plan, screens, configuration, report layout, security and privacy.
 - [Browser extension install](extension/INSTALL.md), [extension README](extension/README.md) and [protocol](extension/PROTOCOL.md).
 - [CHANGELOG](CHANGELOG.md) and [SECURITY](SECURITY.md).
