@@ -18,6 +18,13 @@ fn usage_error(v: &[&str]) -> String {
     }
 }
 
+/// A `--config` / `config check` path as the parser keeps it: made
+/// absolute. `/t/team.yml` stays as it is on Unix; on Windows it is rooted
+/// but has no drive, so it gets the current drive (`D:\t\team.yml`).
+fn abs(p: &str) -> PathBuf {
+    std::path::absolute(p).unwrap()
+}
+
 fn answer(cmd: &Command) -> (i32, String, String) {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = run_with(cmd, &mut out, &mut err);
@@ -84,7 +91,7 @@ fn every_argument_is_checked_p2_1() {
     assert_eq!(
         mac(&["-psn_0_1", "--config", "/t/team.yml"]),
         Command::Gui {
-            config: Some(PathBuf::from("/t/team.yml"))
+            config: Some(abs("/t/team.yml"))
         }
     );
 }
@@ -95,7 +102,7 @@ fn every_argument_is_checked_p2_1() {
 #[test]
 fn config_flag_forms_f22_3() {
     let want = Command::Gui {
-        config: Some(PathBuf::from("/t/team.yml")),
+        config: Some(abs("/t/team.yml")),
     };
     assert_eq!(mac(&["--config", "/t/team.yml"]), want);
     assert_eq!(mac(&["--config=/t/team.yml"]), want);
@@ -140,10 +147,9 @@ fn verify_help_version_and_empty_f22_4() {
     assert_eq!(mac(&["--verify", "x"]), Command::Verify("x".into()));
     let (code, out, err) = answer(&Command::VerifyHelp);
     assert_eq!(code, 0);
-    assert!(
-        out.starts_with("Usage: ") && out.contains(" verify <run folder>\n"),
-        "{out}"
-    );
+    // Windows shows the `testmate-verify` wrapper, elsewhere `<program> verify`.
+    let verify = verify_command(&program_name(), cfg!(windows));
+    assert!(out.starts_with(&format!("Usage: {verify} <run folder>\n")), "{out}");
     assert!(err.is_empty());
     let (code, out, err) = answer(&mac(&["verify"]));
     assert_eq!((code, out.as_str()), (3, ""));
@@ -272,7 +278,7 @@ fn help_and_version_answer_on_stdout() {
 fn config_check_forms_f22_8() {
     assert_eq!(
         mac(&["config", "check", "/t/team.yml"]),
-        Command::ConfigCheck("/t/team.yml".into())
+        Command::ConfigCheck(abs("/t/team.yml"))
     );
     assert_eq!(mac(&["config", "--help"]), Command::ConfigHelp);
     assert_eq!(mac(&["config", "check", "-h"]), Command::ConfigHelp);
@@ -354,7 +360,13 @@ fn config_check_file_problems_f22_8() {
     let missing = dir.path().join("nope.yml");
     let (code, out, err) = answer(&Command::ConfigCheck(missing.clone()));
     assert_eq!((code, out.as_str()), (1, ""));
-    assert_eq!(err, format!("No file at '{}'.\n", missing.display()));
+    // Quoted to paste into the platform's shell: '...' on Unix, "..." on Windows.
+    let quoted = if cfg!(windows) {
+        format!("\"{}\"", missing.display())
+    } else {
+        format!("'{}'", missing.display())
+    };
+    assert_eq!(err, format!("No file at {quoted}.\n"));
 
     let (code, out, _, _d) = check_file("stamp: true\nstamp: false\n");
     assert_eq!(code, 1);

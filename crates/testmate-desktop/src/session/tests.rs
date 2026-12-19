@@ -1138,7 +1138,10 @@ fn star_failed_first_move_keeps_the_reports_and_the_run_f02_3() {
     let text = err.to_string();
     assert!(matches!(err, AppError::Delete(DeleteError::Trash { .. })), "{text}");
     assert!(
-        text.starts_with("trash: Could not move the run to the Trash: permission denied. Nothing was deleted."),
+        text.starts_with(&format!(
+            "trash: Could not move the run to the {}: permission denied. Nothing was deleted.",
+            trash_word()
+        )),
         "{text}"
     );
     assert!(folder.is_dir(), "report folder untouched");
@@ -1160,7 +1163,10 @@ fn star_failed_report_folder_move_names_where_the_reports_are_f02_3() {
     let text = err.to_string();
     assert!(matches!(err, AppError::Delete(DeleteError::Partial { .. })), "{text}");
     assert!(
-        text.starts_with("partial: The run was moved to the Trash, but its report folder could not be: in use."),
+        text.starts_with(&format!(
+            "partial: The run was moved to the {}, but its report folder could not be: in use.",
+            trash_word()
+        )),
         "{text}"
     );
     assert!(

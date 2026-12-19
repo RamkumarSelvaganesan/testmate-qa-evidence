@@ -232,8 +232,7 @@ pub(crate) fn quoted(name: &str) -> String {
 pub(crate) fn shell_quoted(path: &str, windows: bool) -> String {
     let p = escaped(path);
     if windows {
-        // `escaped` doubles `\`; Windows paths keep theirs.
-        format!("\"{}\"", p.replace("\\\\", "\\"))
+        format!("\"{p}\"")
     } else {
         format!("'{}'", p.replace('\'', r"'\''"))
     }

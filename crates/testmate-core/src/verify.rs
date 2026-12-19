@@ -242,26 +242,45 @@ impl VerifyError {
 
 /// P2-2: a name safe to print on a terminal or show in the app. C0/C1
 /// controls, DEL, bidi controls, zero-width and line-separator characters
-/// become `\u{…}`, and `\` becomes `\\`, so a planted file name can't add
-/// a line, move the cursor or reorder letters. The flag is true when a
-/// dangerous character was escaped (a plain `\` alone does not flag).
+/// become `\u{…}`, so a planted file name can't add a line, move the cursor
+/// or reorder letters. The flag is true when a dangerous character was
+/// escaped.
+///
+/// A `\` is doubled only where it could be read as part of an escape: a
+/// run of `\` just before an escaped character or a literal `u{`. So a
+/// literal `\u{202e}` in a name still shows apart from a real U+202E, while
+/// a Windows path keeps its plain separators (`C:\Users\a`, not
+/// `C:\\Users\\a`). Reading back: before `u{`, an odd run of `\` ends in
+/// an escape and an even run is literal; elsewhere every `\` is literal.
 pub fn display_name(s: &str) -> (String, bool) {
+    let hidden = |c: char| {
+        let u = c as u32;
+        u < 0x20
+            || (0x7f..=0x9f).contains(&u)
+            || matches!(u, 0x00ad | 0x061c | 0x180e | 0x200b..=0x200f | 0x2028..=0x202e | 0x2060..=0x2064 | 0x2066..=0x206f | 0xfeff | 0xfff9..=0xfffb)
+    };
     let mut out = String::with_capacity(s.len());
     let mut odd = false;
-    for c in s.chars() {
-        let u = c as u32;
-        let hidden = u < 0x20
-            || (0x7f..=0x9f).contains(&u)
-            || matches!(u, 0x00ad | 0x061c | 0x180e | 0x200b..=0x200f | 0x2028..=0x202e | 0x2060..=0x2064 | 0x2066..=0x206f | 0xfeff | 0xfff9..=0xfffb);
-        if hidden {
+    let mut slashes = 0usize; // the run of `\` not yet written
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            slashes += 1;
+            continue;
+        }
+        let is_hidden = hidden(c);
+        let escape_like = is_hidden || (c == 'u' && chars.peek() == Some(&'{'));
+        let width = if escape_like { slashes * 2 } else { slashes };
+        out.extend(std::iter::repeat_n('\\', width));
+        slashes = 0;
+        if is_hidden {
             odd = true;
-            out.push_str(&format!("\\u{{{u:x}}}"));
-        } else if c == '\\' {
-            out.push_str("\\\\");
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
         } else {
             out.push(c);
         }
     }
+    out.extend(std::iter::repeat_n('\\', slashes));
     (out, odd)
 }
 
@@ -972,8 +991,45 @@ mod tests {
         assert!(r.summary.lines().count() == 1);
         let row = r.rows.iter().find(|row| row.path == names[2]).unwrap();
         assert!(row.odd_name && row.display == "images/evil\\u{202e}gnp.exe");
-        assert_eq!(display_name("a\\b.png"), ("a\\\\b.png".into(), false));
         assert_eq!(display_name("plain é.png"), ("plain é.png".into(), false));
+    }
+
+    /// ★ Windows CI: a Windows path keeps its plain `\` separators (the old
+    /// code showed `C:\\Users\\…`), and a `\` is still doubled where it
+    /// could be read as an escape, so every shown name reads back one way.
+    #[test]
+    fn windows_paths_keep_single_backslashes() {
+        let win = r"C:\Users\RUNNER~1\AppData\Local\Temp\nope";
+        assert_eq!(display_name(win), (win.to_string(), false));
+        assert_eq!(escaped(r"a\b.png"), r"a\b.png");
+        assert_eq!(escaped(r"\\server\share\"), r"\\server\share\");
+        // Hidden characters are still escaped and flagged.
+        assert_eq!(display_name("C:\\a\u{202e}b"), (r"C:\a\u{202e}b".into(), true));
+        // A literal `\u{202e}` can't pass for an escaped U+202E.
+        let cases = [
+            "\u{202e}",     // a real U+202E
+            r"\u{202e}",    // the six literal characters
+            "\\\u{202e}",   // a `\`, then a real U+202E
+            r"\\u{202e}",   // `\\` then the literal text
+            "\\\\\u{202e}", // `\\` then a real U+202E
+            r"x\",
+            r"x\\",
+        ];
+        let shown: Vec<String> = cases.iter().map(|c| escaped(c)).collect();
+        assert_eq!(
+            shown,
+            [
+                r"\u{202e}",
+                r"\\u{202e}",
+                r"\\\u{202e}",
+                r"\\\\u{202e}",
+                r"\\\\\u{202e}",
+                r"x\",
+                r"x\\",
+            ]
+        );
+        let unique: std::collections::HashSet<&String> = shown.iter().collect();
+        assert_eq!(unique.len(), cases.len(), "{shown:?}");
     }
 
     /// ★ F15-6/F15-15: the result block names the folder, times, versions,

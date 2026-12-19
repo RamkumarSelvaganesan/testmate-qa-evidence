@@ -207,6 +207,16 @@ pub(crate) fn short_write_next_append(n: usize) {
     SHORT_WRITE.with(|c| c.set(Some(n)));
 }
 
+/// Cut a file back to `len` bytes and make the cut durable (F10-20). Its own
+/// write handle: on Windows an append handle has FILE_APPEND_DATA but not
+/// FILE_WRITE_DATA, which SetEndOfFile needs, so `set_len` on it fails and
+/// the torn line would stay.
+fn cut_back(path: &Path, len: u64) -> io::Result<()> {
+    let f = OpenOptions::new().write(true).open(path)?;
+    f.set_len(len)?;
+    f.sync_all()
+}
+
 fn write_append(f: &mut fs::File, buf: &[u8]) -> io::Result<()> {
     #[cfg(test)]
     if let Some(n) = SHORT_WRITE.with(|c| c.take()) {
@@ -324,10 +334,9 @@ impl Storage for FsStorage {
         buf.push(b'\n');
         let written = write_append(&mut f, &buf).and_then(|()| f.sync_all());
         if let Err(e) = written {
-            // Roll back so the log holds whole lines only; then make the cut durable.
-            if f.set_len(before).is_ok() {
-                let _ = f.sync_all();
-            }
+            // Roll back so the log holds whole lines only.
+            drop(f);
+            let _ = cut_back(&path, before);
             return Err(StorageError::Io { path, source: e });
         }
         Ok(())
