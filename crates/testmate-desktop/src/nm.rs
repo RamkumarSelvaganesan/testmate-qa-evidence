@@ -515,6 +515,29 @@ impl Hub {
             .collect()
     }
 
+    /// The recording run's ID and every buffered call head, oldest first
+    /// (MCP `api_calls_list`, read only). `None` while no run records.
+    pub(crate) fn run_calls(&self) -> Option<(String, Vec<api::CallHead>)> {
+        let st = self.lock();
+        let r = st.run.as_ref()?;
+        Some((r.run_id.clone(), r.calls.iter().map(|c| c.head.clone()).collect()))
+    }
+
+    /// Debug builds: put calls in the open run's buffer as if the
+    /// extension sent them (the MCP harness's headless app).
+    #[cfg(any(test, debug_assertions))]
+    pub(crate) fn push_calls_for_test(&self, calls: &[serde_json::Value]) {
+        let mut st = self.lock();
+        if let Some(r) = st.run.as_mut() {
+            for c in calls {
+                if let Some(rec) = CallRecord::parse(c, 0) {
+                    let size = rec.json.len();
+                    r.calls.push(rec, size);
+                }
+            }
+        }
+    }
+
     /// `api_call {id}`: the masked call as sent.
     pub(crate) fn call(&self, id: &str) -> Option<serde_json::Value> {
         let st = self.lock();
@@ -744,7 +767,10 @@ pub(crate) fn start(hub: Arc<Hub>, dir: PathBuf) {
 #[cfg(unix)]
 pub(crate) async fn listen(hub: Arc<Hub>, dir: &Path, _pipe: &str) -> std::io::Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let path = dir.join(testmate_nm_host::SOCKET_FILE);
+    // `<dir>/nm.sock`, or a short path in the per-user temp folder when
+    // that is too long for `sun_path` (mac user names over 30 bytes).
+    let path = testmate_nm_host::nm_socket_path(dir);
+    testmate_nm_host::prepare_socket_dir(&path, dir)?;
     let _ = std::fs::remove_file(&path);
     let listener = tokio::net::UnixListener::bind(&path)?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
@@ -992,7 +1018,7 @@ mod tests {
         hub.sync_run(Some("run-1".into()));
         let (h, d) = (hub.clone(), dir.path().to_path_buf());
         let server = tokio::spawn(async move { listen(h, &d, "").await });
-        let sock = dir.path().join(testmate_nm_host::SOCKET_FILE);
+        let sock = testmate_nm_host::nm_socket_path(dir.path());
         for _ in 0..100 {
             if sock.exists() {
                 break;

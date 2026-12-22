@@ -152,6 +152,7 @@ export function bytes(n) {
 
 // U13: case-insensitive, so "macOS" (userAgentData.platform) counts too.
 export const IS_MAC = /mac|iphone|ipad/i.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent);
+export const IS_WIN = /^win|\bwindows\b/i.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent);
 
 // ---------- one Jira key rule (U8) ----------
 export const KEY_RE = /^[A-Z][A-Z0-9_]+-[1-9][0-9]*$/;
@@ -282,4 +283,76 @@ export function openLazy(load, opener, open) {
     if (opener && !from) return undefined;
     return open(m, from);
   }, (e) => { finish(); throw e; });
+}
+
+// ---------- AI apps (section L): names and copy shared by Settings, the prompts, the bar and Review ----------
+
+/**
+ * An app name as the backend sends it (ipc-contract "Section L" ClientName: already sanitised in Rust,
+ * S-1..S-5). Shown as “{short}”, plus " #{hash4}" when two names look alike, plus " (unverified)".
+ * Always plain text (textContent), never HTML.
+ */
+export function clientText(name) {
+  const n = name && typeof name === 'object' ? name : { short: String(name ?? ''), full: String(name ?? '') };
+  const short = n.short || 'Unknown AI app';
+  return `“${short}”${n.hash4 ? ` #${n.hash4}` : ''}${n.unverified ? ' (unverified)' : ''}`;
+}
+/** The whole sanitised name, for aria-label and the tooltip (S-5). */
+export function clientFull(name) {
+  const n = name && typeof name === 'object' ? name : { full: String(name ?? '') };
+  return `“${n.full || n.short || 'Unknown AI app'}”${n.hash4 ? ` #${n.hash4}` : ''}${n.unverified ? ' (unverified)' : ''}`;
+}
+/** A span with the quoted name: own style (never bold in a title, S-6), the whole name as its tooltip. */
+export function clientNode(name, cls = '') {
+  const s = el('span', `ag-name${cls ? ` ${cls}` : ''}`, clientText(name));
+  s.title = clientFull(name);
+  return s;
+}
+
+/** Tool names never show in the UI (L-D1 should-fix 12): Activity rows say what was done. */
+export const AG_ACTION = {
+  testmate_status: 'Read status', runs_list: 'Listed runs', cases_list: 'Listed test cases', run_get: 'Read the run',
+  run_verify: 'Verified a run', api_calls_list: 'Listed API calls', run_capture: 'Took a screenshot',
+  step_set_status: 'Marked a step', step_add: 'Added a step', run_start: 'Started a run', run_finish: 'Finished the run',
+  run_export: 'Exported reports', case_create_from_text: 'Wrote a test case', jira_upload_prepare: 'Opened the Jira check',
+  bug_prepare: 'Opened the bug check', control: 'Asked to control the run', start: 'Asked to start a run',
+};
+
+/**
+ * What the tester reads for a refusal code (docs/dev/mcp-codes.json). Codes with a UI id use the UI wording
+ * (spec L-D3 "Errors"); the others use the agent text (L-E3 §8 item 17). {client}/{n}/{s} are filled by agText.
+ */
+export const AG_CODE_TEXT = {
+  not_connected: 'Open Testmate and turn on Settings → AI apps.',
+  denied: "You didn't allow {client}. To change this, click Allow next to it in Settings → AI apps.",
+  noanswer: 'No answer, so {client} was not allowed this time. It can ask again in a minute.',
+  waiting: 'Another request is waiting for the tester. Try again in a moment.',
+  paused: "AI apps are paused. They can't read or change anything until you resume.",
+  no_run: 'No run is open. Start a run, or let the AI app start one.',
+  run_open: 'A run is already open. Finish it in Testmate first.',
+  run_finished: "This run is finished. AI apps can't change it.",
+  other_agent: 'Another AI app is controlling this run.',
+  no_control: 'The tester said no to controlling this run.',
+  editing: '{client} tried to change this step while you were editing. Your text is kept.',
+  busy: 'Testmate is busy with this run. Try again in a moment.',
+  stale: 'Run changed; read it again.',
+  limit: 'Too many requests. Try again in {s} s.',
+  cap_limit: 'This run has 300 screenshots from AI apps, the most allowed. Start a new run to take more.',
+  disk: 'Less than 1 GB free. Free up disk space so AI apps can take screenshots again.',
+  unconfirmed: '{n} results from AI apps are not confirmed. The report will mark them "not confirmed".',
+  notrun: '{n} steps are Not run. The tester decides in Testmate.',
+  unknown_id: 'No {kind} with that ID. List them again.',
+  too_long: '{Field} is too long ({n} / {max}).',
+  check_opened: 'Testmate opened its privacy check. Nothing is sent until the tester confirms there.',
+  failed: 'Testmate hit an error. Try again.',
+  asking: 'Waiting for the tester to allow this app in Testmate.',
+  bad_input: '{client} sent input Testmate could not use. Nothing changed.',
+  capture_blocked: "Testmate can't take screenshots: Screen Recording is off. Open the pre-check to turn it on.",
+  no_region: '{client} asked for a region screenshot, but no region is saved. Set one in Settings → Capture.',
+  region_off_screen: '{client} asked for a region screenshot, but the saved region no longer fits any screen. Draw it again in Settings → Capture.',
+  cases_full: '{client} tried to add a test case, but the file of cases written by AI apps is full (500 cases or 1 MB). Tidy “Agent cases.md” to make room.',
+};
+export function agText(code, vars = {}) {
+  const t = AG_CODE_TEXT[code] ?? `Refused (${code}).`;
+  return t.replace(/\{(\w+)\}/g, (m, k) => (k === 'client' ? clientText(vars.client) : vars[k] ?? m));
 }

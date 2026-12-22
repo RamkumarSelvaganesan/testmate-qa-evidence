@@ -356,17 +356,36 @@ pub(crate) fn check(folder: &Path, progress: &mut dyn FnMut(usize, usize)) -> Re
     check_with(folder, progress, None)
 }
 
-fn check_with(
+/// The folder check alone: the host it read and the core report. Shared by
+/// the app's and the command line's check ([`check_with`]) and by MCP
+/// `run_verify` ([`verify_dir`]).
+fn verify_host(
     folder: &Path,
     progress: &mut dyn FnMut(usize, usize),
     cancel: Option<&'static AtomicBool>,
-) -> Result<VerifyView, VerifyError> {
+) -> Result<(FsHost, verify::Report), VerifyError> {
     let mut host = FsHost::new(folder)?;
     host.cancel = cancel;
     let report = verify::verify(&host, progress).map_err(|e| match e {
         VerifyError::NotARun(_) => VerifyError::NotARun(host.label.clone()),
         e => e,
     })?;
+    Ok((host, report))
+}
+
+/// `verify_dir` (L-E3 E3, split out of `verify_run`): check one run folder
+/// and return only the core report: no folder text, no Jira key, no
+/// progress events, no dialog. MCP `run_verify` turns it into counts.
+pub(crate) fn verify_dir(folder: &Path) -> Result<verify::Report, VerifyError> {
+    verify_host(folder, &mut |_, _| {}, None).map(|(_, r)| r)
+}
+
+fn check_with(
+    folder: &Path,
+    progress: &mut dyn FnMut(usize, usize),
+    cancel: Option<&'static AtomicBool>,
+) -> Result<VerifyView, VerifyError> {
+    let (host, report) = verify_host(folder, progress, cancel)?;
     let log_ok = report
         .rows
         .iter()

@@ -172,6 +172,9 @@ pub(crate) struct Hotkeys {
     pub previous: String,
     pub undo: String,
     pub focus_bar: String,
+    /// "Pause AI apps" (FD-18): no default key; user-level only, so a
+    /// `--config` or project file can't set it (FD-20).
+    pub pause_agents: String,
 }
 
 impl Default for Hotkeys {
@@ -189,12 +192,13 @@ impl Default for Hotkeys {
             previous: String::new(),
             undo: String::new(),
             focus_bar: String::new(),
+            pause_agents: String::new(),
         }
     }
 }
 
 /// Hotkey action names, in Settings order.
-pub(crate) const HOTKEY_ACTIONS: [&str; 12] = [
+pub(crate) const HOTKEY_ACTIONS: [&str; 13] = [
     "capture",
     "region",
     "resultMenu",
@@ -207,6 +211,7 @@ pub(crate) const HOTKEY_ACTIONS: [&str; 12] = [
     "previous",
     "undo",
     "focusBar",
+    "pauseAgents",
 ];
 
 impl Hotkeys {
@@ -225,6 +230,7 @@ impl Hotkeys {
             "previous" => &self.previous,
             "undo" => &self.undo,
             "focusBar" => &self.focus_bar,
+            "pauseAgents" => &self.pause_agents,
             _ => return None,
         };
         Some(v.as_str())
@@ -245,6 +251,7 @@ impl Hotkeys {
             "previous" => &mut self.previous,
             "undo" => &mut self.undo,
             "focusBar" => &mut self.focus_bar,
+            "pauseAgents" => &mut self.pause_agents,
             _ => return false,
         };
         *slot = key.to_string();

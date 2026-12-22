@@ -1,0 +1,4 @@
+/* FD-16: one 3 px --warn outline on the captured display. */
+html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+body { box-sizing: border-box; border: 3px solid #8a5100; }
+@media (prefers-color-scheme: dark) { body { border-color: #f0b45a; } }

@@ -894,8 +894,19 @@ async fn p2_2_quit_mid_create_is_finished_at_the_next_start_without_a_second_bug
     let w = world().await;
     let p = prepare(&w.ctx(), &w.run_id, &w.step_id).await.unwrap();
     w.jira.lock().unwrap().slow_create_ms = 5_000;
-    let quit = tokio::time::timeout(std::time::Duration::from_millis(500), create(&w.ctx(), &w.req(&p))).await;
-    assert!(quit.is_err(), "the app quit during the POST");
+    // "Quit" = drop the create the moment Jira has the POST (its answer is
+    // held for 5 s). Waiting on the POST, not on a fixed time, keeps this
+    // right on a loaded machine, where 500 ms could pass before the POST.
+    let posted = async {
+        while w.posts() == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    let (ctx, req) = (w.ctx(), w.req(&p));
+    tokio::select! {
+        r = create(&ctx, &req) => panic!("the create must still be waiting for Jira: {r:?}"),
+        () = posted => {}
+    }
     assert_eq!(w.posts(), 1);
     let item = w
         .svc

@@ -241,6 +241,7 @@ body.working, body.working button { cursor: progress; }
   #bar .lbl { display: none; }
   #bar .r2 > button, #bar #bar-menu button { flex: 1 1 0; min-width: 0; padding: 4px 2px; overflow: hidden; text-overflow: ellipsis; }
   #bar #btn-prev, #bar #btn-next, #bar #btn-more { min-width: 0; padding: 4px 2px; }
+  #bar #bar-agask > button { flex: none; } /* value review #7: the question keeps its room */
   #bar .r1 { gap: 4px; }
   #bar .sep { display: none; }
   #bar-menu button { font-size: 11px; padding: 4px 5px; }
@@ -673,3 +674,73 @@ button.icon[aria-disabled=true] { opacity: .45; cursor: not-allowed; }
 #panel-draft.bad { color: var(--bad); font-weight: 600; }
 /* F13-13: Removed image rows. */
 .removed-thumb { width: 40px; height: 40px; object-fit: cover; border-radius: 4px; border: 1px solid var(--line); flex: none; }
+
+/* ---------- Section L: AI apps (spec-mcp.md L-D3) ---------- */
+/* S-6: an app name is quoted and styled apart, never bold in a title. */
+.ag-name { font-weight: 400; font-style: italic; overflow-wrap: anywhere; }
+.ag-explain ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+#ag-apps .item { flex-wrap: wrap; }
+#ag-apps .ag-app-name { font-weight: 600; max-width: 22em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+#ag-apps .ag-app-name .ag-name { font-weight: 600; }
+#ag-apps .del-confirm { flex-basis: 100%; }
+#ag-setup .item { flex-wrap: wrap; }
+#ag-setup .ag-where { font-size: 12px; color: var(--muted); }
+#ag-setup code, #ag-explain code { font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+#ag-fallback-text { width: 100%; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+/* FD-7: the consent prompt (modal in the main window) */
+.ag-consent h2 { font-size: 17px; line-height: 1.3; }
+.ag-consent .nv { font-weight: 400; color: var(--muted); font-size: 14px; }
+.ag-box-label { font-size: 12px; color: var(--muted); margin: 0; }
+/* S-7: the untrusted box: monospace, plain text, at most 3 lines (cut by the backend) */
+.ag-box { margin: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--subtle); font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 6.5em; overflow: auto; }
+.ag-count { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ag-wait { font-size: 12px; font-weight: 600; color: var(--warn); margin: 0; min-height: 1.2em; }
+.ag-consent .actions button { min-height: 32px; }
+/* The bar row for "control this run" (FD-6) */
+#bar #bar-agask .q { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; font-size: 12px; font-weight: 600; line-height: 15px; }
+#bar #bar-agask .agask-l1 { display: flex; min-width: 0; white-space: nowrap; }
+#bar #bar-agask .agask-who { flex: 0 1 auto; min-width: 2.5em; overflow: hidden; text-overflow: ellipsis; }
+#bar #bar-agask .agask-what { flex: none; white-space: pre; }
+#bar #bar-agask .agask-l2 { font-size: 11px; font-weight: 400; color: var(--barmuted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 32px; }
+#bar #bar-agask .q:focus-visible { outline: 2px solid #a9b9ff; outline-offset: 1px; }
+/* QA P7: the countdown sits at the end of line 2 (under the name, never beside the buttons), so line 1 has room for
+   a whole app name such as "Visual Studio Code" at 480 px. */
+#bar #bar-agask .agask-qbox { flex: 1; min-width: 0; position: relative; display: flex; align-self: stretch; }
+#bar #bar-agask > button { padding: 6px 4px; }
+#bar .agask-count { position: absolute; right: 2px; bottom: 2px; font-size: 11px; line-height: 15px; color: var(--barmuted); font-variant-numeric: tabular-nums; }
+#bar .ag-wait-bar { position: fixed; left: 8px; right: 8px; bottom: 25px; }
+/* FD-13: the strip; the bar keeps BAR_H + 22 px while AI apps are allowed during a run, so the
+   status line (bar-status-line.md) moves up by the strip's height and nothing ever overlaps. */
+#bar .bar-agent:not([hidden]) { position: fixed; left: 0; right: 0; bottom: 0; height: 22px; z-index: 9; display: flex; align-items: center; gap: 6px; padding: 0 3px 0 10px; background: var(--bar2); color: var(--bartext); font-size: 11px; font-weight: 600; }
+#bar .bar-agent.paused { background: var(--warn); color: var(--surface); }
+#bar .ag-strip-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#bar .bar-agent button { flex: none; min-height: 18px; min-width: 24px; padding: 0 8px; font-size: 11px; line-height: 18px; border-radius: 6px; background: var(--bar); }
+#bar .bar-agent.paused button { background: var(--surface); color: var(--text); }
+body.ag-reserve[data-screen=bar] #toast:not([hidden]), body.ag-reserve #run-notice:not([hidden]) { bottom: 25px; }
+body.ag-reserve #bar .keys-hint { bottom: 22px; }
+/* Review: results set by AI apps (FD-21, FD-22) and Agent activity (FD-23) */
+.tag.ag-tag { color: var(--warn); background: var(--warn-bg); }
+.stepcard .ag-acts { display: flex; gap: 6px; }
+.ag-all-list { margin: 6px 0 0; padding: 4px 0 4px 18px; max-height: 9.5em; overflow: auto; font-weight: 500; }
+.ag-all { align-items: flex-start; }
+.ag-all-list .ag-noshot { font-weight: 700; }
+/* Value review #1: Home's AI apps line */
+.ag-home { display: flex; align-items: center; gap: 8px; }
+.ag-home.paused { background: var(--warn-bg); color: var(--warn); }
+#review-sub:focus { outline: none; }
+#review-sub:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ag-act { width: 100%; border-collapse: collapse; font-size: 12px; }
+.ag-act caption { text-align: left; padding: 0 16px 6px; caption-side: top; }
+.ag-act th, .ag-act td { text-align: left; padding: 6px 16px; border-top: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+/* Time and Step never break mid-number; App and Action keep room for a short name (anywhere-wrapping
+   above made them one or two letters wide next to a long Outcome). */
+.ag-act th:nth-child(1), .ag-act td:nth-child(1), .ag-act th:nth-child(4), .ag-act td:nth-child(4) { white-space: nowrap; overflow-wrap: normal; }
+.ag-act th:nth-child(2), .ag-act td:nth-child(2), .ag-act th:nth-child(3), .ag-act td:nth-child(3) { min-width: 9em; overflow-wrap: break-word; }
+#review-activity summary { cursor: pointer; }
+@media (forced-colors: active) {
+  #bar .bar-agent:not([hidden]) { border-top: 1px solid CanvasText; }
+  .ag-box { border: 1px solid CanvasText; }
+}
+
+/* QA P7 F9: below the 720 px main-window minimum the toast moves to the bottom, off the header buttons. */
+@media (max-width: 719px) { body:not([data-screen=bar]) #toast { top: auto; bottom: 8px; } }

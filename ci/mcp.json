@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "testmate": {
+      "command": "target/debug/testmate-desktop",
+      "args": ["--mcp"]
+    },
+    "testmate-release": {
+      "command": "target/release/testmate-desktop",
+      "args": ["--mcp"]
+    }
+  }
+}

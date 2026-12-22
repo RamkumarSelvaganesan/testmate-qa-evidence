@@ -29,6 +29,8 @@ export const ACTIONS = [
   ['previous', 'Previous'],
   ['undo', 'Undo'],
   ['focusBar', 'Focus bar'],
+  // Section L (FD-1, FD-18): pauses AI apps at once; no default key; user-level only.
+  ['pauseAgents', 'Pause AI apps'],
 ];
 const LABEL = Object.fromEntries(ACTIONS);
 

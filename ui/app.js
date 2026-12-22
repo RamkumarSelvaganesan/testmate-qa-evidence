@@ -1,7 +1,7 @@
 // Testmate QA Evidence desktop UI. Contract: docs/dev/ipc-contract.md.
 // Vanilla ES modules; every backend string is set with textContent.
 
-import { invoke, $, el, button, IS_MAC, STATUS, OVERALL, CATEGORY, chip, plural, trashButton, listen, modalKeys, thumb, lazyModule, openLazy, cachedThumb, onEsc, cardError, busyTry, counter, KEY_RE, KEY_HELP, normKey } from './dom.js';
+import { invoke, $, el, button, IS_MAC, STATUS, OVERALL, CATEGORY, chip, plural, trashButton, listen, modalKeys, thumb, lazyModule, openLazy, cachedThumb, onEsc, cardError, busyTry, counter, KEY_RE, KEY_HELP, normKey, clientText, clientFull, clientNode, agText, AG_ACTION } from './dom.js';
 import { initSettings, openSettings, loadTheme, openHowTo, fetchSettings, currentSettings, checkProjectTrust, renderNotices, openHotkeySettings } from './settings.js';
 import { maybeStartKeyCheck, wireKeyCheck, formatAccel } from './hotkeys.js';
 
@@ -63,6 +63,30 @@ let panelKind = null;  // 'fail' | 'blocked' | 'skipped'
 let busy = 0;          // actions in flight; polling waits while > 0
 let current = null;
 
+// Section L (AI apps): the ag-state view (AgentsView + connectedNames, controller, waitask), the 1 s
+// clock for Allow (FD-7) and the consent prompts (consent.js, loaded on the first ag-consent event).
+let agState = null;
+let agActiveAt = 0;      // when the window last became active (tauri://focus) or the bar took the keyboard
+let agNewPrompt = null;  // a new-app prompt waiting behind the bar's [Open] (FD-6)
+let agDid = null;        // { text, until } the strip's "set step n" line (5 s)
+const NO_EDIT = JSON.stringify({ stepId: null, panel: null });
+let agSentEditing = NO_EDIT;
+const consent = lazyModule(() => import('./consent.js').then((m) => {
+  m.initConsent({
+    current: () => current,
+    toast: (t, ms) => toast(t, ms),
+    setBarRow: (r) => setBarRow(r),
+    barRow: () => barRow(),
+    lastActive: () => agActiveAt,
+    barLive: (t) => { $('bar-live').textContent = ''; $('bar-live').textContent = t; },
+    releaseBar: () => releaseBar(),
+    barNew: (pr) => { agNewPrompt = pr; renderAgentStrip(); },
+    openMain: () => mode('full').catch(() => {}),
+    backFromMain: () => (current === 'bar' || current === 'panel' ? mode(current).catch(() => {}) : null),
+  });
+  return m;
+}));
+
 // ---------- screens and errors ----------
 
 function show(id) {
@@ -71,6 +95,8 @@ function show(id) {
   current = id;
   document.body.dataset.screen = id;
   if (noticeRun !== null) renderRunNotice();
+  syncEditing();
+  renderAgentStrip();
   clearError();
   const h1 = $(id).querySelector('h1');
   if (h1) {
@@ -303,6 +329,7 @@ async function start() {
     show('home');
     homeExtras(currentSettings());
   }
+  loadAgState(); // Home's AI apps line (value review #1); ag-state keeps it current after this
 }
 
 $('continue').addEventListener('click', act(async () => {
@@ -1125,6 +1152,7 @@ function showBar() {
   showNotice();
   syncShare();
   if (run?.retestOf) loadRetestInfo().then(() => { if (current === 'bar') renderBar(); });
+  loadAgState();
 }
 
 // Row 2 shows one of: the buttons, the ⋯ menu, the Stop confirm, the Add step form.
@@ -1135,10 +1163,12 @@ function setBarRow(which) {
   $('bar-add').hidden = which !== 'add';
   $('bar-ask').hidden = which !== 'ask';
   $('bar-fin').hidden = which !== 'fin';
+  $('bar-agask').hidden = which !== 'agask';
   $('btn-more').setAttribute('aria-expanded', String(which === 'menu'));
+  syncEditing();
 }
 
-const barRow = () => ['main', 'menu', 'stop', 'add', 'ask', 'fin'].find((r) => !$(`bar-${r}`).hidden) ?? 'main';
+const barRow = () => ['main', 'menu', 'stop', 'add', 'ask', 'fin', 'agask'].find((r) => !$(`bar-${r}`).hidden) ?? 'main';
 
 // F06-7: the empty-step hint names the Capture key as Settings has it.
 function captureHint() {
@@ -1800,6 +1830,10 @@ function focusBar() {
   const b = ['btn-capture', 'btn-pass'].map($).find((x) => x && !x.disabled && !x.hidden);
   focusMode = true;
   $('bar').classList.add('kbd');
+  // FE-3: the bar never takes focus by itself, so the Allow second starts at Focus bar.
+  agActiveAt = Date.now();
+  // FD-7: an AI app's question takes the keys first, with no button focused.
+  if (barRow() === 'agask') { $('agask-q').focus(); return; }
   b?.focus();
 }
 function releaseBar() {
@@ -1835,8 +1869,11 @@ function exitResultMode(blur) {
 }
 
 async function hotkeyAction(action) {
+  // Rust has already paused (PO 3): the UI only says so.
+  if (action === 'pauseAgents' || action === 'pauseAgentsAlready') { pauseKey(action === 'pauseAgentsAlready'); return; }
   if (!barReady()) return;
-  if (barRow() !== 'main') closeMenu(false);
+  // An AI app's question stays until it is answered (FD-7); other rows close for the key.
+  if (barRow() !== 'main' && barRow() !== 'agask') closeMenu(false);
   // F04 P2-1: a name typed in the step field is saved before the key acts.
   if (HOTKEY_BTN[action]) { await saveStepText(); $(HOTKEY_BTN[action]).click(); }
   else if (action === 'undo') undoLast();
@@ -1919,6 +1956,7 @@ async function openPanel(kind) {
   panelBusy = false;
   panelSavedFor = null;
   draftWarned = false;
+  $('panel-agconflict').hidden = true;
   const label = kind === 'fail' ? 'Fail' : kind === 'blocked' ? 'Blocked' : 'Skip';
   $('panel-title').textContent = `Step ${s.number} · ${label}`;
   $('panel-step').textContent = s.text;
@@ -2476,6 +2514,8 @@ function renderReview(focusSel) {
 
   $('export-trash').hidden = true;
   renderRemoved();
+  renderAgentReview();
+  syncEditing();
 
   thumbObserver?.disconnect();
 
@@ -2633,11 +2673,14 @@ function stepCard(s) {
     }
   }
   head.append(statusMenu(s));
+  const agActs = agentActs(s);
+  if (agActs) head.append(agActs);
   li.append(head);
   if (deleting === s.id) li.append(deleteConfirm(s));
 
   const tags = [];
   if (s.editedInReview) tags.push(el('span', 'tag', 'Edited in review'));
+  tags.push(...agentTags(s));
   // F13-5: a result with no screenshot is easy to miss.
   if (['pass', 'fail', 'blocked'].includes(s.status) && !s.images.length) tags.push(el('span', 'tag warn-tag', 'No screenshot'));
   if (tags.length) { const row = el('div', 'tags'); row.append(...tags); li.append(row); }
@@ -2648,6 +2691,10 @@ function stepCard(s) {
     li.append(statusForm(s, editing.status));
   } else {
     if (s.expected) li.append(el('p', 'line', `Expected: ${s.expected}`));
+    // L-D2 should-fix 5: what an AI app wrote is marked.
+    if (s.noteBy && (s.actual || s.reason || s.note)) li.append(el('p', 'hint ag-note-by', `Note from AI app ${clientText(s.noteBy)}`));
+    // P5: the note an AI app wrote with its result (StepView.note), shown as text.
+    if (s.note) li.append(el('p', 'line ag-note', `Note: ${s.note}`));
     if (s.actual) li.append(el('p', 'line', `Actual: ${s.actual}`));
     if (s.status === 'fail' && s.severity) li.append(el('p', 'line sev-line', `Severity: ${SEV_WORD[s.severity] ?? s.severity}`)); // F10-16
     if (s.status === 'blocked' && s.blockedCategory) li.append(el('p', 'line', `Reason: ${CATEGORY[s.blockedCategory] ?? s.blockedCategory}`));
@@ -2682,13 +2729,15 @@ function stepCard(s) {
     const open = button(null, 'thumb-btn', () => openViewer(viewerList(), img.evidenceId, open), `Open ${img.fig} full size`);
     open.dataset.view = img.evidenceId;
     const im = el('img');
-    im.alt = img.caption;
+    // D4 / FD-16: an AI app's capture says so in its caption and alt text.
+    const capText = img.byAgent ? `${img.caption} · captured by AI app ${clientText(img.byAgent)}` : img.caption;
+    im.alt = capText;
     im.width = 160;
     im.height = 100;
     im.loading = 'lazy';
     im.dataset.evidence = img.evidenceId;
     open.append(im);
-    const cap = el('span', 'hint', img.caption);
+    const cap = el('span', 'hint', capText);
     // E6: no confirm; an 8 s Undo toast, and Restore under "Removed" for as long as the run exists.
     const rm = button('Remove', 'btn small', act(async () => {
       run = await invoke('evidence_remove', { evidenceId: img.evidenceId });
@@ -3239,19 +3288,32 @@ function setExporting(on) {
   if (on) $('review').setAttribute('aria-busy', 'true'); else $('review').removeAttribute('aria-busy');
 }
 
-async function doExport(confirmNotRun) {
+// The export-confirm row asks about Not run steps, then (section L, FD-24) about results from AI apps.
+let confirmAsk = { kind: 'notRun', notRun: false };
+async function doExport(confirmNotRun, confirmAgents = false) {
   $('export').disabled = true;
   $('review-msg').textContent = 'Exporting…';
   setExporting(true);
   let asking = false;
   try {
-    const r = await invoke('export_run', { confirmNotRun });
+    const r = await invoke('export_run', { confirmNotRun, confirmAgents });
     $('review-msg').textContent = '';
     if (r.needsConfirm) {
       const n = r.needsConfirm.notRun;
+      confirmAsk = { kind: 'notRun', notRun: confirmNotRun };
       $('confirm-text').textContent = `${n} ${n === 1 ? 'step is' : 'steps are'} Not run. Export anyway?`;
+      $('confirm-cancel').textContent = 'Cancel';
       $('export-confirm').hidden = false;
       $('confirm-ok').focus();
+      return;
+    }
+    if (r.needsAgentConfirm > 0) {
+      const n = r.needsAgentConfirm;
+      confirmAsk = { kind: 'agents', notRun: confirmNotRun };
+      $('confirm-text').textContent = `${n} ${n === 1 ? 'result' : 'results'} from AI apps ${n === 1 ? 'is' : 'are'} not confirmed. The report will mark ${n === 1 ? 'it' : 'them'} "not confirmed".`;
+      $('confirm-cancel').textContent = 'Back to review';
+      $('export-confirm').hidden = false;
+      $('confirm-cancel').focus(); // the tester checks first; Export anyway is one Tab away
       return;
     }
     if (r.trashPrompt) { asking = true; askTrash(r); return; }
@@ -3317,8 +3379,16 @@ onEsc($('export-trash'), () => $('trash-keep').click());
 
 $('evidence-ok').addEventListener('click', act(() => { $('export-evidence').hidden = true; return doExport(false); }));
 $('evidence-back').addEventListener('click', () => { $('export-evidence').hidden = true; $('export').focus(); });
-$('confirm-ok').addEventListener('click', act(() => { $('export-confirm').hidden = true; return doExport(true); }));
-$('confirm-cancel').addEventListener('click', () => { $('export-confirm').hidden = true; $('export').focus(); });
+$('confirm-ok').addEventListener('click', act(() => {
+  $('export-confirm').hidden = true;
+  return confirmAsk.kind === 'agents' ? doExport(confirmAsk.notRun, true) : doExport(true);
+}));
+$('confirm-cancel').addEventListener('click', () => {
+  $('export-confirm').hidden = true;
+  // Back to review: to the first result still to confirm.
+  const first = confirmAsk.kind === 'agents' && $('review-steps').querySelector('.ag-confirm');
+  (first || $('export')).focus();
+});
 
 function showDone(r) {
   const o = OVERALL[r.overall] ?? OVERALL.incomplete;
@@ -3523,12 +3593,15 @@ async function showViewerImage() {
     v.url = URL.createObjectURL(new Blob([bytes], { type: bytes[0] === 0xff ? 'image/jpeg' : 'image/png' }));
     img.src = v.url;
     img.hidden = false;
-  } catch {
+  } catch (e) {
     if (viewer !== v || seq !== v.seq) return;
     img.hidden = true;
     img.removeAttribute('src');
     $('viewer-missing').hidden = false;
-    $('viewer-missing').textContent = `Image file missing: ${im.fig}. It may have been moved or deleted.`;
+    // QA P7 Q2-3: a file that is there but not a PNG is not "missing".
+    $('viewer-missing').textContent = e?.code === 'not_png'
+      ? `Testmate can't show ${im.fig}: the file is not a PNG screenshot.`
+      : `Image file missing: ${im.fig}. It may have been moved or deleted.`;
   }
 }
 function viewerGo(d) {
@@ -3579,5 +3652,440 @@ $('home-btn').addEventListener('click', act(async () => {
 }));
 
 $('bar').querySelector('.error').addEventListener('click', clearError);
+
+// ---------- Section L: AI apps (spec-mcp.md L-D3; ipc-contract "Section L") ----------
+// Events are registered at boot (FE-6). The bar strip and the Review marks are drawn here (sync, like
+// bugEntry); Settings → AI apps (agents.js) and the prompts (consent.js) load on first use.
+
+let consentQ = Promise.resolve();
+listen('ag-consent', (ev) => {
+  // In order, and the deadline is the event's: a slow import never shortens the time to answer.
+  consentQ = consentQ.then(() => consent()).then((m) => m.onConsent(ev)).catch(() => {});
+});
+listen('tauri://focus', () => { agActiveAt = Date.now(); });
+listen('ag-state', (v) => {
+  if (!v || typeof v !== 'object') return;
+  const wasOn = !!agState?.allow;
+  agState = v;
+  if (!wasOn && v.allow) agSentEditing = NO_EDIT; // tell the backend what is open now
+  syncEditing();
+  renderAgentStrip();
+});
+listen('run-changed', (p) => {
+  if (p?.actor && typeof p.actor === 'object' && p.actor.client) agentChanged(p.runId, p.actor.client);
+});
+listen('ag-conflict', (p) => agentConflict(p));
+// P5: an AI app started or finished a run (run_start / run_finish, after the tester allowed it). A started run
+// opens in the bar from Home, Setup or Done; a run the app finished goes from the bar to Review. Elsewhere
+// (Settings, Review, Pre-check) the tester stays where they are; Home lists the run.
+listen('ag-run', (p) => {
+  const id = typeof p?.runId === 'string' ? p.runId : '';
+  if (!id) return;
+  if (p.op === 'started' && ['home', 'setup', 'done'].includes(current)) resume(id, false).catch(() => {});
+  else if (p.op === 'finished' && run && run.runId === id && (current === 'bar' || current === 'panel')) resume(id, true).catch(() => {});
+});
+listen('ag-activity', (p) => {
+  if (current !== 'review' || !run || p?.runId !== run.runId) return;
+  invoke('run_view').then((v) => { if (v && run && v.runId === run.runId && current === 'review') { run.activity = v.activity; renderActivity(); } }, () => {});
+});
+
+// P6: an AI app asked for Testmate's own Jira screen (jira_upload_prepare / bug_prepare). The screen is the one
+// the tester opens by hand: nothing reaches Jira until they confirm there. The backend waits for this answer, so
+// the app hears "check_opened" only when the screen really opened; anything else open first → opened: false.
+listen('ag-jira-open', (p) => { agentJiraOpen(p).catch(() => {}); });
+async function agentJiraOpen(p) {
+  const answer = (opened) => invoke('ag_jira_opened', { openId: String(p?.openId ?? ''), opened }).catch(() => {});
+  const known = p && (p.kind === 'upload' || (p.kind === 'bug' && p.stepId));
+  const blocked = !known || !p.runId || document.querySelector('.modal-bg:not([hidden])')
+    || current === 'panel' || (current === 'bar' && barRow() !== 'main') || current === 'precheck';
+  if (blocked) {
+    // Value review #16: a real request refused because the tester is busy is said, never dropped silently.
+    // Nothing opens and nothing is sent; the tester finishes, then uses the button themselves.
+    if (known && p.runId) agentAskedBusy(p);
+    await answer(false);
+    return;
+  }
+  let m;
+  try {
+    m = await (p.kind === 'bug' ? bugs() : jira());
+  } catch {
+    await answer(false);
+    return;
+  }
+  // From the capture bar the window grows for the screen and goes back after (like Log bug from the Fail panel).
+  const fromBar = current === 'bar';
+  if (fromBar) await mode('full').catch(() => {});
+  const back = () => {
+    if (fromBar && current === 'bar') mode('bar').then(() => showBar(), () => {});
+  };
+  const opener = document.activeElement;
+  if (p.kind === 'bug') {
+    m.openLogBug({ runId: p.runId, stepId: p.stepId, number: p.number ?? '', opener, onClose: back });
+  } else {
+    m.startUpload({ runId: p.runId, issueKey: p.issueKey ?? '', opener, onClose: back });
+  }
+  toast(`${clientText(p.client)} opened this check. Nothing is sent to Jira until you confirm.`, 6000);
+  await answer(true);
+}
+
+function agentAskedBusy(p) {
+  const text = p.kind === 'bug'
+    ? `${clientText(p.client)} asked to open Log bug${p.number ? ` for step ${p.number}` : ''}. Finish this first, then use Log bug in Jira.`
+    : `${clientText(p.client)} asked to open the Jira check. Finish this first, then use Upload to Jira.`;
+  if (current === 'bar') {
+    agDid = { nodes: [text], until: Date.now() + 8000 };
+    renderAgentStrip();
+    agentSay(text, true);
+  } else toast(text, 8000);
+}
+
+async function loadAgState() {
+  try {
+    const v = await invoke('agents_get');
+    // agents_get is an AgentsView: the connected names come from its rows (ag-state sends them ready).
+    if (v && typeof v === 'object') {
+      const connectedNames = (v.apps ?? []).filter((a) => a.connected && a.state === 'allowed').map((a) => a.name);
+      agState = { controller: null, waitask: false, ...(agState ?? {}), ...v, connectedNames };
+    }
+  } catch { /* an older backend: no AI apps */ }
+  syncEditing();
+  renderAgentStrip();
+}
+
+// FD-9, FD-15: the backend learns which panel is open, so an AI app's write gets `editing`
+// and a prompt waits behind bar-ask, bar-stop and bar-add. Sent only while AI apps are allowed.
+function syncEditing() {
+  if (!agState?.allow) return;
+  let want = { stepId: null, panel: null };
+  if (current === 'panel') want = { stepId: currentStep()?.id ?? null, panel: 'fail' };
+  else if (current === 'bar') want = { stepId: null, panel: { ask: 'barAsk', stop: 'barStop', add: 'barAdd' }[barRow()] ?? null };
+  else if (current === 'review' && editing?.kind === 'status') want = { stepId: editing.stepId, panel: 'reason' };
+  const key = JSON.stringify(want);
+  if (key === agSentEditing) return;
+  agSentEditing = key;
+  invoke('ui_editing', want).catch(() => {});
+}
+
+// ----- the bar strip (FD-13, FD-14; L-D3 copy ag.bar.*) -----
+
+function agentStripState() {
+  const s = agState;
+  if (agNewPrompt) return { text: ['An AI app calling itself ', clientNode(agNewPrompt.client), ' wants to use Testmate'], btn: 'Open', aria: `Open the request from ${clientFull(agNewPrompt.client)}` };
+  if (s.paused) return { text: ['‖ AI apps paused'], btn: 'Resume', aria: 'Resume AI apps', paused: true };
+  if (s.waitask) return { text: ['An AI app is waiting to ask you something. Finish this first.'], btn: 'Pause AI apps' };
+  if (agDid && Date.now() < agDid.until) return { text: agDid.nodes, btn: 'Pause AI apps' };
+  if (s.controller) return { text: ['● ', clientNode(s.controller), ' is controlling this run'], btn: 'Pause AI apps' };
+  const names = s.connectedNames ?? [];
+  if (names.length === 1) return { text: ['● ', clientNode(names[0]), ' connected'], btn: 'Pause AI apps' };
+  if (names.length > 1) return { text: ['● ', clientNode(names[0]), ` and ${names.length - 1} more connected`], btn: 'Pause AI apps' };
+  return null;
+}
+
+// Value review #1: on Home, while AI apps are on, one line says so (and who is connected) with Pause or Resume.
+// Off: nothing. It is a reminder that the feature is on and a pause outside a run.
+function renderAgentHome() {
+  const box = $('home-ag');
+  const s = agState;
+  if (!s?.allow || current !== 'home') { box.hidden = true; return; }
+  const text = $('home-ag-text');
+  const b = $('home-ag-btn');
+  box.classList.toggle('paused', !!s.paused);
+  if (s.paused) {
+    text.replaceChildren("‖ AI apps paused. They can't read or change anything until you resume.");
+    b.textContent = 'Resume';
+    b.dataset.act = 'resume';
+    b.setAttribute('aria-label', 'Resume AI apps');
+  } else {
+    const names = s.connectedNames ?? [];
+    const who = names.length === 1 ? [' · ', clientNode(names[0]), ' connected']
+      : names.length > 1 ? [' · ', clientNode(names[0]), ` and ${names.length - 1} more connected`] : [' · No AI app connected'];
+    text.replaceChildren('● AI apps on', ...who);
+    b.textContent = 'Pause';
+    b.dataset.act = 'pause';
+    b.setAttribute('aria-label', 'Pause AI apps');
+  }
+  box.hidden = false;
+}
+$('home-ag-btn').addEventListener('click', act(async () => {
+  const pause = $('home-ag-btn').dataset.act === 'pause';
+  const v = await invoke(pause ? 'agents_pause' : 'agents_resume');
+  agState = { ...(agState ?? {}), ...v };
+  renderAgentHome();
+  $('home-ag-btn').focus();
+  toast(pause ? 'AI apps paused.' : 'AI apps resumed.', 3000);
+}));
+
+let agStripTimer = 0;
+function renderAgentStrip() {
+  renderAgentHome();
+  const reserve = !!agState?.allow && current === 'bar' && !!run && run.state === 'active';
+  document.body.classList.toggle('ag-reserve', reserve);
+  const strip = $('bar-agent');
+  const st = reserve ? agentStripState() : null;
+  strip.hidden = !st;
+  clearTimeout(agStripTimer);
+  if (!st) return;
+  const text = $('bar-agent-text');
+  text.replaceChildren(...st.text.map((t) => (typeof t === 'string' ? document.createTextNode(t) : t)));
+  text.title = text.textContent;
+  strip.classList.toggle('paused', !!st.paused);
+  const b = $('bar-agent-btn');
+  b.textContent = st.btn;
+  b.dataset.act = st.btn;
+  if (st.aria) b.setAttribute('aria-label', st.aria); else b.removeAttribute('aria-label');
+  if (agDid && Date.now() < agDid.until) agStripTimer = setTimeout(renderAgentStrip, agDid.until - Date.now() + 10);
+}
+$('bar-agent-btn').addEventListener('click', act(async () => {
+  const what = $('bar-agent-btn').dataset.act;
+  if (what === 'Open') { (await consent()).openFromStrip(); return; }
+  const pause = what !== 'Resume';
+  const v = await invoke(pause ? 'agents_pause' : 'agents_resume');
+  agState = { ...(agState ?? {}), ...v };
+  renderAgentStrip();
+  agentSay(pause ? 'AI apps paused.' : 'AI apps resumed.', true);
+}));
+
+// FD-18: the key only pauses, at once, from any screen. Rust pauses before
+// the UI hears of the key (PO 3), so a busy UI can't hold it up; ag-state
+// carries the new state and this only tells the tester.
+function pauseKey(already) {
+  if (already) { toast('AI apps are already paused. Resume from the bar or Settings.', 4000); return; }
+  agState = { ...(agState ?? {}), paused: true };
+  renderAgentStrip();
+  toast('AI apps paused.', 3000);
+}
+
+// FD-14: at most one announcement every 5 s; events that come close together are said once.
+let agSayQueue = [];
+let agSayTimer = 0;
+let agSayBlockedUntil = 0;
+function agentSay(item, now = false) {
+  if (now) { $('bar-agent-live').textContent = typeof item === 'string' ? item : item.text; agSayBlockedUntil = Date.now() + 5000; return; }
+  agSayQueue.push(item);
+  if (agSayTimer) return;
+  const wait = Math.max(600, agSayBlockedUntil - Date.now());
+  agSayTimer = setTimeout(flushSay, wait);
+}
+function flushSay() {
+  agSayTimer = 0;
+  const q = agSayQueue;
+  agSayQueue = [];
+  if (!q.length) return;
+  const text = q.length === 1 ? q[0].text : q.every((x) => x.kind === 'set' && x.who === q[0].who)
+    ? `${q[0].who} set ${q.length} steps` : `${q[0].who} made ${q.length} changes`;
+  $('bar-agent-live').textContent = text;
+  agSayBlockedUntil = Date.now() + 5000;
+}
+
+// FD-12: an AI app's write never moves the tester; the bar stays on its step and says what changed.
+let agChangeSeq = 0;
+async function agentChanged(runId, client) {
+  if (!run || run.runId !== runId || !['bar', 'review', 'panel'].includes(current)) return;
+  const seq = ++agChangeSeq;
+  const before = new Map(run.steps.map((s) => [s.id, { status: s.status, images: s.images.map((i) => i.evidenceId) }]));
+  let v;
+  try { v = await invoke('run_view'); } catch { return; }
+  if (seq !== agChangeSeq || !v || !run || v.runId !== run.runId) return;
+  const who = clientText(client);
+  const said = [];
+  const caps = [];
+  for (const s of v.steps) {
+    const b = before.get(s.id);
+    if (!b) { said.push({ kind: 'add', who, text: `${who} added step ${s.number}` }); continue; }
+    if (b.status !== s.status) said.push({ kind: 'set', who, text: `${who} set step ${s.number} to ${STATUS[s.status]?.label ?? s.status}` });
+    for (const im of s.images) if (!b.images.includes(im.evidenceId) && im.byAgent) caps.push(im);
+  }
+  run = v;
+  if (current === 'bar') { renderBar(); showNotice(); }
+  else if (current === 'review' && !editing && !deleting && !addingAfter && !$('review-ag-confirm').contains(document.activeElement)) renderReview();
+  if (said.length) {
+    const last = said[said.length - 1];
+    const nodes = said.length > 1 && said.every((x) => x.kind === 'set') ? [`${who} set ${said.length} steps`] : [last.text];
+    agDid = { nodes, until: Date.now() + 5000 };
+    renderAgentStrip();
+    for (const x of said) agentSay(x);
+  }
+  // FD-16: an AI app's capture shows "Saved {fig} · by “name”" with Remove for 8 s.
+  if (caps.length && current === 'bar') {
+    const im = caps[caps.length - 1];
+    toast(`Saved ${im.fig} · by ${who}`, 8000, {
+      label: 'Remove',
+      aria: `Remove ${im.fig}, captured by ${clientFull(client)}`,
+      fn: async () => {
+        try { run = await invoke('evidence_remove', { evidenceId: im.evidenceId }); if (current === 'bar') renderBar(); toast(`Removed ${im.fig}`, 3000); } catch (e) { showError(e); }
+      },
+    });
+  }
+}
+
+// FD-15: the tester's text is never touched; the open panel says what happened.
+function agentConflict(p) {
+  if (!p?.client) return;
+  const text = agText('editing', { client: p.client });
+  if (current === 'panel') {
+    $('panel-agconflict').textContent = text;
+    $('panel-agconflict').hidden = false;
+  } else if (current === 'review') {
+    $('review-msg').textContent = text;
+  } else if (current === 'bar') {
+    agDid = { nodes: [text], until: Date.now() + 5000 };
+    renderAgentStrip();
+    agentSay(text, true);
+  }
+}
+
+// ----- Review: results set by AI apps (FD-21, FD-22, FD-24) and Agent activity (FD-23) -----
+
+const toConfirm = () => (run?.steps ?? []).filter((s) => s.agent && !s.agent.confirmed && !s.agent.rejected);
+
+function agentTags(s) {
+  const out = [];
+  if (s.agent && !s.agent.rejected) {
+    const t = el('span', s.agent.confirmed ? 'tag ag-tag-ok' : 'tag ag-tag');
+    t.append(s.agent.confirmed ? 'Set by AI app ' : '◆ Set by AI app ', clientNode(s.agent.client), s.agent.confirmed ? ', confirmed in Testmate' : ', not confirmed');
+    t.title = `Set by AI app ${clientFull(s.agent.client)}, ${s.agent.confirmed ? 'confirmed in Testmate' : 'not confirmed'}`;
+    out.push(t);
+  }
+  if (s.addedBy) {
+    const t = el('span', 'tag');
+    t.append('Added by AI app ', clientNode(s.addedBy));
+    out.push(t);
+  }
+  return out;
+}
+
+function agentActs(s) {
+  if (!s.agent || s.agent.confirmed || s.agent.rejected) return null;
+  const wrap = el('span', 'ag-acts');
+  const ok = button('Confirm', 'btn small ag-confirm', act(() => confirmStep(s)), `Confirm step ${s.number} result`);
+  ok.dataset.step = s.id;
+  const no = button('Reject', 'btn small ag-reject', act(() => rejectStep(s)), `Reject step ${s.number} result`);
+  wrap.append(ok, no);
+  return wrap;
+}
+
+function focusAfterConfirm(fromIdx) {
+  // FD-22: the next result still to confirm, else the summary line.
+  const btns = [...$('review-steps').querySelectorAll('.ag-confirm')];
+  const next = btns.find((b) => run.steps.findIndex((x) => x.id === b.dataset.step) >= fromIdx) ?? btns[0];
+  if (next) next.focus();
+  else { $('review-sub').tabIndex = -1; $('review-sub').focus(); }
+}
+
+async function confirmStep(s) {
+  const idx = run.steps.findIndex((x) => x.id === s.id);
+  run = await invoke('review_confirm', { stepId: s.id });
+  renderReview();
+  $('review-live').textContent = `Step ${s.number} result confirmed.`;
+  focusAfterConfirm(idx);
+}
+
+async function rejectStep(s) {
+  run = await invoke('review_reject', { stepId: s.id });
+  const st = run.steps.find((x) => x.id === s.id);
+  const label = STATUS[st?.status]?.label ?? 'Not run';
+  renderReview(cardSel(s, '.status-menu'));
+  toast(`Step ${s.number} back to ${label}`, 8000, {
+    label: 'Undo', kind: 'review', aria: `Undo: put back the AI app's result for step ${s.number}`,
+    fn: async () => {
+      try {
+        run = await invoke('review_unreject', { stepId: s.id });
+        if (current === 'review') renderReview(cardSel(s, '.ag-confirm'));
+        $('review-live').textContent = `Step ${s.number} is back to the AI app's result, not confirmed.`;
+      } catch (e) { showError(e); }
+    },
+  });
+}
+
+function renderAgentReview() {
+  const list = toConfirm();
+  const n = list.length;
+  $('review-ag').hidden = !n;
+  $('review-ag-count').textContent = n ? `${n} ${n === 1 ? 'result' : 'results'} set by AI apps ${n === 1 ? 'needs' : 'need'} your check` : '';
+  if (!n) $('review-ag-confirm').hidden = true;
+  else if (!$('review-ag-confirm').hidden) fillConfirmAll(list);
+  renderActivity();
+}
+
+// Value review #12: each row says what is being confirmed (no screenshot, the AI app's own words), so weak
+// results are seen before they are confirmed in bulk. The words are the AI app's: plain text, cut to 80.
+const AG_NOTE_MAX = 80;
+function agentNote(s) {
+  const t = (s.note || s.actual || s.reason || '').replace(/\s+/g, ' ').trim();
+  const chars = [...t];
+  return chars.length > AG_NOTE_MAX ? `${chars.slice(0, AG_NOTE_MAX - 1).join('').trimEnd()}…` : t;
+}
+
+function fillConfirmAll(list) {
+  $('review-ag-q').textContent = `Confirm these ${list.length} ${list.length === 1 ? 'result' : 'results'} set by AI apps?`;
+  $('review-ag-list').replaceChildren(...list.map((s) => {
+    const li = el('li', null, `Step ${s.number} · ${STATUS[s.status]?.label ?? s.status}`);
+    if (!s.images?.length) li.append(' · ', el('strong', 'ag-noshot', 'no screenshot'));
+    const note = agentNote(s);
+    if (note) {
+      const q = document.createElement('bdi');
+      q.textContent = note;
+      li.append(' · note: “', q, '”');
+    } else li.append(' · no note');
+    li.append(' · set by ', clientNode(s.agent.client));
+    return li;
+  }));
+}
+
+// Value review #11: [Next to check] goes to the next result still to check after the last one that had focus
+// (or the first), scrolls it into view and focuses its Confirm; after the last it starts again at the first.
+$('review-ag-next').addEventListener('click', () => {
+  const btns = [...$('review-steps').querySelectorAll('.ag-confirm')];
+  if (!btns.length) return;
+  const steps = run?.steps ?? [];
+  const at = (id) => steps.findIndex((x) => x.id === id);
+  const fromId = agNextAfter?.runId === run?.runId ? agNextAfter.step : null;
+  const fromIdx = fromId ? at(fromId) : -1;
+  const next = btns.find((b) => at(b.dataset.step) > fromIdx) ?? btns[0];
+  agNextAfter = { runId: run?.runId, step: next.dataset.step };
+  next.scrollIntoView({ block: 'center' });
+  next.focus();
+  const st = steps[at(next.dataset.step)];
+  $('review-live').textContent = `Step ${st?.number ?? ''}: result ${btns.indexOf(next) + 1} of ${btns.length} to check.`;
+});
+let agNextAfter = null; // { runId, step }: the last result's Confirm or Reject that had focus
+$('review-steps').addEventListener('focusin', (ev) => {
+  const b = ev.target?.closest?.('.ag-acts')?.querySelector('.ag-confirm');
+  if (b?.dataset.step) agNextAfter = { runId: run?.runId, step: b.dataset.step };
+});
+
+$('review-ag-all').addEventListener('click', () => {
+  fillConfirmAll(toConfirm());
+  $('review-ag-confirm').hidden = false;
+  $('review-ag-cancel').focus(); // FD-22: focus on Cancel
+});
+const closeConfirmAll = () => { $('review-ag-confirm').hidden = true; $('review-ag-all').focus(); };
+$('review-ag-cancel').addEventListener('click', closeConfirmAll);
+onEsc($('review-ag-confirm'), closeConfirmAll);
+$('review-ag-ok').addEventListener('click', act(async () => {
+  const ids = toConfirm().map((s) => s.id);
+  if (!ids.length) { closeConfirmAll(); return; }
+  run = await invoke('review_confirm_all', { stepIds: ids });
+  $('review-ag-confirm').hidden = true;
+  renderReview();
+  $('review-live').textContent = `${ids.length} ${ids.length === 1 ? 'result' : 'results'} confirmed.`;
+  focusAfterConfirm(0);
+}));
+
+function renderActivity() {
+  const rows = run?.activity ?? [];
+  const box = $('review-activity');
+  box.hidden = !rows.length;
+  $('review-activity-h').textContent = `AI app activity (${rows.length})`;
+  $('review-activity-rows').replaceChildren(...rows.map((r) => {
+    const tr = el('tr');
+    const step = r.stepId ? run.steps.find((x) => x.id === r.stepId) : null;
+    const app = el('td');
+    app.append(clientNode(r.client));
+    const outcome = r.code ? `Refused: ${agText(r.code, { client: r.client })}${r.count > 1 ? ` ×${r.count}` : ''}` : `Done${r.count > 1 ? ` ×${r.count}` : ''}`;
+    tr.append(el('td', null, r.at), app, el('td', null, AG_ACTION[r.action] ?? 'Other'), el('td', null, step ? `Step ${step.number}` : '—'), el('td', null, outcome));
+    return tr;
+  }));
+}
 
 start();

@@ -501,7 +501,7 @@ Commands:
   - case run: the empty step that Continue testing added.
 
   The notice reads "Removed 1 empty step. Restore it under Removed below." or "Removed N empty steps. Restore them under Removed below."
-- New `evidence_preview {evidenceId, maxPx?}` → raw bytes (`tauri::ipc::Response`, an ArrayBuffer in JS). The default is 2560 and the value is clamped to 320–4096. A PNG within the limit comes back as is; a larger image comes back as a JPEG resized to that long side.
+- New `evidence_preview {evidenceId, maxPx?}` → raw bytes (`tauri::ipc::Response`, an ArrayBuffer in JS). The default is 2560 and the value is clamped to 320–4096. A PNG within the limit comes back as is; a larger image comes back as a JPEG resized to that long side. A file that is there but not a PNG is refused as `{code: "not_png", message}` (QA P7 Q2-3), so the viewer says so instead of "missing"; any other failure stays a plain string.
 - Export file names use `{result}` at each export (F13 P2-4). Version numbers keep counting across names.
 
 Run log events (additive; old logs replay the same): `statusChanged`, `statusReverted`, `overallOverridden`. `statusCorrected` gains `reviewReason`.
@@ -547,3 +547,90 @@ Report text:
 - Report cover: "Retest of: the run of 18 Dec 2026, 14:05 IST (Failed) · run ID <id>", or "run ID <id> (earlier run not on this computer)". The Jira comment does not carry it yet (see the F16 review: Jira batch).
 
 UI-only changes in this batch (no IPC change): `run_setup_defaults {quick, requestId}` answers older than the last request are dropped; Run setup sends `env.environment`, `env.screen` and `env.locale`; the case's `CaseView.jiraKey` fills the key on a pick without IPC; `run_set_status` from the bar sends `expectStatus` and `advance: true`; `run_undo_mark {stepId}` backs the mark toast's Undo; `review_set_status` sends `reviewReason` for Fail/Blocked/Not run → Pass; `run_override {result, reason}` backs "Change overall result…"; `evidence_preview` backs the Review viewer.
+
+## Section L: AI apps (MCP), contract C0, 19 Dec 2026
+
+Owner: BE-app. Source of truth: `docs/dev/spec-mcp.md` L-E3, L-D3 and L-S; this section fixes the UI ↔ backend names for P2–P6. The agent-facing contract (tools, codes, app ↔ child messages) lives in `crates/testmate-core/src/mcp/` and `docs/dev/mcp-codes.json`, not here.
+
+Rules for every command below:
+- The UI never sees a raw app name. A name is always a `ClientName` made by `testmate_core::sanitize::client_display`; render it with `textContent` only, quoted as `“{short}”`, with " (unverified)" when `unverified`, " #{hash4}" when present, and `full` in `aria-label` and `title` (S-5, FD-2).
+- An app `id` is all 64 hex digits of `sha256(raw name)` (never shortened, so no crafted name can share a real app's id).
+- `allowAiApps`, the app list, pause, `pauseAgents` and the rotation stop are user-level only (FD-20). They live in `<config>/agents.json`, never in a settings level, so `--config` and project files can't reach them.
+- Errors reject with a plain string, as everywhere else.
+
+### Types
+
+```ts
+type ClientName = { short: string; full: string; hash4?: string; unverified: boolean };
+
+type AgentApp = {
+  id: string;                       // 64 hex of sha256(raw)
+  name: ClientName;
+  state: "allowed" | "denied";
+  connected: boolean;               // a call in the last 60 s (FD-4)
+  firstSeen: string; lastUsed: string | null;   // display strings, like RecentRun.lastSavedAt
+};
+
+type AgentsView = {
+  allow: boolean;                   // "Let AI apps use Testmate"
+  paused: boolean;
+  sockErr: "inUse" | "noWrite" | "other" | null;   // FD-26; the UI maps to ag.set.sockerr reasons, never an OS string
+  translocated: boolean;            // mac: running from AppTranslocation → every setup button off (FD-25)
+  nonstdPath: boolean;              // exe not at the standard install path → .mcpb off
+  rotationStopped: boolean;         // 3 Don't allow in 10 min (FD-10)
+  clientTimeoutMs: number;          // 60000 by default (P0)
+  lastConnection: { name: ClientName; at: string } | null;
+  apps: AgentApp[];
+};
+
+type AgentMark = { client: ClientName; confirmed: boolean; rejected: boolean };
+
+type ActivityRow = {                // run-level only, newest first, merged ×k (FD-23)
+  at: string; client: ClientName; action: string;  // tool name: data for the UI, which turns it into words; never in any text an AI app can read back (PO 6)
+  stepId: string | null; code: string | null;      // null = done; else a code from mcp-codes.json
+  count: number;                    // ×k
+};
+```
+
+The bar is 480 × 134 while AI apps are allowed (the AI apps row is reserved from the start, FD-13) and 480 × 112 otherwise; Rust sets the size, at most one resize per change of allow (PO 7).
+
+`RunView` gains `activity: ActivityRow[]`; `StepView` gains `agent: AgentMark | null`, `addedBy: ClientName | null`, `note: string` (the step note, `""` when none; an AI app's note arrives as a `noteSet` event, P4) and `noteBy: ClientName | null`. Image entries gain `byAgent: ClientName | null`.
+
+### Commands
+
+| Command | Args | Result | Notes |
+|---|---|---|---|
+| `agents_get` | — | `AgentsView` | |
+| `agents_set_allow` | `{ on: boolean }` | `AgentsView` | on: makes `mcp/` (0700 / private DACL), a new `mcp/secret`, binds the socket or pipe; off: cancels every connection, closes an open prompt as `not_connected`, deletes socket and secret (B1, L-E2 should-fix 4) |
+| `agents_pause` / `agents_resume` | — | `AgentsView` | act at once; survive restart (FD-18). The Settings and bar buttons call them. The "Pause AI apps" key does not: Rust pauses on the key (so a busy UI can't hold it up), emits `ag-state`, then the `hotkey` event with action `pauseAgents`, or `pauseAgentsAlready` when it was already paused; the UI only shows a toast |
+| `agents_app_remove` | `{ id }` | `{ undo: string }` | in-flight calls of that app get `denied` and commit nothing (FD-19) |
+| `agents_app_undo` | `{ undo }` | `AgentsView` | restores the list entry, not run control |
+| `agents_app_allow` | `{ id }` | `AgentsView` | a denied app becomes allowed |
+| `agents_ask_again` | — | `AgentsView` | clears `rotationStopped` |
+| `ag_consent_answer` | `{ promptId, answer: "notnow" \| "deny" \| "allow" \| "more" }` | `{ ok: true } \| { wait: true }` | `wait` = Allow pressed within 1 s of show or focus (FD-7); `more` only while `canMore` |
+| `ui_editing` | `{ stepId?: string, panel?: "fail" \| "reason" \| "barAsk" \| "barStop" \| "barAdd" \| null }` | `null` | the UI reports open panels so agent writes get `editing` and prompts wait (FD-9, FD-15) |
+| `review_confirm` / `review_reject` / `review_unreject` | `{ stepId }` | `RunView` | human-only (`HumanOnly` token in `commands/review.rs`); no tool reaches them (FD-21) |
+| `review_confirm_all` | `{ stepIds: string[] }` | `RunView` | |
+| `agents_setup_text` | `{ app: "claudeDesktop" \| "claudeCode" \| "vscode" \| "cursor" \| "codex" \| "gemini" }` | `{ text: string, where: string }` | absolute exe path + `--mcp`, no env, no secret (FD-25) |
+| `agents_save_mcpb` | — | `{ saved: boolean }` | save dialog; rejects with `{ reason }` text for `ag.mcpb.fail` |
+| `agents_install_link` | `{ app: "vscode" \| "cursor" }` | `null` | value review #4 (23 Dec): opens the app's own install link for this copy (VS Code `vscode:mcp/install?{encodeURIComponent(JSON)}` with `name`; Cursor `cursor://anysphere.cursor-deeplink/mcp/install?name=testmate&config={URL-encoded base64 JSON}`). The server is the Copy JSON one: absolute exe path + `--mcp`, no env. Refused like `agents_setup_text` where Testmate runs from Downloads or a disk image; a failure to open rejects with `"it may not be installed"`. The app shows its own install screen; Testmate's new-app prompt still comes on the first call |
+| `ag_jira_opened` | `{ openId: string, opened: boolean }` | `boolean` | the main window's answer to `ag-jira-open` (P6): `true` when it opened the screen; `false` when something else was open (the tool answers `busy`). Returns `false` when no call waits for that `openId` (it timed out after 5 s, `failed`). |
+| `export_run` (existing) | gains `confirmAgents: boolean` | `ExportResult` gains `needsAgentConfirm: number` | first call `false`; when `needsAgentConfirm > 0` the UI shows `ag.rv.export`, then calls with `true` (Export anyway, FD-24) |
+
+Formats per app are L-E E9 (Claude Code `claude mcp add --scope user`, VS Code `servers`, Codex TOML, the others `mcpServers`).
+
+### Events (registered at boot, FE-6)
+
+| Event | Payload |
+|---|---|
+| `run-changed` | `{ runId, rev, actor: "human" \| { client: ClientName } }` |
+| `ag-consent` | `{ op: "open" \| "close", promptId, kind: "newApp" \| "start" \| "control", client: ClientName, untrusted: string \| null, deadline: number, canMore: boolean, steps?: number, reason?: "answered" \| "timeout" \| "cancelled" \| "superseded" }`. `untrusted` is already `untrusted_box` text (S-7). `deadline` is epoch ms. `steps` (kind `start`) is the run's step count from the file, for "{n} steps". `reason` is on `close` only: the UI uses it, never the deadline, to say "No answer" (`timeout`); `cancelled` = the app went away or allow went off; `superseded` = held behind a bar row (it opens again later with a new `deadline`). A bar prompt is held while `ui_editing` says `barAsk`, `barStop` or `barAdd` is open, with its timer stopped, and opens when that row closes (PO 8); meanwhile `ag-state.waitask` is `true`. |
+| `ag-state` | `AgentsView & { connectedNames: ClientName[], controller: ClientName \| null, waitask: boolean }`. Sent on every change, including when an app stops counting as connected (60 s after its last call). |
+| `ag-conflict` | `{ stepId, client: ClientName }` |
+| `ag-activity` | `{ runId, row: ActivityRow }` |
+| `ag-jira-open` | `{ openId, kind: "upload" \| "bug", runId, issueKey?: string \| null, stepId?: string, number?: number, client: ClientName }`. An AI app asked for Testmate's own Jira screen (`jira_upload_prepare` / `bug_prepare`, P6). The UI opens the check or Log bug as the tester would, then answers with `ag_jira_opened`. When a prompt, panel, bar row, the pre-check or another Jira screen is open it opens nothing, answers `false` and tells the tester (value review #16: a toast, or the bar strip): "“{name}” asked to open the Jira check. Finish this first, then use Upload to Jira." / "… asked to open Log bug for step {n}. Finish this first, then use Log bug in Jira." |
+| `ag-run` | `{ runId, op: "started" \| "finished" }`. An AI app started a run (`run_start`, after the tester allowed it) or finished one (`run_finish`). The UI opens a started run in the bar from Home, Setup or Done, and moves from the bar or panel to Review when the run it shows is finished. |
+
+### Mock (`ui-tests/tests/mock-backend.js`, UI owns)
+
+Scenario keys `agents: {allow, paused, apps, translocated, nonstdPath, sockErr, clientTimeoutMs, rotationStopped, copyFails, mcpbFails, mcpbCancel, installFails, lastConnection}` and `agentResults: [{stepId, client, confirmed}]`; every command above with the same refusals; hooks `window.__MOCK_AGENT__.write(tool, args, client)`, `.ask(kind, client, untrusted)`, `.focus()`, `.blur()`. Names in the mock come from `testdata/sanitize-vectors.json` (`clientDisplay` rows), so the mock never sanitises on its own.

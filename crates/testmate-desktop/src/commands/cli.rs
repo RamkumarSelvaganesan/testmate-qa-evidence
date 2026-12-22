@@ -290,6 +290,7 @@ pub(crate) fn usage_for(program: &str, exe: &Path, windows: bool) -> String {
         ),
         (format!("{program} config check <file>"), "Check a team settings file"),
         (format!("{program} --selftest"), "Self test (prints JSON)"),
+        (format!("{program} --mcp"), "MCP server for AI apps (stdio)"),
         (format!("{program} --help | --version"), ""),
     ];
     let width = rows.iter().map(|(c, _)| c.chars().count()).max().unwrap_or(0) + 3;

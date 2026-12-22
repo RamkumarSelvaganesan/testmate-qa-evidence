@@ -29,6 +29,21 @@ let ctx = null;      // { show, showError, toast, back, openPrecheck }
 const extGuide = lazyModule(() => import('./extension.js'));
 const openExtensionGuide = (from) => openLazy(extGuide, from, (m, opener) => m.openExtensionGuide(opener));
 
+// Settings → AI apps (section L) loads on first use of its tab (agents.js), through openLazy.
+let agentsMod = null;
+const agents = lazyModule(() => import('./agents.js').then((m) => {
+  m.initAgents({
+    toast: (...a) => ctx.toast(...a),
+    showError: (e) => ctx.showError(e),
+    settings: () => settings,
+    isOpen: () => !$('settings').hidden && !$('pane-agents').hidden,
+    // The Pause AI apps key lives in Capture → Hotkeys, so the one-key-one-action check covers it (D1 item 4).
+    setKey: () => { selectTab('capture', false); recordKey('pauseAgents'); },
+  });
+  agentsMod = m;
+  return m;
+}));
+
 let settings = null;
 
 // ---------- theme ----------
@@ -122,6 +137,7 @@ function render() {
   renderLevels(s);
   renderNotices($('settings-notices'), s);
   renderProtection(s);
+  agentsMod?.settingsChanged();
 }
 
 // ---------- notices (spec K5 E1, E2, E4, E5, E12; K-R3 UX 2) ----------
@@ -690,6 +706,7 @@ function selectTab(name, focus) {
     $(t.getAttribute('aria-controls')).hidden = !on;
     if (on && focus) t.focus();
   }
+  if (name === 'agents') openLazy(agents, $('tab-agents'), (m) => m.openAgents()).catch((e) => ctx.showError(e));
 }
 
 // ---------- API evidence: connected browsers (spec I2, no pairing code) ----------

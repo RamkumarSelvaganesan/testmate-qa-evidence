@@ -119,6 +119,16 @@ jobs:
           node-version: lts/*
       - name: Self-test before packaging
         run: cargo run --release --locked -p testmate-desktop -- --selftest
+      # Claude Desktop files (spec-mcp.md L-E E9, L-S 10a): one fixed .mcpb per platform, holding only a
+      # manifest that starts the installed app with --mcp (no program inside). The test writes both and
+      # fails unless their SHA-256 matches the pins in mcp/setup/tests.rs, so every job writes the same bytes.
+      - name: Write the .mcpb files
+        shell: bash
+        env:
+          TESTMATE_MCPB_OUT: ${{ github.workspace }}/mcpb
+        run: >-
+          cargo test --release --locked -p testmate-desktop --bin testmate-desktop --
+          --ignored --exact mcp::setup::tests::write_release_mcpb_files
       - name: Build installers
         working-directory: crates/testmate-desktop
         run: npx --yes @tauri-apps/cli@^2 build ${{ matrix.args }}
@@ -130,6 +140,7 @@ jobs:
             target/universal-apple-darwin/release/bundle/dmg/*.dmg
             target/release/bundle/nsis/*.exe
             target/release/bundle/msi/*.msi
+            mcpb/*.mcpb
 
   publish:
     # One job creates the release and uploads every file, so parallel builds never race.
@@ -137,10 +148,57 @@ jobs:
     timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
+      # Only server.json is read from the repo here.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          path: src
+          sparse-checkout: server.json
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:
           path: dl
           merge-multiple: true
+      # The MCP Registry entry (spec-mcp.md L-S 10b) with this release's version, .mcpb URLs and SHA-256.
+      # It is kept as a workflow artifact only: publishing to the MCP Registry needs the owner's yes and is
+      # done by hand (mcp-publisher), never by this workflow.
+      - name: Fill server.json for this release
+        env:
+          DEV: ${{ needs.plan.outputs.dev }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          R="$RELEASES_OWNER/$RELEASES_REPO"
+          MAC="$(find dl -type f -name testmate-qa-evidence-macos.mcpb | head -n1)"
+          WIN="$(find dl -type f -name testmate-qa-evidence-windows.mcpb | head -n1)"
+          [ -n "$MAC" ] && [ -n "$WIN" ] || { echo "::error::The .mcpb files were not built"; exit 1; }
+          if [ "$DEV" = "true" ]; then
+            V="$(jq -r .version src/server.json)-dev.${SHA:0:7}"
+          else
+            V="${TAG#v}"
+          fi
+          jq --arg v "$V" --arg base "https://github.com/$R/releases/download/$TAG" \
+             --arg mac "$(sha256sum "$MAC" | cut -d' ' -f1)" --arg win "$(sha256sum "$WIN" | cut -d' ' -f1)" '
+            .version = $v
+            | .packages |= map(
+                .version = $v
+                | if (.identifier | test("-macos\\.mcpb$"))
+                  then .identifier = ($base + "/testmate-qa-evidence-macos.mcpb") | .fileSha256 = $mac
+                  else .identifier = ($base + "/testmate-qa-evidence-windows.mcpb") | .fileSha256 = $win end)
+            | ._meta["io.modelcontextprotocol.registry/publisher-provided"].status =
+                "Not published. Filled by release.yml; publishing to the MCP Registry needs the owner'"'"'s yes."' \
+            src/server.json > server.json
+          jq -e --arg v "$V" '.version == $v and (.packages | length == 2)
+            and all(.packages[]; (.fileSha256 | test("^[0-9a-f]{64}$")) and .fileSha256 != ("0" * 64)
+              and (.identifier | test("^https://github.com/.+/releases/download/.+\\.mcpb$"))
+              and (.identifier | test("mcp")))' server.json
+          cat server.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-json
+          if-no-files-found: error
+          path: server.json
       - name: Publish to the public releases repo
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
@@ -156,13 +214,13 @@ jobs:
           mkdir out
           while IFS= read -r -d '' f; do
             b="$(basename "$f")"; mv -- "$f" "out/${b// /.}"
-          done < <(find dl -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.msi' \) -print0)
+          done < <(find dl -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.msi' -o -name '*.mcpb' \) -print0)
           cd out
           ls -l
           [ -n "$(ls)" ] || { echo "::error::No installers were built"; exit 1; }
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          GUIDE="Install guide: https://github.com/$R#readme"
+          GUIDE="Install guide: https://github.com/$R#readme"$'\n\n'"Claude Desktop: install Testmate first, then open the .mcpb file for your computer (macos or windows). It holds no program; it starts the installed app."
           UNSIGNED="Builds are not yet signed by Apple or Microsoft, so your computer asks you to confirm the first time you open the app."
           if [ "$DEV" = "true" ]; then
             gh release delete dev -R "$R" --cleanup-tag --yes || true

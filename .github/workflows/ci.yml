@@ -89,6 +89,166 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build -p testmate-core --target wasm32-unknown-unknown --locked
 
+  # MCP server conformance (spec-mcp.md L-E3 §5 C, L-S 2/10b/11). Free hosted runners only.
+  # Gated: the app build and Inspector steps run only once the app has the `--mcp` entry,
+  # i.e. `ci/TESTMATE_MCP` exists (explicit switch) or the debug app's `--help` lists `--mcp`.
+  # Until then those steps are skipped and the job stays green. server.json is always checked.
+  mcp-conformance:
+    name: MCP conformance (${{ matrix.os }})
+    needs: lint
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      INSPECTOR: npx --prefix ci --no-install mcp-inspector --cli --config ci/mcp.json
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          # Inspector 2.20.0 needs Node ^22.23.4 || ^24.22.1 || >=26.12.1.
+          node-version: 24
+          check-latest: true
+          cache: npm
+          cache-dependency-path: ci/package-lock.json
+      - run: npm ci --prefix ci --no-audit --no-fund
+      - name: server.json matches the official MCP Registry schema (2025-12-11, pinned by SHA-256)
+        if: runner.os == 'macOS'
+        working-directory: ci
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/server.schema.json" \
+            https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json
+          echo "3fba09590c99f61735d234822279f4223fab9e300c0a81e81c91ab62a4114de0  $RUNNER_TEMP/server.schema.json" | shasum -a 256 -c -
+          SCHEMA="$RUNNER_TEMP/server.schema.json" node -e '
+            const Ajv = require("ajv"), addFormats = require("ajv-formats"), fs = require("fs");
+            const schema = JSON.parse(fs.readFileSync(process.env.SCHEMA, "utf8"));
+            const server = JSON.parse(fs.readFileSync("../server.json", "utf8"));
+            const ajv = new Ajv({ allErrors: true, strict: false }); addFormats(ajv);
+            if (server.$schema !== schema.$id) throw new Error("server.json $schema is not " + schema.$id);
+            if (!ajv.validate(schema, server)) { console.error(ajv.errorsText(ajv.errors, { separator: "\n" })); process.exit(1); }
+            for (const p of server.packages)
+              if (!/mcp/.test(p.identifier) || p.transport.type !== "stdio") throw new Error("registry rule: " + p.identifier);
+            console.log("server.json OK:", server.name, server.version);'
+      - name: Gate (does the app have the --mcp entry yet?)
+        id: gate
+        run: |
+          if [ -f ci/TESTMATE_MCP ] || git grep -q -e '"--mcp"' -- crates/testmate-desktop/src; then
+            echo "on=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No --mcp entry in the app yet; MCP conformance steps skipped."
+            echo "on=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.gate.outputs.on == 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.gate.outputs.on == 'true'
+      - name: Build the app (debug)
+        if: steps.gate.outputs.on == 'true'
+        run: cargo build -p testmate-desktop --locked
+      - name: Confirm --help lists --mcp (or ci/TESTMATE_MCP is set)
+        id: help
+        if: steps.gate.outputs.on == 'true'
+        run: |
+          if [ -f ci/TESTMATE_MCP ] || target/debug/testmate-desktop --help | grep -q -- '--mcp'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::--help does not list --mcp yet; Inspector steps skipped (add ci/TESTMATE_MCP to force)."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: MCP schema tests (tools against the official MCP schemas, all 3 versions)
+        if: steps.help.outputs.run == 'true'
+        run: cargo test -p testmate-core --locked -- 'mcp::'
+      - name: MCP stdio harness
+        if: steps.help.outputs.run == 'true' && hashFiles('crates/testmate-desktop/tests/mcp_harness.rs') != ''
+        run: cargo test -p testmate-desktop --test mcp_harness --locked
+      - name: Inspector CLI - tools/list equals the 15-tool snapshot
+        if: steps.help.outputs.run == 'true'
+        timeout-minutes: 5
+        run: |
+          $INSPECTOR --server testmate --method tools/list > "$RUNNER_TEMP/tools.json"
+          OUT="$RUNNER_TEMP/tools.json" node -e '
+            const fs = require("fs");
+            const got = JSON.parse(fs.readFileSync(process.env.OUT, "utf8")).tools;
+            const want = JSON.parse(fs.readFileSync("crates/testmate-core/src/mcp/schemas.json", "utf8"));
+            const names = (a) => a.map((t) => t.name).sort().join(",");
+            if (got.length !== 15 || names(got) !== names(want))
+              throw new Error("tools/list: got " + got.length + " [" + names(got) + "], want [" + names(want) + "]");
+            for (const t of got) if (!t.title || !t.description || !t.inputSchema || !t.annotations)
+              throw new Error(t.name + ": missing title, description, inputSchema or annotations");
+            console.log("tools/list OK:", got.length, "tools");'
+      - name: Inspector CLI - a bad input is a tool error naming the field (MCP 2025-11-25)
+        if: steps.help.outputs.run == 'true'
+        timeout-minutes: 5
+        run: |
+          $INSPECTOR --server testmate --method tools/call --tool-name runs_list --tool-arg limit=0 > "$RUNNER_TEMP/bad.json"
+          OUT="$RUNNER_TEMP/bad.json" node -e '
+            const r = JSON.parse(require("fs").readFileSync(process.env.OUT, "utf8"));
+            const s = r.structuredContent || {};
+            if (r.isError !== true || s.code !== "bad_input" || !/limit must be from 1 to 50/.test(s.text))
+              throw new Error("bad input: " + JSON.stringify(r));
+            console.log("bad_input OK:", s.text);'
+      # QA P7 F3: the .mcpb files start the installed app, outside the bundle. The published MCPB validator
+      # accepts that; pin it so a later validator (which wants the program inside the bundle) can't change
+      # the result unseen. A real Claude Desktop install stays a hands-on check (docs/review/README.md).
+      - name: .mcpb manifests pass the published MCPB validator (@anthropic-ai/mcpb 2.1.2, pinned)
+        if: runner.os == 'macOS' && steps.help.outputs.run == 'true'
+        timeout-minutes: 15
+        run: |
+          OUT="$RUNNER_TEMP/mcpb"
+          TESTMATE_MCPB_OUT="$OUT" cargo test -p testmate-desktop --locked -- --ignored --exact mcp::setup::tests::write_release_mcpb_files
+          for f in "$OUT"/*.mcpb; do
+            d="$OUT/$(basename "$f" .mcpb)"
+            mkdir -p "$d"
+            python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$f" "$d"
+            npx --yes @anthropic-ai/mcpb@2.1.2 validate "$d/manifest.json"
+          done
+      - name: Inspector CLI - tools/call testmate_status (app not running -> connected:false)
+        if: steps.help.outputs.run == 'true'
+        timeout-minutes: 5
+        run: |
+          $INSPECTOR --server testmate --method tools/call --tool-name testmate_status > "$RUNNER_TEMP/status.json"
+          OUT="$RUNNER_TEMP/status.json" node -e '
+            const r = JSON.parse(require("fs").readFileSync(process.env.OUT, "utf8"));
+            if (r.isError || !r.structuredContent || r.structuredContent.connected !== false)
+              throw new Error("testmate_status: " + JSON.stringify(r));
+            if (JSON.stringify(JSON.parse(r.content[0].text)) !== JSON.stringify(r.structuredContent))
+              throw new Error("content[0].text differs from structuredContent");
+            console.log("testmate_status OK:", JSON.stringify(r.structuredContent));'
+      # Risk 3 (L-E3 §7): the release exe is a GUI-subsystem binary on Windows. Prove that an
+      # MCP client's redirected stdio still reaches it.
+      - name: Windows release build - Inspector tools/list and status
+        if: runner.os == 'Windows' && steps.help.outputs.run == 'true'
+        timeout-minutes: 45
+        run: |
+          cargo build -p testmate-desktop --release --locked
+          $INSPECTOR --server testmate-release --method tools/list | node -e '
+            let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+              const n = JSON.parse(s).tools.length; if (n !== 15) throw new Error("release tools/list: " + n);
+              console.log("release tools/list OK:", n); });'
+          $INSPECTOR --server testmate-release --method tools/call --tool-name testmate_status | node -e '
+            let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+              const r = JSON.parse(s); if (r.isError || r.structuredContent?.connected !== false)
+                throw new Error("release status: " + s);
+              console.log("release testmate_status OK"); });'
+
+  deny:
+    name: cargo-deny (licences, bans, sources)
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          # --workspace: default-members leaves out testmate-desktop, so name every member.
+          arguments: --workspace
+          command: check
+          command-arguments: licenses bans sources
+
   audit:
     timeout-minutes: 45
     runs-on: ubuntu-latest

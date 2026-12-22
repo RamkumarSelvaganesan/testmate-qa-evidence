@@ -6,7 +6,7 @@ The guide describes the app as it is built today (December 2026, beta). Screens 
 
 Words in **bold** are the exact names of buttons, fields and screens in the app. Words in "quotes" are exact messages the app shows.
 
-**Walkthrough video.** A 7-minute Tanglish walkthrough of every feature, with Latin-script subtitles: [testmate-walkthrough-tanglish.mp4](video/testmate-walkthrough-tanglish.mp4) ([subtitles](video/testmate-walkthrough-tanglish.srt), [script and chapter times](video/walkthrough-script.md)).
+**Walkthrough video.** An 8-minute Tanglish walkthrough of every feature except AI apps (section 11), which came later, with Latin-script subtitles: [testmate-walkthrough-tanglish.mp4](video/testmate-walkthrough-tanglish.mp4) ([subtitles](video/testmate-walkthrough-tanglish.srt), [script and chapter times](video/walkthrough-script.md)).
 
 **Videos.** Feature sections have a short clip: an animated preview you can watch in place, with a link to the full MP4 video under it. The clips use demo data only.
 
@@ -22,11 +22,12 @@ Words in **bold** are the exact names of buttons, fields and screens in the app.
 8. [Verify a run](#8-verify-a-run)
 9. [Jira](#9-jira)
 10. [Browser extension for API evidence](#10-browser-extension-for-api-evidence)
-11. [Settings reference](#11-settings-reference)
-12. [Troubleshooting and FAQ](#12-troubleshooting-and-faq)
-13. [Privacy and security](#13-privacy-and-security)
-14. [For QA leads](#14-for-qa-leads)
-15. [Glossary](#15-glossary)
+11. [Use Testmate with an AI app](#11-use-testmate-with-an-ai-app)
+12. [Settings reference](#12-settings-reference)
+13. [Troubleshooting and FAQ](#13-troubleshooting-and-faq)
+14. [Privacy and security](#14-privacy-and-security)
+15. [For QA leads](#15-for-qa-leads)
+16. [Glossary](#16-glossary)
 
 ---
 
@@ -39,7 +40,7 @@ It replaces the usual routine of pressing Print Screen, pasting into Word, typin
 Key facts:
 
 - **It is free and open source.** There is no account and no licence key.
-- **It works offline.** Everything stays on your computer unless you choose to upload it.
+- **It works offline.** Your runs and reports are saved on your computer. Testmate sends them to Jira only when you choose to upload, and to an AI app only if you turn on AI apps.
 - **Jira is optional.** You can upload a report to a Jira issue, or log a bug from a failed step, but you never have to.
 - **It runs on macOS 13 or later, and on Windows 10 (version 1903 or later) or Windows 11.**
 
@@ -90,7 +91,7 @@ The builds are not "signed" yet. Signing is a paid certificate that tells macOS 
 2. If you see "Windows protected your PC", click **More info**, then **Run anyway**.
 3. Follow the installer. If your PC is missing the Microsoft Edge WebView2 Runtime (a Microsoft component Testmate needs to draw its windows), the installer downloads it for you.
 
-If your company's security software blocks the app, ask IT to allow it. Section 14 has notes for IT.
+If your company's security software blocks the app, ask IT to allow it. Section 15 has notes for IT.
 
 ### The pre-check
 
@@ -341,7 +342,7 @@ The bar and its messages never appear in your screenshots.
 
 ### What gets captured
 
-By default, Capture takes the full screen that shows the app you are testing. You can change this in **Settings → Capture** (section 11):
+By default, Capture takes the full screen that shows the app you are testing. You can change this in **Settings → Capture** (section 12):
 
 - **Full screen**: the whole screen.
 - **Selected region**: an area you draw. A dimmed overlay appears over a still picture of the screen from the moment you pressed the key. That picture is what gets saved, so menus that close on their own are still in it. Drag to select the area. Or press an arrow key to place a box, then use the arrow keys to move it 1 px (**Shift** + arrow: 10 px, **Alt** + arrow: resize) and **Enter** to capture it. Press **Enter** to reuse the last box, or **Esc** to cancel. **Esc** and waiting 2 minutes capture nothing. If the screen changed since the last box (another resolution, scale or monitor), the overlay says "The screen changed. Draw the region again."
@@ -398,7 +399,7 @@ The letters are the keys where P, F, B, K, N and U sit on an English keyboard. T
 
 ### Set your own keys
 
-All 12 bar actions can have a key: Capture, Region, Result menu, Show or hide bar, Pass, Fail, Blocked, Skip, Next, Previous, Undo and Focus bar. Only the first four have one by default. **Focus bar** lets keyboard users move through the bar's buttons with Tab; a ring shows which button is selected, and **Esc** gives the keyboard back to the app you were testing. After the Fail panel (Save or Cancel), the keyboard also goes back to that app.
+All 12 bar actions can have a key: Capture, Region, Result menu, Show or hide bar, Pass, Fail, Blocked, Skip, Next, Previous, Undo and Focus bar. Only the first four have one by default. The list also has **Pause AI apps** (section 11), with no default key. **Focus bar** lets keyboard users move through the bar's buttons with Tab; a ring shows which button is selected, and **Esc** gives the keyboard back to the app you were testing. After the Fail panel (Save or Cancel), the keyboard also goes back to that app.
 
 1. Open **⚙ Settings → Capture** and scroll to **Hotkeys**.
 2. Click **Record** on a row. The button changes to **Press keys…**. While it listens, your hotkeys are paused so they don't fire.
@@ -683,7 +684,7 @@ The Word and PDF reports have the same content:
 - **One section per step:** action, expected result, actual result ("As expected." for Pass), the severity of a Fail when one was chosen ("Severity: Major"), every attempt, and every screenshot with its caption and capture time, for example "Fig 3.2 · 14:41:08 IST". Bugs linked to the step and attached API calls are listed too.
 - **Audit lines:** edits made in Review, deleted steps and reopened runs.
 
-The page is A4 or Letter (see **Paper size** in section 11), with 2 cm margins in both formats. The cover, the summary and the checksums are portrait. A step with a normal widescreen screenshot is printed on landscape pages, so the text in the screenshot is larger. The first screenshot of a step always shares the page with the step's heading: a tall one is made smaller to fit there rather than leave the heading alone on a page.
+The page is A4 or Letter (see **Paper size** in section 12), with 2 cm margins in both formats. The cover, the summary and the checksums are portrait. A step with a normal widescreen screenshot is printed on landscape pages, so the text in the screenshot is larger. The first screenshot of a step always shares the page with the step's heading: a tall one is made smaller to fit there rather than leave the heading alone on a page.
 
 The Word file's properties (File → Info) show the report title, the tester as author and the export time. Nothing else about you or your computer is stored there. Each screenshot in the Word report has its caption as alt text, for screen readers.
 
@@ -725,7 +726,7 @@ Inside the run folder:
 | `files/` | Attached API calls and console logs, if any |
 | `manifest.json` | The run's file list with a fingerprint of every file, the Testmate version that exported it and the export time in UTC (used by Verify, section 8) |
 
-You can change the folder, the folder layout and the file name pattern in Settings (section 11).
+You can change the folder, the folder layout and the file name pattern in Settings (section 12).
 
 ### Report versions
 
@@ -903,9 +904,10 @@ Other commands use the same program. On Windows, `testmate-verify.cmd` adds `ver
 | `--help`, `-h` or `help` (and `/?` on Windows) | Prints a short usage text on the standard output and exits with 0. |
 | `--version` (or `-V`) | Prints "Testmate QA Evidence" and the version, and exits with 0. |
 | `verify <folder>` (or `--verify <folder>`) | Checks a run folder (above). `verify --help` prints how to use it and exits with 0. |
-| `config check <file>` | Checks a team settings file without opening the app (section 11). Exits with 0 when there are no problems, 1 when it found any, 3 when typed wrongly. |
-| `--config <file>` or `--config=<file>` | Opens the app with a team settings file (section 11). Use it once. If the file is missing or can't be used, the reason is printed on the error output and shown on Home. |
+| `config check <file>` | Checks a team settings file without opening the app (section 12). Exits with 0 when there are no problems, 1 when it found any, 3 when typed wrongly. |
+| `--config <file>` or `--config=<file>` | Opens the app with a team settings file (section 12). Use it once. If the file is missing or can't be used, the reason is printed on the error output and shown on Home. |
 | `--selftest` | Runs a built-in check with no window and prints the result as JSON. Exit 0 means it passed. |
+| `--mcp` | Used by AI apps, not by you. Starts the AI-app connection on standard input and output, with no window (section 11). It works only while Testmate is open with **Let AI apps use Testmate** on. |
 | Anything else | Prints what is wrong and the usage text on the error output, and exits with 3. No window opens. |
 
 "Anything else" covers an unknown option such as `-v` or `--verbose`, an empty argument (for example an unset `"$FOLDER"`), a mistyped command such as `verfy`, a file name (Testmate can't open a file from the command line: open the app and choose **Open test cases**), and extra words after a command, such as `--version --json`. Every argument is checked, not only the first. Help, version and errors never open a window, so a script never waits for one.
@@ -921,6 +923,7 @@ Usage:
   "Testmate QA Evidence" verify <folder>       Check an exported run folder
   "Testmate QA Evidence" config check <file>   Check a team settings file
   "Testmate QA Evidence" --selftest            Self test (prints JSON)
+  "Testmate QA Evidence" --mcp                 MCP server for AI apps (stdio)
   "Testmate QA Evidence" --help | --version
 
 verify exit codes: 0 unchanged, 1 changed, 2 missing or unfinished, 3 usage.
@@ -1216,7 +1219,285 @@ There is nothing to attach then, so the Attach row is hidden.
 
 ---
 
-## 11. Settings reference
+## 11. Use Testmate with an AI app
+
+An AI app on your computer, such as Claude Desktop, Claude Code, VS Code with Copilot, Cursor, Codex or Gemini CLI, can work with Testmate while you test. It can list your test cases and runs, start a run, take screenshots during a run you allowed, and mark steps. You stay in charge: you allow each app, you allow each run it starts or controls, and you check its results before they count as confirmed.
+
+This is optional and **off by default**. Testmate works the same without it.
+
+Testmate uses the Model Context Protocol (MCP), the open standard most AI apps use to connect to tools. You don't need to know anything about it: Testmate gives you the setup text to copy.
+
+![Settings → AI apps with Let AI apps use Testmate on, the three points and the warning, one allowed app connected now, and the Connect an AI app list](guide/images/settings-ai-apps.png)
+
+### What an AI app can do, and what it can't
+
+| An AI app can | An AI app can't |
+| --- | --- |
+| Read your test cases, your runs and their steps, results and notes | Delete anything: runs, steps or screenshots |
+| Start a run, after you allow it | Upload to Jira or create a bug by itself. It can only open Testmate's privacy check, and nothing is sent until you confirm there. |
+| Take screenshots and mark steps in a run you allowed | Take a screenshot outside a run you allowed |
+| Add a step, and add a test case to the **Agent cases** file | See the screenshots it takes, API call bodies, report files or file paths |
+| Finish and export a run when every result is confirmed | Confirm or reject results, or use **Export anyway**. Only you can, in Testmate. |
+| Ask Testmate's status ("What is Testmate's status?") | Change your settings, your hotkeys, or whether AI apps are allowed |
+
+Testmate must be open. An AI app can't start Testmate; if it is closed, the AI app is told "Open Testmate and turn on Settings → AI apps."
+
+### Turn it on
+
+1. Open **⚙ Settings → AI apps**.
+2. Read the three points under **Let AI apps use Testmate**: what AI apps can do, what they receive, and what they never get. They are quoted in full in [What is shared](#what-is-shared).
+3. Read the warning under it, then turn on **Let AI apps use Testmate**.
+4. Optional but recommended: set a **Pause AI apps** key. There is no default key. Click **Change** next to **Pause AI apps key** (it opens the Hotkeys list in **Settings → Capture**). The same rules as every other hotkey apply: one key, one action (see [The hotkey rule](#the-hotkey-rule)).
+
+Turn it on only while you use it. When you turn it off, every AI app is disconnected at once: "AI apps are off. Connected apps were disconnected."
+
+This is a personal setting. A team `testmate.yml` or a `--config` file can't turn it on, and can't change the list of allowed apps, the pause, or the **Pause AI apps** key.
+
+If Testmate can't open the connection, Settings shows "Couldn't open the connection for AI apps: {reason}. Turn it off and on again." The reason is one of: another copy of Testmate is using it; Testmate can't write to its data folder; an unexpected system error.
+
+### Connect your AI app
+
+Under **Connect an AI app**, each AI app has its own row and button. Testmate puts the real path to Testmate on your computer into the setup text, with `--mcp` after it. Paste it where the row says, then restart the AI app. The table shows the Mac file names; on Windows the rows say `%USERPROFILE%\.cursor\mcp.json` and so on, the same files in your user folder.
+
+| AI app | Button | Where it goes |
+| --- | --- | --- |
+| Claude Desktop | **Save .mcpb file…** or **Copy JSON** | Open the saved `.mcpb` file to add Testmate. Or paste the JSON into `claude_desktop_config.json` (in Claude Desktop: Settings → Developer → Edit Config). |
+| Claude Code | **Copy command** | Run it once in a terminal. It adds Testmate for your user, in every project. |
+| VS Code (Copilot agent mode) | **Add to VS Code** or **Copy JSON** | **Add to VS Code** asks VS Code to install it: check what VS Code shows, then choose **Install**. Or paste the JSON into `~/.copilot/mcp-config.json` (VS Code's **Copilot Global** file), then start a new chat. |
+| Cursor | **Add to Cursor** or **Copy JSON** | **Add to Cursor** asks Cursor to install it: check what Cursor shows, then choose **Install**. Or paste the JSON into `~/.cursor/mcp.json`. |
+| Codex | **Copy TOML** | `~/.codex/config.toml` |
+| Gemini CLI | **Copy JSON** | `~/.gemini/settings.json` |
+| ChatGPT | none | "ChatGPT can't connect to apps on your computer yet." |
+
+After **Copy**, Testmate tells you the next step and how to check it, for example "Copied. Paste it into ~/.cursor/mcp.json. Cursor loads it; if Testmate doesn't show, restart Cursor. Ask it: “What is Testmate's status?”" (Claude Code: "Copied. Run it in a terminal, then start a new Claude Code session. …"; VS Code: "… then start a new chat (or restart VS Code). …"). If the copy fails, it says "Couldn't copy. The setup is selected below: press ⌘C / Ctrl+C." and shows the text in a box, already selected.
+
+After **Add to VS Code** or **Add to Cursor**, Testmate says "VS Code is opening. Check what it shows, then choose Install." The AI app shows its own install screen; Testmate's new-app prompt still comes the first time the app uses Testmate. If the app doesn't open, Testmate says "Couldn't open Cursor: it may not be installed. Use Copy JSON." The link carries the same setup as **Copy JSON**: the path to Testmate and `--mcp`, nothing else.
+
+What the setup looks like on a Mac (Testmate fills in your real path; on Windows it is the path where Testmate is installed):
+
+Claude Code:
+
+```sh
+claude mcp add --scope user testmate -- "/Applications/Testmate QA Evidence.app/Contents/MacOS/Testmate QA Evidence" --mcp
+```
+
+VS Code (`~/.copilot/mcp-config.json`):
+
+```json
+{
+  "mcpServers": {
+    "testmate": {
+      "type": "stdio",
+      "command": "/Applications/Testmate QA Evidence.app/Contents/MacOS/Testmate QA Evidence",
+      "args": ["--mcp"],
+      "tools": ["*"]
+    }
+  }
+}
+```
+
+Claude Desktop (JSON), Cursor and Gemini CLI:
+
+```json
+{
+  "mcpServers": {
+    "testmate": {
+      "command": "/Applications/Testmate QA Evidence.app/Contents/MacOS/Testmate QA Evidence",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+If the file already has other entries, add only the `"testmate": { … }` part inside the existing `mcpServers` (or `servers`) block. In VS Code, `"tools": ["*"]` offers all of Testmate's tools; VS Code still asks before it runs one.
+
+Codex:
+
+```toml
+[mcp_servers.testmate]
+command = "/Applications/Testmate QA Evidence.app/Contents/MacOS/Testmate QA Evidence"
+args = ["--mcp"]
+```
+
+Good to know:
+
+- **Use your user settings, not a project's file.** "This contains the path to Testmate on this computer. Don't commit it to a shared project." The setup never contains a password, key or token.
+- **Mac: run Testmate from Applications.** If Testmate runs from Downloads or a disk image, every button is off: "Copy is off: Testmate is running from Downloads or a disk image. Move it to Applications, then open it again."
+- **The `.mcpb` file** starts Testmate from where it is installed now: **Applications** or your own **Applications** folder (`~/Applications`) on a Mac, the install folder on Windows. Save it again if you move Testmate. If Testmate can't tell where it runs from, the button says "Testmate can't make this file on this computer. Use Copy JSON." The file contains no program, only the setup. The files published with each release (with SHA-256 checksums) are for the usual install folders. Known limit: the file is checked with the published MCPB validator (version 2.1.2); if your Claude Desktop won't open it, use **Copy JSON**.
+- **After an update**, open Testmate once yourself before your AI app uses it. Testmate builds are not signed yet (see [Why you see a security warning](#why-you-see-a-security-warning)), so the system may hold a new version until you open it. On Windows 11 with Smart App Control on, unsigned apps are blocked, including Testmate itself.
+- **Check that it works.** Ask your AI app: "What is Testmate's status?" Settings shows "Last connection: “{app}”, {time}." or "No AI app has connected yet."
+- **ChatGPT** is not supported in this version. If set up anyway through OpenAI's tunnel, every tool call and result goes through OpenAI's servers and your workspace.
+
+### The permission prompts
+
+Testmate asks you before an AI app does anything new. Every prompt shows "(name not verified)": the name is what the app says about itself, and Testmate can't check it.
+
+| Prompt | When | Where |
+| --- | --- | --- |
+| "An AI app calling itself “{app}” wants to use Testmate" | The first time an app you haven't answered asks for anything | The main window. During a run, the bar shows a line with **Open**. |
+| "“{app}” wants to start a run" | The app wants to start a run. The box shows the test case, file and number of steps. | The main window. An app can't start a run while one is open. |
+| "“{app}” wants to control this run" (second line: "Name not verified.") | The app's first screenshot or change in a run you started | The capture bar |
+
+![The capture bar asking: “Claude Code” wants to control this run, Name not verified, with Not now, Don't allow, Allow and 45 s left](guide/images/ai-control-prompt.png)
+
+![The new-app prompt: An AI app calling itself “Claude Code” (name not verified) wants to use Testmate, ending It will ask you again before it starts or controls a run, with You have 45 seconds to answer, Not now, Don't allow and Allow](guide/images/ai-new-app-prompt.png)
+
+The new-app prompt says what the app can do, that what it reads is sent to its AI provider, and that it will ask you again before it starts or controls a run.
+
+Each prompt has three buttons:
+
+- **Allow**: lets the app go ahead. No button is selected when the prompt opens, so a key you were typing in another app can't answer it. To allow, click **Allow**, or press Tab until **Allow** is selected and then press Enter or Space. Allow works only 1 second after the prompt appears (and after Testmate's window comes to the front); before that you see "Wait a second, then choose."
+- **Don't allow**: refuses. Testmate remembers it for that app name until you change it in **Settings → AI apps**. After you choose **Don't allow** 3 times in 10 minutes, Testmate stops asking about new apps until you click **Ask about new apps again** in Settings. An app can report a different name, so this is a convenience, not a lock.
+- **Not now**: decide later. **Esc** does the same. Nothing is remembered; the app can ask again after a minute.
+
+In the main window, **More time** appears in the last 20 seconds when the AI app can wait longer. Each click adds 45 seconds. On the bar, press your **Focus bar** key first to answer with the keyboard ("Press the Focus bar key to answer with the keyboard.").
+
+You have 45 seconds to answer ("You have 45 seconds to answer."; you hear "10 seconds left to answer." once). With no answer, the app is not allowed this time: "No answer, so “{app}” was not allowed this time. It can ask again in a minute." Testmate shows one prompt at a time, and waits while you have another question open in the bar or a screenshot is being taken.
+
+If Testmate is behind other windows when a prompt opens, it doesn't take the focus. The Dock icon bounces (Mac) or the taskbar button flashes (Windows) once. Watch for it: Testmate sends no system notification.
+
+With **Hide Testmate from screenshots and screen sharing** on, the prompts show on your screen but not in screen shares.
+
+### While an AI app works
+
+During a run, a line under the bar buttons shows what AI apps are doing:
+
+| Line | Meaning |
+| --- | --- |
+| ● “{app}” connected | The app used Testmate in the last minute. |
+| ● “{app}” and 2 more connected | More than one app is connected. |
+| ● “{app}” is controlling this run | You allowed it to take screenshots and mark steps in this run. |
+| ‖ AI apps paused **Resume** | You paused AI apps. |
+
+While AI apps are allowed, the bar is one line taller during a run, so it doesn't jump when the line appears.
+
+- **The bar stays on your step.** When an app marks another step, the line says, for example, "“Claude Code” set step 4 to Fail", and the bar stays where you are.
+- **Screenshots by an AI app** are marked: a thin outline shows on the captured screen for 1 second (it is not in the screenshot), then "Saved Fig 2.1 · by “{app}”" with **Remove** for 8 seconds. With **Hide Testmate from screenshots and screen sharing** off, Testmate's windows are hidden for a moment during each of these screenshots.
+- **Only one AI app controls a run.** Others can read it but not change it.
+- **Your text is never overwritten.** While you have the Fail panel, a reason prompt or a saved draft open on a step, an AI app can't change that step. The panel shows "“{app}” tried to change this step while you were editing. Your text is kept."
+
+![The capture bar with the line “Claude Code” is controlling this run and the Pause AI apps button](guide/images/ai-bar-controlling.png)
+
+### Pause AI apps
+
+**Pause AI apps** stops every AI app at once, for reads and changes. Use the **Pause AI apps** button on the bar, the **Pause** button on Home, or your **Pause AI apps** key. It works immediately, even in the middle of a screenshot.
+
+- While paused, AI apps can't read or change anything; they are only told they are paused. Settings shows "AI apps are paused. They can't read or change anything until you resume."
+- Pausing stays on after you restart Testmate.
+- The key only pauses. Pressing it again says "AI apps are already paused. Resume from the bar or Settings."
+- To resume, click **Resume** on the bar or on Home, or **Resume AI apps** in Settings: "AI apps resumed."
+
+While **Let AI apps use Testmate** is on, Home shows a line under the header: "● AI apps on · “{app}” connected" (or "No AI app connected", or "“{app}” and 2 more connected") with **Pause**. While paused it says "‖ AI apps paused. They can't read or change anything until you resume." with **Resume**. The line is not shown when the setting is off.
+
+![Home with the line ● AI apps on · “Claude Code” connected and the Pause button, above Open a test case file](guide/images/ai-home-status.png)
+
+To stop an app for good, turn off **Let AI apps use Testmate**, or click **Remove** next to it under **Allowed apps**.
+
+### Manage allowed apps
+
+**Settings → AI apps → Allowed apps** lists every app that asked, with **First seen**, **Last used** and its state: **Allowed**, **Not allowed** or **● Connected now**. "Names are what each app says about itself. They don't prove which app it is."
+
+- **Remove** means "ask me again next time". On a **● Connected now** row, Testmate first asks "Remove “{app}”? It stops controlling this run now." with **Cancel** selected. Other rows show **Undo** for 8 seconds.
+- A **Not allowed** row has **Allow**.
+- An app that doesn't report a name shows as "Unknown AI app".
+
+### Check its work
+
+Results set by an AI app don't count as confirmed until you confirm them in **Review**.
+
+- The Review header shows, for example, "3 results set by AI apps need your check", with **Next to check** and **Confirm all…**. **Next to check** goes through the results one by one in step order, selects that step's **Confirm**, and starts again after the last ("Step 4: result 2 of 3 to check.").
+- Each such step has the tag "◆ Set by AI app “{app}”, not confirmed", with **Confirm** and **Reject**.
+  - **Confirm**: the tag becomes "Set by AI app “{app}”, confirmed in Testmate".
+  - **Reject**: the step goes back to its status and note from before the app changed it, with **Undo** for 8 seconds.
+  - If you change the status yourself, the result is yours.
+  - If the app changes the step again after you confirmed it, it needs your check again.
+- **Confirm all…** asks "Confirm these 3 results set by AI apps?" and lists every step first, with what you are confirming: "Step 3 · Fail · **no screenshot** · note: “Checkout total shows 0.00” · set by “{app}”". "no screenshot" shows only when the step has none, and "no note" when the app gave no text. **Cancel** is selected.
+- Notes, steps and screenshots from an app are marked too: "Note from AI app “{app}”", "Added by AI app “{app}”", and a caption ending "captured by AI app “{app}”". Test cases an app writes go to the **Agent cases** file, marked "Written by AI app “{app}”".
+- **AI app activity (n)** under the steps lists what AI apps did and what Testmate refused, newest first. The same refusal repeated within a minute is one row with a count, such as ×12. It stores the action, step and app name only, never the text the app sent.
+
+![Review with 1 result set by AI apps needs your check, step 3 tagged Set by AI app “Claude Code”, not confirmed, with Next to check, Confirm and Reject, and AI app activity open](guide/images/ai-review.png)
+
+An AI app can't finish or export a run while results are not confirmed or steps are Not run; it is told to let you decide. You can: Export shows "3 results from AI apps are not confirmed. The report will mark them "not confirmed"." with **Back to review** and **Export anyway**.
+
+### Jira: the AI app asks, you send
+
+An AI app can't upload to Jira or create a bug. It can only ask Testmate to open the same screen you open yourself:
+
+- **Upload a run**: Testmate opens **Check before upload** for that run (or first asks for the issue key, if the run has none).
+- **Log a bug for a failed or blocked step**: Testmate opens **Log a bug for step {n}**. During a run the window grows for it, and goes back to the bar when you close it.
+
+A message says "“{app}” opened this check. Nothing is sent to Jira until you confirm." You check the files and text, tick the box that says you checked them for personal data, and send, or press **Cancel**. The app is only told that the check opened, and it never gets your Jira site, email or token. When it reads the run later, it sees the issue key of a bug you created, like any Jira issue key.
+
+If you already have a Jira screen, a prompt or the Fail panel open, Testmate opens nothing and the app is told "Testmate is busy with this run. Try again in a moment." You are told too, for 8 seconds (on the bar, in the AI apps line): "“{app}” asked to open Log bug for step 4. Finish this first, then use Log bug in Jira." or "“{app}” asked to open the Jira check. Finish this first, then use Upload to Jira." A step that didn't fail gets "No failed step with that ID."
+
+### In the report
+
+When an AI app acted in a run, the Word and PDF report says so:
+
+- **Cover**: for example "AI app actions: 5 results (4 confirmed in Testmate, 1 not confirmed), 3 screenshots." (1 result, 1 screenshot when there is one) and "AI apps: “Claude Code”. Names are as each app reported them."
+- **Each step it set**: "Result set by AI app “Claude Code”; confirmed in Testmate." or "Result set by AI app “Claude Code”; **NOT** confirmed in Testmate."
+- **Screenshots**: the caption and the alt text end with "captured by AI app “Claude Code”".
+- **AI app actions**: a table at the end with Time, App, Action and Step.
+
+A run with no AI app actions has none of this. These markers record what Testmate saw; they are not a signature, and they don't prove who clicked a button.
+
+<!-- TODO(screenshot): report cover and one step from a QA-123 demo run with an AI app result. Not from the mock UI: render the PDF made by the P5 report code (export of a demo run with agent events), once that lands. -->
+
+### What is shared
+
+Settings shows this text under **Let AI apps use Testmate**:
+
+- **Can:** list your test cases and runs, start a run, take screenshots during a run you allowed, mark steps.
+- **Receive:** step text, results, notes, test case, run and file names, figure captions, Jira issue keys, masked API call summaries, timestamps, the Testmate version; your name and environment only if they ask. Their AI provider receives the same.
+- **Never get:** screenshots, API call bodies, report files, file paths, your computer user name, your Jira site, email or token.
+
+Anything Testmate gives an AI app goes to that app and to its AI provider, under that provider's terms. Nothing goes to Jira unless you check it and confirm in Testmate's privacy check.
+
+**Safety.** Text from pages, APIs or Jira can steer an agent. Any AI-app tool can send what Testmate returns elsewhere. Turn on agents only with clients and tools you trust.
+
+- App names in the list are what each app says about itself.
+- Testmate marks text from your files, pages and Jira as "untrusted" for the AI app. This helps a careful app, but it does not stop a page from trying to steer it.
+- The connection is only for your user on this computer. Other user accounts and other computers can't use it. A program running as you on this computer could use it, the same as you can, so turn AI apps on only while you use them.
+- If your AI app can see or control your screen, it can read Testmate and press its buttons, including Allow and Confirm. **Hide Testmate from screenshots and screen sharing** keeps Testmate out of the AI app's screenshots, not out of its clicks.
+
+### AI app messages
+
+These are the messages an AI app gets from Testmate. It usually passes them on to you.
+
+| Message | What to do |
+| --- | --- |
+| Open Testmate and turn on Settings → AI apps. | Open Testmate and turn on **Let AI apps use Testmate**. |
+| The tester said no to “{app}”. They can allow it in Settings → AI apps. | You chose **Don't allow**. To change it, click **Allow** next to the app in **Settings → AI apps**. |
+| No answer from the tester. Ask them to watch for the Testmate prompt, then try again. | The prompt timed out, or you chose **Not now**. Ask the app to try again in a minute and watch for the prompt. |
+| Waiting for the tester to allow this app in Testmate. | Answer the prompt in Testmate. |
+| Another request is waiting for the tester. Try again in a moment. | Answer the open prompt first. |
+| Paused by the tester. Wait until they resume AI apps. | Click **Resume** on the bar or in Settings when you are ready. |
+| No run is open. Start one with run_start, or ask the tester to start one. | Start a run, or let the app start one. |
+| A run is already open. Finish it in Testmate first. | Finish or stop the open run. |
+| This run is finished. AI apps can't change it. | Use **Continue testing** in Review if you want more steps. |
+| Another AI app is controlling this run. | Only one app can control a run. Remove the other app, or use it instead. |
+| The tester said no to controlling this run. | You refused control of this run. Start a new run to be asked again. |
+| The tester is editing this step. Try again after they close it. | Close the Fail panel or reason prompt, or save the step. |
+| Testmate is busy with this run. Try again in a moment. | Wait for the export, screenshot or prompt to finish, or close the Jira screen or panel you have open. |
+| Run changed; read it again. | Nothing; the app reads the run again. |
+| Too many requests. Try again in {s} s. | Nothing; the app waits. |
+| This run has 300 screenshots from AI apps, the most allowed. | Start a new run for more screenshots. |
+| Less than 1 GB free. AI apps can't take screenshots until space is freed. | Free up disk space. |
+| {n} AI app results are not confirmed; the tester confirms in Testmate. (1: "1 AI app result is not confirmed …") | Confirm or reject them in **Review**, or use **Export anyway**. |
+| {n} steps are Not run. The tester decides in Testmate. (1: "1 step is Not run …") | Mark them, or finish the run yourself. |
+| No {kind} with that ID. List them again. | Nothing; the app lists again. |
+| {Field} is too long ({n} / {max}). | Nothing; the app shortens its text. |
+| Testmate opened its privacy check. Nothing is sent until the tester confirms there. | Check the files in Testmate's privacy check, then send or cancel. |
+| Wrong input: {detail}. Fix the input and call again. | Nothing; the app fixes its input. {detail} names the field and what it takes, for example "limit must be from 1 to 50". |
+| Testmate can't take screenshots on this computer. Ask the tester to open Testmate's pre-check and allow screen recording, then try again. | Open the pre-check and allow screen recording for Testmate. |
+| The tester has no saved region. Use mode "full", or ask the tester to set a region in Testmate. | Set a region in **Settings → Capture**, or let the app take full-screen shots. |
+| The tester's saved region no longer fits any screen. Use mode "full", or ask the tester to draw the region again in Testmate. | A screen was removed or changed: draw the region again in **Settings → Capture**, or let the app take full-screen shots. |
+| Testmate's file of cases written by AI apps is full. Use the cases already there, or ask the tester to tidy that file. | "Agent cases.md" holds 500 cases or 1 MB. Delete cases you no longer need from it (it is next to the `runs` folder), then the app can add more. |
+| Testmate hit an error. Try again. | Try again. If it keeps happening, use **Settings → About → Export diagnostics**. |
+
+---
+
+## 12. Settings reference
 
 Open Settings with **⚙ Settings** on Home. "Changes save as you go." Press **Back** or Esc to leave.
 
@@ -1275,6 +1556,10 @@ Lists the browsers and their state (**Connected**, **Not connected**, **Extensio
 ### Jira
 
 See section 9. Fields: **Use Jira**, **Site URL**, **Email**, **Token type**, **API token** with **Connect**, **Token expiry date (optional)**, **Bug project (optional)**, **Link type for bugs** (default Relates), **Issue type for bugs** (only when the project has no Bug or Defect type), **Attach** (Report always; **Images as a zip** off; **API and console files, when present** on), **Check issue (optional)** with **Test connection**, and **Remove Jira credentials**.
+
+### AI apps
+
+See section 11. **Let AI apps use Testmate** (off by default), **Allowed apps** with **Remove** and **Allow**, **Pause AI apps key** with **Change**, **Ask about new apps again** (only after you said no 3 times in 10 minutes), and **Connect an AI app** with a copy button per AI app (plus **Add to VS Code** and **Add to Cursor**). These are personal settings: a team `testmate.yml` or a `--config` file can't change them.
 
 ### About
 
@@ -1410,7 +1695,7 @@ The verdict is always the last line. Exit codes: 0 no problems, 1 problems found
 
 ---
 
-## 12. Troubleshooting and FAQ
+## 13. Troubleshooting and FAQ
 
 ### Testmate doesn't show in my screen share or screenshot
 
@@ -1452,7 +1737,7 @@ When exporting, the message is "Not enough disk space to export. Free about N MB
 
 ### My company blocks the browser extension
 
-Loading an extension yourself needs **Developer mode**, which IT can block with the browser policies `DeveloperToolsAvailability` or `ExtensionInstallBlocklist`. Ask IT to allow it (see section 14). Screenshots and reports still work without the extension.
+Loading an extension yourself needs **Developer mode**, which IT can block with the browser policies `DeveloperToolsAvailability` or `ExtensionInstallBlocklist`. Ask IT to allow it (see section 15). Screenshots and reports still work without the extension.
 
 ### The extension says it is not running or not installed
 
@@ -1487,11 +1772,12 @@ See [Jira error messages](#jira-error-messages). The run always stays on your co
 - **Windows 10 1903 and 1909 can't hide Testmate from screen shares.** Testmate hides its windows during each of its own captures instead, so your evidence is clean, but people in a call can see the bar. Windows 10 version 2004 or later and Windows 11 hide it fully.
 - **File and folder pickers are system windows.** The Open and Save dialogs show in screen shares, also with protection on.
 - **The bar can't yet shrink to a small pill, fade, or snap to screen edges.** These are planned.
+- **AI apps are new.** They are tested with a stand-in client, not with every AI app and version. If an app can't connect, check **Settings → AI apps** and send **Export diagnostics**.
 
 ### FAQ
 
 **Does Testmate upload anything without asking?**
-No. Nothing leaves your computer unless you click Upload or Create bug, after the privacy check.
+No. Testmate sends nothing to Jira unless you click Upload or Create bug, after the privacy check. If you turn on AI apps, what an AI app reads from Testmate goes to that app and to its AI provider (see [What is shared](#what-is-shared)).
 
 **Can I use it without Jira, or without a test case file?**
 Yes. Quick run needs no file, and every report is saved locally.
@@ -1522,10 +1808,10 @@ No. Testmate sends no usage data.
 
 ---
 
-## 13. Privacy and security
+## 14. Privacy and security
 
-- **Everything stays local.** Runs, screenshots and reports are saved only on your computer. Testmate has no cloud service and no account.
-- **Nothing is sent without your action.** The only outgoing traffic is to your own Jira site when you upload, log a bug or test the connection, and the browser extension talking to the app on the same computer.
+- **Everything stays local** unless you upload to Jira or turn on AI apps. Runs, screenshots and reports are saved only on your computer. Testmate has no cloud service and no account.
+- **Nothing is sent without your action.** Testmate itself only talks to your own Jira site (when you upload, log a bug or test the connection), to the browser extension on the same computer, and, if you turn them on, to the AI apps you allow. Those apps pass what they read to their AI provider.
 - **The privacy check** runs before every upload, retry and bug, so you see each screenshot and file first.
 - **Your Jira token** is kept in the macOS Keychain or Windows Credential Manager. It is never written to a file or a log, and never shown again after you save it. It is only sent to the Jira site you entered, over HTTPS.
 - **API calls are masked in the browser** before they reach Testmate (section 10). Masking does not catch every kind of personal data, so preview before you attach.
@@ -1533,10 +1819,11 @@ No. Testmate sends no usage data.
 - **Diagnostics** contain logs only, never screenshots or reports.
 - **Disk encryption.** Testmate does not encrypt its own files. Turn on FileVault (Mac) or BitLocker (Windows), which most companies already require.
 - **Screen sharing.** Testmate hides its own windows from screen sharing by default.
+- **AI apps** (off by default). When you turn on **Let AI apps use Testmate**, what Testmate gives an AI app (step text, results, notes, names) goes to that app and to its AI provider. Screenshots, API call bodies, report files and your Jira details are never given to AI apps. See [What is shared](#what-is-shared).
 
 ---
 
-## 14. For QA leads
+## 15. For QA leads
 
 ### Rolling Testmate out to a team
 
@@ -1548,7 +1835,7 @@ No. Testmate sends no usage data.
    - Endpoint security tools may need to allow the app to take screenshots and register global hotkeys.
    - The browser extension needs Developer mode, or IT can add the extension ID `cbjepbfkmfpmphabpaohheklpgohmlfa` to `ExtensionInstallAllowlist`, or force-install it from the folder by policy (`ExtensionSettings`). It talks only to the app on the same computer and sends nothing to the internet.
    - IT can start Testmate with `--config <path>` to give everyone the same settings.
-3. **Prepare one shared `testmate.yml`** and put it next to the team's test case files (section 11).
+3. **Prepare one shared `testmate.yml`** and put it next to the team's test case files (section 12).
 4. **Show the 1-minute flow** in a short session, and point new testers to this guide.
 
 ### A shared testmate.yml
@@ -1560,7 +1847,7 @@ Use it to make every report look the same:
 - Both Word and PDF on, if your auditors want PDF/A.
 - The date stamp on, if your process needs a visible time on each image.
 
-- One report folder for the team: `outputDir: ~/QA evidence`, or a folder next to the test cases such as `outputDir: evidence`. A full path or a network share is refused (section 11).
+- One report folder for the team: `outputDir: ~/QA evidence`, or a folder next to the test cases such as `outputDir: evidence`. A full path or a network share is refused (section 12).
 - Run setup defaults in a `run:` block: `baseUrl`, `browser` and `environment`.
 
 Keep the file in the same place as the test cases, for example in your shared repository, so changes are reviewed. Testers see a list of what the file changes and are asked to trust it the first time, and again whenever it changes. They can stop using it later in Settings. Keep it under 64 KB, with each name once and no YAML anchors, aliases or tags.
@@ -1586,11 +1873,13 @@ Agree on a few rules and check them in Review:
 
 ---
 
-## 15. Glossary
+## 16. Glossary
 
 | Term | Meaning |
 | --- | --- |
 | Actual result | What really happened in a step. Required for Fail and Blocked. |
+| Agent cases | The test case file (`Agent cases.md`) that AI apps add test cases to. Each case says "Written by AI app". |
+| AI app | A program such as Claude Desktop, Claude Code or VS Code that uses Testmate through MCP, with your permission (section 11). |
 | API call | One request from a web page to a server, and its response. Recorded by the browser extension. |
 | App under test | The app or website you are testing. |
 | Attempt | One try at a step. **Retry** adds a new attempt to the same step. |
@@ -1602,6 +1891,7 @@ Agree on a few rules and check them in Review:
 | Fingerprint (SHA-256 hash) | A code calculated from a file's contents. Any change to the file changes it. |
 | Hotkey | A key combination that works in any app. |
 | Log bug / Link bug | Create a Jira bug from a failed step, or connect the step to an existing bug. |
+| MCP (Model Context Protocol) | The open standard AI apps use to talk to tools such as Testmate. |
 | Manifest (`manifest.json`) | The run's file list with a fingerprint of every file. |
 | Not run | A step nobody marked. |
 | Not uploaded queue | Runs and bugs waiting to be sent to Jira, listed under Recent runs. |

@@ -2,7 +2,7 @@
 
 Every built feature had a 5-persona review in exactly two passes (owner rule, 19 Dec 2026): pass 1, then an independent pass 2 that checked pass 1 and ended with a ranked Fix-now list. Fixes were made in batches on the same day, then a final sweep closed the leftovers. All checks ran against the mock UI and mock Jira; the real-machine checks are listed at the end.
 
-**Fix now** counts the items whose final rating was Fix now (pass-1 and pass-2 items, owner decisions that became Fix now). **Fixed** counts those fixed. **Later** is every item now parked as Later in that doc, with its reason there. Status as of the final sweep, 19 Dec 2026 (uncommitted).
+**Fix now** counts the items whose final rating was Fix now (pass-1 and pass-2 items, owner decisions that became Fix now). **Fixed** counts those fixed. **Later** is every item now parked as Later in that doc, with its reason there. Status as of the final sweep, 19 Dec 2026 (committed in `ae8eb04`).
 
 | # | Feature | Pass 1 | Pass 2 | Fix now | Fixed | Later | Status | Review |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -117,6 +117,26 @@ These can't be done in the mock UI or against mock Jira. Each line names the rev
 - [ ] F11-22: start a run while Chrome's front tab is `chrome://extensions` or Jira; note which tab is recorded.
 - [ ] Update flow: install 0.1.0, update the app, "Extension updated — click Reload", reconnects.
 - [ ] Windows: named pipe connect, Test button, the copy-path advice in Load unpacked.
+
+### AI apps (section L)
+
+Tested so far with a stand-in client, the MCP Inspector and a mock UI. Use a throwaway run, for example TC-014 on the Demo Store.
+
+- [ ] L-1: Claude Desktop: install the `.mcpb` from **Settings → AI apps → Connect an AI app** on an unsigned build, on Mac and on Windows. Ask it "What is Testmate's status?".
+- [ ] L-2: Claude Code, VS Code and Cursor: paste the setup text from the same screen, restart the app, and list cases and runs.
+- [ ] L-3: the new-app, start-run and control prompts with Testmate behind other windows: the Dock icon bounces (Mac) or the taskbar button flashes (Windows), and the prompt answers by mouse and by keyboard (Focus bar key on the bar).
+- [ ] L-4: an AI app runs TC-014 end to end: start, capture, Pass and Fail. Its results show "not confirmed" in Review until you confirm them, and the report says "confirmed in Testmate".
+- [ ] L-5: the **Pause AI apps** key while an app is controlling a run: calls stop at once and the bar says so. Resume works.
+- [ ] L-6: turn **Let AI apps use Testmate** off while an app is connected: the app gets an error and the socket or pipe is gone.
+- [ ] L-7: Windows: a second user account can't connect to the AI-app pipe.
+- [ ] L-8: Windows 11 with Smart App Control on: what the user sees, and that the guide's advice matches.
+- [ ] L-9: **Add to VS Code** and **Add to Cursor** with each app installed: its own install screen opens with Testmate and `--mcp`, Install works, and the status question answers. With Cursor not installed: "Couldn't open Cursor: it may not be installed. Use Copy JSON."
+- [ ] L-10: Home's "● AI apps on" line: the connected app name appears within a few seconds of its first call and goes after a minute idle; **Pause** stops a running call at once, **Resume** brings it back; the line is gone when the setting is off.
+- [ ] L-11: Review with 3 AI-app results: **Next to check** walks them in step order and wraps; a screen reader reads "Step n: result i of 3 to check."; **Confirm all…** shows "no screenshot" and each note.
+- [ ] L-12: with the Fail panel open, ask the AI app to log a bug for that step: nothing opens, the bar's AI apps line names the app and says to finish first, and the app is told Testmate is busy.
+- [ ] L-13: Claude Desktop (current version): open a saved `.mcpb` from Testmate in `/Applications` and one in `~/Applications`; each installs and answers "What is Testmate's status?". If either is refused, note the Claude Desktop version and the message (the known limit in CHANGELOG).
+- [ ] L-14: VS Code with Copilot: paste Copy JSON into `~/.copilot/mcp-config.json`, start a new chat, and ask the status question; also **Add to VS Code**. Note where each one ends up.
+- [ ] L-15: with screen recording off for Testmate, ask the AI app to take a screenshot: it is told to ask you to open the pre-check, and nothing is saved.
 
 ### Files, CLI and first run
 

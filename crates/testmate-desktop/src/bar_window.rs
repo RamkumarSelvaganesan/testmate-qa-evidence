@@ -31,6 +31,40 @@ const MAIN: &str = "main";
 pub(crate) const BAR_W: f64 = 480.0;
 pub(crate) const BAR_H: f64 = 112.0;
 pub(crate) const PANEL_H: f64 = 360.0;
+/// The AI apps row under the bar (FD-13, PO 7): reserved whenever AI apps
+/// are allowed, before any app calls, so the strip never resizes the bar.
+pub(crate) const AGENT_ROW_H: f64 = 22.0;
+/// "Let AI apps use Testmate" is on (set by `commands::agents`).
+static AGENT_ROW: AtomicBool = AtomicBool::new(false);
+
+/// The bar height: 134 while AI apps are allowed, else 112.
+pub(crate) fn bar_height(ai_apps_allowed: bool) -> f64 {
+    if ai_apps_allowed {
+        BAR_H + AGENT_ROW_H
+    } else {
+        BAR_H
+    }
+}
+
+fn bar_h() -> f64 {
+    bar_height(AGENT_ROW.load(SeqCst))
+}
+
+/// Record whether AI apps are allowed; `true` only when that changed, so a
+/// state change resizes the bar at most once.
+fn agent_row_change(on: bool) -> bool {
+    AGENT_ROW.swap(on, SeqCst) != on
+}
+
+/// Allow on or off: set the bar height, resizing an open bar once.
+pub(crate) fn set_agent_row(app: &AppHandle, on: bool) {
+    if !agent_row_change(on) || mode_now() != BAR {
+        return;
+    }
+    if let Some(w) = app.get_webview_window(MAIN) {
+        let _ = w.set_size(LogicalSize::new(BAR_W, bar_h()));
+    }
+}
 /// Gap between the bar and the bottom of the work area when it is placed.
 const BOTTOM_GAP: f64 = 24.0;
 /// How much of the bar must stay on a screen to count as on screen: enough
@@ -323,7 +357,7 @@ pub(crate) fn switch(app: &AppHandle, w: &WebviewWindow, mode: WindowMode) -> ta
             }
             let panel = mode == WindowMode::Panel;
             MODE.store(if panel { PANEL } else { BAR }, SeqCst);
-            w.set_size(LogicalSize::new(BAR_W, if panel { PANEL_H } else { BAR_H }))?;
+            w.set_size(LogicalSize::new(BAR_W, if panel { PANEL_H } else { bar_h() }))?;
             place(w, panel, from == FULL);
             if from == FULL {
                 native::enter(app);
@@ -374,7 +408,7 @@ fn place(w: &WebviewWindow, panel: bool, entering: bool) {
         });
     // The bar's size in physical pixels on its screen.
     let scale = w.scale_factor().unwrap_or(1.0);
-    let (bw, bh) = (BAR_W * scale, BAR_H * scale);
+    let (bw, bh) = (BAR_W * scale, bar_h() * scale);
     let bar = if entering {
         // A new run: the place saved for these monitors, if it is on screen.
         let saved = load_positions_for(w, &all);
@@ -459,7 +493,7 @@ fn watch(app: &AppHandle) {
         }
         let Some(home) = primary_work(&w) else { continue };
         let scale = w.scale_factor().unwrap_or(1.0);
-        let (bw, bh) = (BAR_W * scale, BAR_H * scale);
+        let (bw, bh) = (BAR_W * scale, bar_h() * scale);
         let bar = bottom_centre(home, bw, bh, BOTTOM_GAP * scale);
         set_bar_at(bar);
         let at = if mode_now() == PANEL {
@@ -911,6 +945,23 @@ mod tests {
     }
 
     /// F06-6 (AC-M03.1): the bar window is 480 × 112.
+    /// ★ FD-13, PO 7: with AI apps allowed the bar is 134 px from the
+    /// start, before any app calls, so the AI apps row never resizes it;
+    /// 112 otherwise. A state change resizes at most once: repeating the
+    /// same state is no change. (Guard: `bar_height`; old code: a fixed
+    /// 112.)
+    #[test]
+    fn bar_height_reserved_when_ai_apps_allowed() {
+        assert_eq!(bar_height(true), 134.0);
+        assert_eq!(bar_height(false), BAR_H);
+        assert!(agent_row_change(true), "off → on");
+        assert_eq!(bar_h(), 134.0);
+        assert!(!agent_row_change(true), "on again: no second resize");
+        assert!(agent_row_change(false), "on → off");
+        assert_eq!(bar_h(), 112.0);
+        assert!(!agent_row_change(false));
+    }
+
     #[test]
     fn the_bar_is_480_by_112() {
         assert_eq!((BAR_W, BAR_H), (480.0, 112.0));

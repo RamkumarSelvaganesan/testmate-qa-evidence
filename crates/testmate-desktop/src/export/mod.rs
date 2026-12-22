@@ -192,7 +192,7 @@ fn jpeg90_pixels(buf: &[u8], w: u32, h: u32, ch: usize) -> image::ImageResult<Ve
     if ch == 3 {
         enc.encode(buf, w, h, image::ExtendedColorType::Rgb8)?;
     } else {
-        let rgb: Vec<u8> = buf.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+        let rgb: Vec<u8> = buf.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
         enc.encode(&rgb, w, h, image::ExtendedColorType::Rgb8)?;
     }
     Ok(out.into_inner())
@@ -253,8 +253,8 @@ fn encode_pixels(buf: Vec<u8>, w: u32, h: u32, ch: usize) -> image::ImageResult<
     let enc = image::codecs::png::PngEncoder::new(&mut out);
     if ch == 3 {
         enc.write_image(&buf, w, h, image::ExtendedColorType::Rgb8)?;
-    } else if buf.chunks_exact(4).all(|p| p[3] == u8::MAX) {
-        let rgb: Vec<u8> = buf.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    } else if buf.as_chunks::<4>().0.iter().all(|p| p[3] == u8::MAX) {
+        let rgb: Vec<u8> = buf.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
         drop(buf);
         enc.write_image(&rgb, w, h, image::ExtendedColorType::Rgb8)?;
     } else {

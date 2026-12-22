@@ -169,6 +169,70 @@ pub fn shorten_utf16(s: &str, max: usize) -> String {
     format!("{}…", cut.trim_end())
 }
 
+// MCP caps (spec-mcp.md L-E3 §2 and §3). Signatures fixed in C0; the app
+// enforces them from P2. Sizes are bytes unless the name says otherwise.
+
+/// Largest app↔child frame (`read_frame_max`).
+pub const MCP_FRAME_MAX_BYTES: usize = 512 * 1024;
+/// Largest final response the child writes to stdout (`structuredContent`
+/// plus `content[0].text`, BL-3).
+pub const MCP_RESPONSE_MAX_BYTES: usize = 256 * 1024;
+/// Serialised budget `project.rs` trims a tool result to.
+pub const MCP_PROJECT_BUDGET_BYTES: usize = 112 * 1024;
+/// Largest untrusted value in a tool result (S-10).
+pub const MCP_UNTRUSTED_MAX_BYTES: usize = 4 * 1024;
+/// `clientInfo.name` and `version` as sent raw in `mcp.hello`.
+pub const MCP_CLIENT_NAME_MAX_BYTES: usize = 256;
+pub const MCP_CLIENT_VERSION_MAX_BYTES: usize = 64;
+/// Visible characters of an app name before "…" (S-5).
+pub const MCP_CLIENT_SHORT_CHARS: usize = 40;
+/// `requestId`: at most 64 printable ASCII characters.
+pub const MCP_REQUEST_ID_MAX: usize = 64;
+/// Opaque paging cursor (`cursor` / `nextCursor`), ASCII.
+pub const MCP_CURSOR_MAX: usize = 128;
+/// Page size of the list tools: default and most.
+pub const MCP_PAGE_DEFAULT: u32 = 20;
+pub const MCP_PAGE_MAX: u32 = 50;
+
+/// The UI limit an MCP text input is checked against (L-E3 §3: "the UI's
+/// `limits::Field`"). A breach returns `too_long` with this field's label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpText {
+    /// `case_create_from_text.title`
+    Title,
+    /// `step_add.text`, and each step line of `case_create_from_text.text`
+    StepText,
+    /// `step_set_status.actual`
+    Actual,
+    /// `step_set_status.note` (the reason line the UI keeps for a step)
+    Note,
+}
+
+impl McpText {
+    pub fn field(self) -> Field {
+        match self {
+            McpText::Title => Field::Title,
+            McpText::StepText => Field::StepText,
+            McpText::Actual => Field::Actual,
+            McpText::Note => Field::Reason,
+        }
+    }
+}
+
+/// `case_create_from_text.text`: the whole text, as at most this many steps
+/// of [`Field::StepText`] each (checked again line by line by the importer).
+pub const MCP_CASE_TEXT_MAX_CHARS: usize = 50 * 2_000;
+/// "Agent cases.md" stops taking cases from AI apps at this size (bytes) or
+/// this many cases (final review 3): every add reads, re-imports and
+/// rewrites the whole file under the engine lock.
+pub const MCP_AGENT_CASES_MAX_BYTES: usize = 1_000_000;
+pub const MCP_AGENT_CASES_MAX: usize = 500;
+
+/// A `requestId` is 1..=64 printable ASCII characters.
+pub fn mcp_request_id_ok(s: &str) -> bool {
+    (1..=MCP_REQUEST_ID_MAX).contains(&s.len()) && s.bytes().all(|b| (0x21..=0x7e).contains(&b))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,5 +283,20 @@ mod tests {
         let base = format!("{}e\u{0301}tail", "a".repeat(8));
         let s = shorten_utf16(&base, 10);
         assert!(!s.contains('e') && s.ends_with('…'), "{s}");
+    }
+
+    #[test]
+    fn mcp_text_inputs_use_the_ui_limits() {
+        assert_eq!(McpText::Title.field().max(), 200);
+        assert_eq!(McpText::StepText.field().max(), 2_000);
+        assert_eq!(McpText::Actual.field().max(), 5_000);
+        assert_eq!(McpText::Note.field().max(), 1_000);
+        assert!(mcp_request_id_ok("req-1"));
+        assert!(mcp_request_id_ok(&"a".repeat(64)));
+        assert!(!mcp_request_id_ok(&"a".repeat(65)));
+        assert!(!mcp_request_id_ok(""));
+        assert!(!mcp_request_id_ok("has space"));
+        assert!(!mcp_request_id_ok("é"));
+        const { assert!(MCP_PROJECT_BUDGET_BYTES < MCP_RESPONSE_MAX_BYTES && MCP_RESPONSE_MAX_BYTES < MCP_FRAME_MAX_BYTES) };
     }
 }

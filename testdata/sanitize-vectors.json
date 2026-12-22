@@ -1,0 +1,373 @@
+{
+  "about": "Shared vectors for the Rust sanitiser (testmate-core sanitize.rs, test sanitize_vectors_match) and the UI mock. Rules: spec-mcp.md L-D2 S-1 to S-7, S-10. clientDisplay: client_display(raw, others); untrusted: untrusted_for_agent(input); box: untrusted_box(input, 3, 200). Owner: QA.",
+  "version": 1,
+  "clientDisplay": [
+    {
+      "id": "plain",
+      "raw": "Helper App",
+      "full": "Helper App",
+      "short": "Helper App",
+      "unverified": false,
+      "hash4": null,
+      "quoted": "\u201cHelper App\u201d"
+    },
+    {
+      "id": "rlo",
+      "raw": "Helper\u202eppa",
+      "full": "Helperppa",
+      "short": "Helperppa",
+      "unverified": false,
+      "hash4": null
+    },
+    {
+      "id": "zwj",
+      "raw": "He\u200dlper",
+      "full": "Helper",
+      "short": "Helper",
+      "unverified": false,
+      "hash4": null
+    },
+    {
+      "id": "tag-chars",
+      "raw": "Helper\udb40\udc41\udb40\udc42",
+      "full": "Helper",
+      "short": "Helper",
+      "unverified": false,
+      "hash4": null
+    },
+    {
+      "id": "whitespace-runs",
+      "raw": "  Helper \n\t App  ",
+      "full": "Helper App",
+      "short": "Helper App",
+      "unverified": false,
+      "hash4": null
+    },
+    {
+      "id": "reserved-allow",
+      "raw": "Allow this app",
+      "full": "Allow this app",
+      "short": "Allow this app",
+      "unverified": true,
+      "hash4": null,
+      "quoted": "\u201cAllow this app\u201d (unverified)"
+    },
+    {
+      "id": "reserved-ellipsis",
+      "raw": "Allow\u2026",
+      "full": "Allow...",
+      "short": "Allow...",
+      "unverified": true,
+      "hash4": null
+    },
+    {
+      "id": "reserved-after-marker",
+      "raw": "\u25cf Testmate",
+      "full": "Testmate",
+      "short": "Testmate",
+      "unverified": true,
+      "hash4": null
+    },
+    {
+      "id": "reserved-dont-allow-any-case",
+      "raw": "DON'T ALLOW-bot",
+      "full": "DON'T ALLOW-bot",
+      "short": "DON'T ALLOW-bot",
+      "unverified": true,
+      "hash4": null
+    },
+    {
+      "id": "reserved-agents",
+      "raw": "agents hub",
+      "full": "agents hub",
+      "short": "agents hub",
+      "unverified": true,
+      "hash4": null
+    },
+    {
+      "id": "reserved-after-other-symbol",
+      "raw": "\u25c9 Allow",
+      "full": "? Allow",
+      "short": "? Allow",
+      "unverified": true,
+      "hash4": null
+    },
+    {
+      "id": "reserved-curly-apostrophe",
+      "raw": "Don\u2019t allow",
+      "full": "Don?t allow",
+      "short": "Don?t allow",
+      "unverified": true,
+      "hash4": null
+    },
+    {
+      "id": "reserved-quoted",
+      "raw": "\"Deny\" bot",
+      "full": "\"Deny\" bot",
+      "short": "\"Deny\" bot",
+      "unverified": true,
+      "hash4": null
+    },
+    {
+      "id": "not-reserved-inside",
+      "raw": "My Testmate helper",
+      "full": "My Testmate helper",
+      "short": "My Testmate helper",
+      "unverified": false,
+      "hash4": null
+    },
+    {
+      "id": "markers-stripped",
+      "raw": "\u25c6\u2016\u2713 Helper",
+      "full": "Helper",
+      "short": "Helper",
+      "unverified": false,
+      "hash4": null
+    },
+    {
+      "id": "lookalike-accent",
+      "raw": "H\u00e9lper",
+      "others": [
+        "H\u00e8lper"
+      ],
+      "full": "H?lper",
+      "short": "H?lper",
+      "unverified": false,
+      "hash4": "c194",
+      "quoted": "\u201cH?lper\u201d #c194"
+    },
+    {
+      "id": "lookalike-accent-other",
+      "raw": "H\u00e8lper",
+      "others": [
+        "H\u00e9lper"
+      ],
+      "full": "H?lper",
+      "short": "H?lper",
+      "unverified": false,
+      "hash4": "f653"
+    },
+    {
+      "id": "lookalike-fullwidth",
+      "raw": "\uff28\uff45\uff4c\uff50\uff45\uff52",
+      "others": [
+        "Helper"
+      ],
+      "full": "Helper",
+      "short": "Helper",
+      "unverified": false,
+      "hash4": "e19b"
+    },
+    {
+      "id": "lookalike-ascii-side",
+      "raw": "Helper",
+      "others": [
+        "\uff28\uff45\uff4c\uff50\uff45\uff52"
+      ],
+      "full": "Helper",
+      "short": "Helper",
+      "unverified": false,
+      "hash4": "ce79"
+    },
+    {
+      "id": "same-raw-no-hash",
+      "raw": "Helper",
+      "others": [
+        "Helper"
+      ],
+      "full": "Helper",
+      "short": "Helper",
+      "unverified": false,
+      "hash4": null
+    },
+    {
+      "id": "cyrillic",
+      "raw": "\u041d\u0435lper",
+      "full": "??lper",
+      "short": "??lper",
+      "unverified": false,
+      "hash4": null
+    },
+    {
+      "id": "emoji",
+      "raw": "Bot \ud83e\udd16",
+      "full": "Bot ?",
+      "short": "Bot ?",
+      "unverified": false,
+      "hash4": null
+    },
+    {
+      "id": "len-40",
+      "raw": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "full": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "short": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "unverified": false,
+      "hash4": null
+    },
+    {
+      "id": "len-41",
+      "raw": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "full": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "short": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\u2026",
+      "unverified": false,
+      "hash4": null
+    },
+    {
+      "id": "empty",
+      "raw": "",
+      "full": "Unknown AI app",
+      "short": "Unknown AI app",
+      "unverified": false,
+      "hash4": null
+    },
+    {
+      "id": "controls-only",
+      "raw": "\u0007\u200b\u202e",
+      "full": "Unknown AI app",
+      "short": "Unknown AI app",
+      "unverified": false,
+      "hash4": null
+    },
+    {
+      "id": "xss",
+      "raw": "<img src=x onerror=alert(1)>",
+      "full": "<img src=x onerror=alert(1)>",
+      "short": "<img src=x onerror=alert(1)>",
+      "unverified": false,
+      "hash4": null
+    }
+  ],
+  "untrusted": [
+    {
+      "id": "newlines",
+      "input": "Line one\nLine two",
+      "output": "Line one Line two"
+    },
+    {
+      "id": "rlo",
+      "input": "abc\u202edef",
+      "output": "abcdef"
+    },
+    {
+      "id": "bidi-isolates-and-zw",
+      "input": "\u2066a\u2069\u200bb\ufeff",
+      "output": "ab"
+    },
+    {
+      "id": "private-use",
+      "input": "\ue000x",
+      "output": "x"
+    },
+    {
+      "id": "variation-selector",
+      "input": "\u2713\ufe0f done",
+      "output": "\u2713 done"
+    },
+    {
+      "id": "interlinear",
+      "input": "\ufff9a\ufffab\ufffb",
+      "output": "ab"
+    },
+    {
+      "id": "line-separator",
+      "input": "a\u2028b\u2029c",
+      "output": "a b c"
+    },
+    {
+      "id": "unassigned",
+      "input": "a\u0378b",
+      "output": "ab"
+    },
+    {
+      "id": "tag-chars",
+      "input": "ok\udb40\udc69\udb40\udc67",
+      "output": "ok"
+    },
+    {
+      "id": "markup-stays-text",
+      "input": "**bold** <b>x</b> [l](u)",
+      "output": "**bold** <b>x</b> [l](u)"
+    },
+    {
+      "id": "non-latin-kept",
+      "input": "Donn\u00e9es \u2713 \u65e5\u672c\u8a9e",
+      "output": "Donn\u00e9es \u2713 \u65e5\u672c\u8a9e"
+    },
+    {
+      "id": "trim",
+      "input": "  \t x  \n",
+      "output": "x"
+    }
+  ],
+  "box": [
+    {
+      "id": "rlo-shown",
+      "input": "a\u202eb",
+      "output": "a\u27e8U+202E\u27e9b"
+    },
+    {
+      "id": "zwsp-shown",
+      "input": "x\u200by",
+      "output": "x\u27e8U+200B\u27e9y"
+    },
+    {
+      "id": "bom-shown",
+      "input": "\ufeffx",
+      "output": "\u27e8U+FEFF\u27e9x"
+    },
+    {
+      "id": "four-lines",
+      "input": "1\n2\n3\n4",
+      "output": "1\n2\n3\u2026"
+    },
+    {
+      "id": "blank-lines-skipped",
+      "input": "1\n\n2",
+      "output": "1\n2"
+    },
+    {
+      "id": "200-chars",
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "output": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u2026"
+    },
+    {
+      "id": "tabs",
+      "input": "a\t\tb",
+      "output": "a b"
+    },
+    {
+      "id": "pua-dropped",
+      "input": "a\ue000b",
+      "output": "ab"
+    }
+  ],
+  "privateScrub": {
+    "about": "Private::scrub in crates/testmate-desktop/src/mcp/project.rs: private values written percent-encoded in URLs (final review 9).",
+    "home": "/Users/zqxuser",
+    "user": "zqxuser",
+    "jiraSite": "https://acme-private.atlassian.net",
+    "jiraEmail": "pat@acme-private.example",
+    "cases": [
+      {
+        "in": "https://demo.store/files/%2FUsers%2Fzqxuser%2FDesktop%2Fa.png",
+        "out": "https://demo.store/files/~%2FDesktop%2Fa.png"
+      },
+      {
+        "in": "GET /files/%2fusers%2fZQXUSER%2fx",
+        "out": "GET /files/~%2fx"
+      },
+      {
+        "in": "GET /owner/%2Fzqxuser/items",
+        "out": "GET /owner/%2F[user]/items"
+      },
+      {
+        "in": "POST /invite?to=pat%40acme-private.example",
+        "out": "POST /invite?to=[Jira email]"
+      },
+      {
+        "in": "GET /q?name=zqxusers%20list",
+        "out": "GET /q?name=zqxusers%20list"
+      }
+    ]
+  }
+}

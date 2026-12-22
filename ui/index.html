@@ -59,6 +59,12 @@
       </div>
     </header>
 
+    <!-- Value review #1: while AI apps are on, Home says so and can pause them (nothing shows when they are off). -->
+    <div class="note ag-home" id="home-ag" hidden>
+      <span class="grow" id="home-ag-text" dir="auto"></span>
+      <button type="button" class="btn small" id="home-ag-btn"></button>
+    </div>
+
     <div class="two">
       <section class="card pad stack" aria-labelledby="h-open">
         <h2 id="h-open">Open a test case file</h2>
@@ -180,6 +186,7 @@
         <button type="button" role="tab" id="tab-output" aria-controls="pane-output" aria-selected="false" tabindex="-1">Output and reports</button>
         <button type="button" role="tab" id="tab-api" aria-controls="pane-api" aria-selected="false" tabindex="-1">API evidence</button>
         <button type="button" role="tab" id="tab-jira" aria-controls="pane-jira" aria-selected="false" tabindex="-1">Jira</button>
+        <button type="button" role="tab" id="tab-agents" aria-controls="pane-agents" aria-selected="false" tabindex="-1">AI apps</button>
         <button type="button" role="tab" id="tab-about" aria-controls="pane-about" aria-selected="false" tabindex="-1">About</button>
       </div>
 
@@ -387,6 +394,55 @@
         </div>
       </section>
 
+      <!-- Section L (spec-mcp.md L-D3): AI apps. Rendered by agents.js (lazy); state is user-level only (agents.json), never a settings key. -->
+      <section class="card pad stack pane" role="tabpanel" id="pane-agents" aria-labelledby="tab-agents" hidden>
+        <h2>AI apps</h2>
+        <label class="check"><input type="checkbox" id="ag-allow" aria-describedby="ag-explain"> Let AI apps use Testmate</label>
+        <p class="note bad" id="ag-sockerr" role="alert" hidden></p>
+        <div class="ag-explain" id="ag-explain">
+          <ul>
+            <li><b>Can:</b> list your test cases and runs, start a run, take screenshots during a run you allowed, mark steps.</li>
+            <li><b>Receive:</b> step text, results, notes, test case, run and file names, figure captions, Jira issue keys, masked API call summaries, timestamps, the Testmate version; your name and environment only if they ask. Their AI provider receives the same.</li>
+            <li><b>Never get:</b> screenshots, API call bodies, report files, file paths, your computer user name, your Jira site, email or token.</li>
+          </ul>
+        </div>
+        <p class="note warn" id="ag-risk">Text from pages, APIs or Jira can steer an AI app. Any AI-app tool can send what Testmate returns elsewhere. Other programs running as you could also use this connection. Turn this on only while you use it, with apps you trust.</p>
+        <div class="note warn confirm" id="ag-paused" role="status" hidden>
+          <span class="grow" id="ag-paused-text">AI apps are paused. They can't read or change anything until you resume.</span>
+          <button type="button" class="btn small" id="ag-resume" aria-describedby="ag-paused-text">Resume AI apps</button>
+        </div>
+        <div class="f">
+          <div class="actions">
+            <span class="grow" id="ag-key-line">Pause AI apps key: none</span>
+            <button type="button" class="btn small" id="ag-key-change" aria-describedby="ag-key-line">Change</button>
+            <button type="button" class="btn small" id="ag-pause" hidden>Pause AI apps</button>
+          </div>
+          <span class="hint" id="ag-nokey" hidden>Set a key to pause AI apps quickly. The Pause button on the bar always works.</span>
+        </div>
+
+        <h3 class="h3" id="ag-apps-h">Allowed apps</h3>
+        <p class="hint" id="ag-apps-note">Names are what each app says about itself. They don't prove which app it is.</p>
+        <div class="note warn confirm" id="ag-stopped" hidden>
+          <span class="grow" id="ag-stopped-text">Testmate stopped asking about new AI apps because you said no 3 times in 10 minutes.</span>
+          <button type="button" class="btn small" id="ag-ask-again" aria-describedby="ag-stopped-text">Ask about new apps again</button>
+        </div>
+        <ul class="list bordered" id="ag-apps" aria-labelledby="ag-apps-h" aria-describedby="ag-apps-note"></ul>
+
+        <h3 class="h3" id="ag-connect-h">Connect an AI app</h3>
+        <p class="hint" id="ag-connect-intro">Copy the setup for your AI app and paste it where shown. Use your user settings, not a project's file.</p>
+        <p class="hint" id="ag-connect-off" hidden>Turn on "Let AI apps use Testmate" above before an app can connect.</p>
+        <p class="note warn" id="ag-transloc" hidden>Copy is off: Testmate is running from Downloads or a disk image. Move it to Applications, then open it again.</p>
+        <ul class="list bordered" id="ag-setup" aria-labelledby="ag-connect-h"></ul>
+        <p class="hint" id="ag-copy-warn">This contains the path to Testmate on this computer. Don't commit it to a shared project.</p>
+        <p class="msg" id="ag-connect-msg" role="status" aria-live="polite"></p>
+        <div class="stack" id="ag-fallback" hidden>
+          <label class="f" for="ag-fallback-text" id="ag-fallback-label">Couldn't copy. The setup is selected below: press ⌘C / Ctrl+C.</label>
+          <textarea id="ag-fallback-text" class="code-block" rows="5" readonly spellcheck="false"></textarea>
+        </div>
+        <p class="hint" id="ag-last"></p>
+        <p class="hint" id="ag-tip">To check, ask your AI app: "What is Testmate's status?"</p>
+      </section>
+
       <section class="card pad stack pane" role="tabpanel" id="pane-about" aria-labelledby="tab-about" hidden>
         <h2>About</h2>
         <p><b>Testmate QA Evidence</b> <span id="about-version" class="hint"></span></p>
@@ -538,7 +594,24 @@
       <button type="button" id="add-cancel" aria-label="Cancel adding a step">Cancel</button>
     </form>
 
+    <!-- Section L FD-6/FD-7: an AI app asks to control this run. Shown only after the Focus bar key or a click
+         (the bar never takes focus). No button is focused when it opens; Allow needs Tab or the pointer and 1 s. -->
+    <div class="r2" id="bar-agask" role="alertdialog" aria-labelledby="agask-q" aria-describedby="agask-static" hidden>
+      <span class="agask-qbox"><span class="q" id="agask-q" tabindex="-1"></span><span class="agask-count" id="agask-count" aria-hidden="true"></span></span>
+      <span class="sr-only" id="agask-static"></span>
+      <button type="button" id="agask-notnow">Not now</button>
+      <button type="button" id="agask-deny">Don't allow</button>
+      <button type="button" id="agask-allow" class="cap">Allow</button>
+    </div>
+
     <p class="error" role="alert" title="Click to close"></p>
+    <!-- Section L FD-13: the AI-app strip under the status line; its height is kept while AI apps are allowed during a run -->
+    <div class="bar-agent" id="bar-agent" hidden>
+      <span class="ag-strip-text" id="bar-agent-text" dir="auto"></span>
+      <button type="button" id="bar-agent-btn"></button>
+    </div>
+    <!-- FD-14: at most one AI-app announcement every 5 s, batched -->
+    <p class="sr-only" id="bar-agent-live" role="status" aria-live="polite"></p>
     <!-- N7: step changes for screen readers ("Step 2 of 5, Not run") -->
     <p class="sr-only" id="bar-live" role="status" aria-live="polite"></p>
     <p class="keys-hint" id="bar-finish-why" hidden>Capture at least one screenshot first.</p>
@@ -640,6 +713,7 @@
         <span class="hint" id="panel-bug-why"></span>
       </div>
       <p class="error" id="panel-error" role="alert"></p>
+      <p class="note warn" id="panel-agconflict" role="status" hidden></p>
       <!-- F10-4: Save and stop run asks first; Esc = Keep testing -->
       <div class="note warn confirm" id="panel-stop-confirm" role="group" aria-labelledby="panel-stop-q" hidden>
         <span id="panel-stop-q">Stop the run?</span>
@@ -710,6 +784,22 @@
     </form>
     <div class="note warn review-notice" id="review-notice" role="status" hidden><span id="review-notice-text" dir="auto"></span><button type="button" class="btn small" id="review-notice-ok" aria-label="OK, hide the restore notice">OK</button></div>
     <p class="note info" id="review-exported" hidden></p>
+    <!-- Section L (FD-21, FD-22): results set by AI apps; Confirm is human-only and UI-only -->
+    <div class="note warn confirm" id="review-ag" hidden>
+      <span class="grow" id="review-ag-count"></span>
+      <button type="button" class="btn small" id="review-ag-next" aria-describedby="review-ag-count">Next to check</button>
+      <button type="button" class="btn small" id="review-ag-all" aria-describedby="review-ag-count">Confirm all…</button>
+    </div>
+    <div class="note warn confirm ag-all" id="review-ag-confirm" role="group" aria-labelledby="review-ag-q" hidden>
+      <div class="grow stack-s">
+        <span id="review-ag-q"></span>
+        <ul class="ag-all-list" id="review-ag-list" tabindex="0" aria-labelledby="review-ag-q"></ul>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn" id="review-ag-cancel">Cancel</button>
+        <button type="button" class="btn primary" id="review-ag-ok">Confirm all</button>
+      </div>
+    </div>
 
     <!-- F14-6: each confirm names its question for screen readers -->
     <div class="note warn confirm" id="export-evidence" role="group" aria-labelledby="evidence-text" hidden>
@@ -747,6 +837,15 @@
       <p class="hint pad-x">Restore puts an image or step back where it was.</p>
       <ul class="list" id="removed-list"></ul>
     </section>
+
+    <details class="card" id="review-activity" hidden>
+      <summary class="card-h" id="review-activity-h">AI app activity</summary>
+      <table class="ag-act">
+        <caption class="hint">Newest first</caption>
+        <thead><tr><th scope="col">Time</th><th scope="col">App</th><th scope="col">Action</th><th scope="col">Step</th><th scope="col">Outcome</th></tr></thead>
+        <tbody id="review-activity-rows"></tbody>
+      </table>
+    </details>
   </main>
 
   <!-- Done -->

@@ -28,7 +28,7 @@ pub(crate) fn text(bytes: &[u8]) -> (Cow<'_, str>, bool) {
         );
     }
     // UTF-16 without a BOM: ASCII text has a zero in every other byte.
-    if bytes.len() >= 4 && bytes.len() % 2 == 0 {
+    if bytes.len() >= 4 && bytes.len().is_multiple_of(2) {
         let a = &bytes[..4];
         if a[1] == 0 && a[3] == 0 && a[0] != 0 && a[2] != 0 {
             return (

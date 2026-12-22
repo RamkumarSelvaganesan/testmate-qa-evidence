@@ -1,0 +1,48 @@
+# cargo-deny policy (spec-mcp.md L-E3 §5 C, E11). Run: `cargo deny check licenses bans sources`.
+# Advisories are checked by the `audit` CI job (rustsec/audit-check, ignores in .cargo/audit.toml),
+# so this file does not repeat them.
+
+[graph]
+# Every target we ship or test on, so a licence used only on one OS is still checked.
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "wasm32-unknown-unknown",
+]
+all-features = false
+
+[licenses]
+version = 2
+# Permissive licences only. Each entry is needed by at least one crate in Cargo.lock
+# (checked with `cargo metadata`, 19 Dec 2026); remove one only after the crate that
+# needs it is gone.
+allow = [
+    "MIT",
+    "MIT-0",                          # borrow-or-share (dev-only, via boon)
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception", # target-lexicon
+    "BSD-2-Clause",                   # libwayshot-xcap
+    "BSD-3-Clause",                   # bindgen, brotli, encoding_rs, printpdf
+    "ISC",                            # ring, rustls-webpki, libloading
+    "Zlib",                           # foldhash, zlib-rs
+    "Unicode-3.0",                    # icu_*, unicode-ident
+    "MPL-2.0",                        # cssparser, selectors (file-level copyleft, unmodified)
+    "CDLA-Permissive-2.0",            # webpki-root-certs (Mozilla root list data)
+]
+confidence-threshold = 0.93
+# Our own crates are unpublished workspace members.
+private = { ignore = true }
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

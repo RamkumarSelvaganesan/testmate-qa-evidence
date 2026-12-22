@@ -67,13 +67,14 @@ export const askIssueKey = (initial) => askKey(initial);
  * with `issueKey` when the tester changed it). `exportFirst` (the button read
  * "Export and upload") exports a new version before the check.
  */
-export async function startUpload({ runId, issueKey, retry = false, exportFirst = false, toNewSite = false, opener, onDone }) {
+export async function startUpload({ runId, issueKey, retry = false, exportFirst = false, toNewSite = false, opener, onDone, onClose }) {
   // F18 P2-6: a double click or held Enter opens one check, never two.
   if (job) return;
-  job = { runId, issueKey: issueKey ?? '', retry, prep: null, opener: opener ?? document.activeElement, onDone, toNewSite };
+  // onClose (section L, P6): runs once whenever the check ends, sent or not.
+  job = { runId, issueKey: issueKey ?? '', retry, prep: null, opener: opener ?? document.activeElement, onDone, onClose, toNewSite };
   if (!retry && !KEY_RE.test(job.issueKey)) {
     const k = await askKey(job.issueKey);
-    if (!k) { job.opener?.focus?.(); job = null; return; }
+    if (!k) { job.opener?.focus?.(); const c = job.onClose; job = null; c?.(); return; }
     job.issueKey = k;
   }
   await prepare(exportFirst);
@@ -228,8 +229,10 @@ function closePrivacy() {
   // F18 P2-2: the background retry may send this run again.
   const prepareId = job?.prep?.prepareId;
   if (prepareId) invoke('jira_check_close', { prepareId }).catch(() => {});
+  const closed = job?.onClose;
   job = null;
   opener?.focus?.();
+  closed?.();
 }
 
 // ---------- 3. progress and result ----------
@@ -378,10 +381,11 @@ function showResult(r, err) {
 function closeProgress() {
   if (!$('jira-cancel').hidden) return; // still uploading: use Cancel
   $('jira-progress-modal').hidden = true;
-  const { opener, onDone, result } = job ?? {};
+  const { opener, onDone, onClose, result } = job ?? {};
   job = null;
   onDone?.(result);
   if (opener?.isConnected) opener.focus();
+  onClose?.();
 }
 
 // ---------- wiring ----------

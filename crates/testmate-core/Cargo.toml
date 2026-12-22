@@ -20,11 +20,21 @@ csv.workspace = true
 calamine = { workspace = true, optional = true }
 unicode-normalization.workspace = true
 encoding_rs.workspace = true
+# MCP display sanitiser (spec L-D2 S-3, L-E3 §8 item 10): general categories
+# and the S-5 name hash. Both are pure Rust, free (MIT/Apache-2.0), build for
+# wasm32 and are already in Cargo.lock.
+unicode-general-category = "1.1"
+sha2 = "0.11"
 
 [dev-dependencies]
 # Build test workbooks: a stored-only .xlsx and an OLE file (both already in the tree via calamine).
 zip = { version = "9", default-features = false }
 cfb = "0.17"
+# MCP contract (L-E3 §1, L-S): tool schemas are generated in tests only and
+# kept as the `mcp/schemas.json` snapshot, so no build ships schemars. boon
+# checks the snapshot against the official MCP schema.json (draft 2020-12).
+schemars = "1.2"
+boon = "0.6.1"
 
 [lints]
 workspace = true

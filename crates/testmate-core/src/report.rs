@@ -55,6 +55,182 @@ pub struct Report {
     pub zone_line: String,
     pub generated: String,
     pub version: u32,
+    /// What AI apps did in this run (spec-mcp.md D5, FD-24), built once for
+    /// both writers. `None` when no AI app acted.
+    pub agents: Option<AgentReport>,
+}
+
+/// The report's AI app lines (D5, L-D3 copy `ag.rp.*`). Results are
+/// "confirmed in Testmate", never "by the tester": Testmate can't know who
+/// sat at the keyboard (FD-24).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentReport {
+    /// `ag.rp.cover`: "AI app actions: 3 results (1 confirmed in Testmate,
+    /// 2 not confirmed), 2 screenshots." (1 result, 1 screenshot)
+    pub cover: String,
+    /// `ag.rp.names`: "AI apps: “Helper”. Names are as each app reported them."
+    pub names: String,
+    /// `ag.rp.app.h` table rows: done writes only, oldest first.
+    pub appendix: Vec<AgentAction>,
+}
+
+/// "1 result", "2 results".
+fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// The heading of the appendix (`ag.rp.app.h`).
+pub const AGENT_APPENDIX_HEADING: &str = "AI app actions";
+
+/// One row of the "AI app actions" table: Time · App · Action · Step.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentAction {
+    pub time: String,
+    pub app: String,
+    pub action: String,
+    /// `Step 3`, or "—" for a run-level action.
+    pub step: String,
+}
+
+/// A step's AI result line (`ag.rp.step.ok` / `.no`), in runs: the writers
+/// set [`AgentLine::segments`] in order, bold where the flag says.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentLine {
+    /// The app's name, quoted as the report shows it.
+    pub client: String,
+    pub confirmed: bool,
+}
+
+impl AgentLine {
+    /// "Result set by AI app “X”; confirmed in Testmate." or "…; **NOT**
+    /// confirmed in Testmate." The word NOT is bold, never colour only.
+    pub fn segments(&self) -> Vec<(String, bool)> {
+        let lead = format!("Result set by AI app {}; ", self.client);
+        if self.confirmed {
+            vec![(format!("{lead}confirmed in Testmate."), false)]
+        } else {
+            vec![
+                (lead, false),
+                ("NOT".to_string(), true),
+                (" confirmed in Testmate.".to_string(), false),
+            ]
+        }
+    }
+
+    /// The line as plain text.
+    pub fn text(&self) -> String {
+        self.segments().into_iter().map(|(t, _)| t).collect()
+    }
+}
+
+/// Report words for the agent actions the appendix lists (the UI's
+/// `AG_ACTION` words). Anything else (control or start answers, refusals)
+/// stays in Review.
+fn agent_action_word(action: &str) -> Option<&'static str> {
+    Some(match action {
+        "step_set_status" => "Marked a step",
+        "step_add" => "Added a step",
+        "run_capture" => "Took a screenshot",
+        "run_start" => "Started a run",
+        "run_finish" => "Finished the run",
+        "run_export" => "Exported reports",
+        _ => return None,
+    })
+}
+
+/// A name as the report prints it: the whole sanitised name, quoted, with
+/// "(unverified)" and the look-alike hash when they apply (S-5, S-6).
+fn report_name(raw: &str, others: &[&str]) -> String {
+    let d = crate::sanitize::client_display(raw, others);
+    let mut s = format!("“{}”", d.full);
+    if d.unverified {
+        s.push_str(" (unverified)");
+    }
+    if let Some(h) = &d.hash4 {
+        s.push_str(" #");
+        s.push_str(h);
+    }
+    s
+}
+
+impl AgentReport {
+    /// Build the AI app lines once from the run (L-E3 E8), or `None` when
+    /// no AI app set a result, took a kept screenshot or did a logged write.
+    pub fn from_run(run: &Run, style: &TimeStyle) -> Option<AgentReport> {
+        let results: Vec<&crate::model::AgentResult> = run
+            .steps
+            .iter()
+            .filter_map(|s| s.agent_result.as_deref())
+            .filter(|a| a.rejected_at.is_none())
+            .collect();
+        let shots = run
+            .evidence
+            .iter()
+            .filter(|e| !e.removed && e.is_image() && e.by_agent.is_some())
+            .count();
+        let done: Vec<&crate::run::ActivityRec> = run
+            .activity
+            .iter()
+            .filter(|a| a.code.is_none() && agent_action_word(&a.action).is_some())
+            .collect();
+        if results.is_empty() && shots == 0 && done.is_empty() {
+            return None;
+        }
+        let names = agent_names(run);
+        let others: Vec<&str> = names.iter().map(String::as_str).collect();
+        let confirmed = results.iter().filter(|a| a.confirmed_by.is_some()).count();
+        let appendix = done
+            .iter()
+            .map(|a| AgentAction {
+                time: style.time_s(&a.at),
+                app: report_name(&a.client, &others),
+                action: agent_action_word(&a.action).unwrap_or_default().to_string(),
+                step: a
+                    .step_id
+                    .and_then(|id| run.steps.iter().position(|s| s.step_id == id))
+                    .map_or_else(|| "—".to_string(), |i| format!("Step {}", i + 1)),
+            })
+            .collect();
+        Some(AgentReport {
+            cover: format!(
+                "AI app actions: {} ({confirmed} confirmed in Testmate, {} not confirmed), {}.",
+                counted(results.len(), "result", "results"),
+                results.len() - confirmed,
+                counted(shots, "screenshot", "screenshots"),
+            ),
+            names: format!(
+                "AI apps: {}. Names are as each app reported them.",
+                names
+                    .iter()
+                    .map(|n| report_name(n, &others))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            appendix,
+        })
+    }
+}
+
+/// Every AI app that acted in the run, in order of first appearance.
+fn agent_names(run: &Run) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let all = run
+        .steps
+        .iter()
+        .filter_map(|s| s.agent_result.as_deref().map(|a| a.client.as_str()))
+        .chain(run.evidence.iter().filter_map(|e| e.by_agent.as_deref()))
+        .chain(
+            run.activity
+                .iter()
+                .filter(|a| a.code.is_none())
+                .map(|a| a.client.as_str()),
+        );
+    for n in all {
+        if !out.iter().any(|o| o == n) {
+            out.push(n.to_string());
+        }
+    }
+    out
 }
 
 /// One step section.
@@ -80,6 +256,9 @@ pub struct ReportStep {
     pub api_calls: Vec<ReportApiCall>,
     /// Attached console excerpt; the writers print the file's text.
     pub console: Option<ReportConsole>,
+    /// An AI app set this result (`ag.rp.step.ok` / `.no`), unless the
+    /// tester rejected it.
+    pub agent: Option<AgentLine>,
 }
 
 /// One row of a step's "API calls" table.
@@ -321,6 +500,8 @@ impl Report {
             environment.insert(at, ("Environment".to_string(), v.to_string()));
         }
         let not_recorded = empty.into_iter().map(|(k, _)| k.to_string()).collect();
+        let names = agent_names(run);
+        let others: Vec<&str> = names.iter().map(String::as_str).collect();
         let steps: Vec<ReportStep> = run
             .steps
             .iter()
@@ -332,7 +513,17 @@ impl Report {
                     .map(|(k, e)| ReportImage {
                         evidence_id: e.id,
                         file: e.file.clone(),
-                        caption: format!("Fig {}.{} · {}", i + 1, k + 1, style.time_s(&e.captured_at)),
+                        // `ag.rp.fig`: the alt text is the caption, so it says so too.
+                        caption: match e.by_agent.as_deref() {
+                            Some(a) => format!(
+                                "Fig {}.{} · {} · captured by AI app {}",
+                                i + 1,
+                                k + 1,
+                                style.time_s(&e.captured_at),
+                                report_name(a, &others)
+                            ),
+                            None => format!("Fig {}.{} · {}", i + 1, k + 1, style.time_s(&e.captured_at)),
+                        },
                         sha256: e.sha256.clone(),
                         withheld: false,
                     })
@@ -382,9 +573,18 @@ impl Report {
                         entries: e.console_entries.unwrap_or(0),
                         withheld: false,
                     });
+                let agent = s
+                    .agent_result
+                    .as_deref()
+                    .filter(|a| a.rejected_at.is_none())
+                    .map(|a| AgentLine {
+                        client: report_name(&a.client, &others),
+                        confirmed: a.confirmed_by.is_some(),
+                    });
                 ReportStep {
                     api_calls,
                     console,
+                    agent,
                     number: i + 1,
                     text: if s.text.trim().is_empty() {
                         format!("Step {}", i + 1)
@@ -457,6 +657,7 @@ impl Report {
             zone_line: style.zone_line(&run.started_at),
             generated: style.date_time(&generated),
             version,
+            agents: AgentReport::from_run(run, style),
         }
     }
 
@@ -694,6 +895,7 @@ mod tests {
             let first = Event {
                 seq: 0,
                 at: at(0),
+                actor: crate::eventlog::Actor::Human,
                 kind: Run::start(header),
             };
             D {
@@ -702,15 +904,22 @@ mod tests {
             }
         }
         fn exec(&mut self, kind: EventKind) {
+            self.exec_as(crate::eventlog::Actor::Human, kind);
+        }
+        fn exec_as(&mut self, actor: crate::eventlog::Actor, kind: EventKind) {
             let ev = Event {
                 seq: self.seq,
                 at: at(self.seq as i64 * 10),
+                actor,
                 kind,
             };
             self.seq += 1;
             self.run.apply(&ev);
         }
         fn image(&mut self, i: usize) -> Uuid {
+            self.image_as(crate::eventlog::Actor::Human, i)
+        }
+        fn image_as(&mut self, actor: crate::eventlog::Actor, i: usize) -> Uuid {
             let step_id = self.run.steps[i].step_id;
             let (attempt, k) = self.run.next_image(step_id).unwrap();
             let id = Uuid::new_v4();
@@ -734,9 +943,10 @@ mod tests {
                     excluded_from_upload: false,
                     api: None,
                     console_entries: None,
+                    by_agent: None,
                 })
                 .unwrap();
-            self.exec(e);
+            self.exec_as(actor, e);
             id
         }
     }
@@ -955,6 +1165,7 @@ mod tests {
         let header = Event {
             seq: 0,
             at: at(0),
+            actor: crate::eventlog::Actor::Human,
             kind: Run::start(known.header.clone()),
         };
         let start = serde_json::to_value(&header).unwrap();
@@ -962,6 +1173,7 @@ mod tests {
         let mut ev = serde_json::to_value(Event {
             seq: 1,
             at: at(10),
+            actor: crate::eventlog::Actor::Human,
             kind: EventKind::EvidenceAdded {
                 evidence: known.evidence[0].clone(),
             },
@@ -1024,5 +1236,121 @@ mod tests {
         let r = Report::from_run(&d.run, at(999), 1, &TimeStyle::default());
         let keys: Vec<&str> = r.environment.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(keys, ["OS", "Screen", "Locale", "App base URL"]);
+    }
+
+    fn helper() -> crate::eventlog::Actor {
+        crate::eventlog::Actor::agent("Helper", "0123456789abcdef0123456789abcdef", None)
+    }
+
+    fn pass(d: &mut D, i: usize, actor: crate::eventlog::Actor) {
+        let e = d
+            .run
+            .set_status(d.run.steps[i].step_id, StepStatus::Pass, ResultInput::default())
+            .unwrap();
+        d.exec_as(actor, e);
+    }
+
+    /// L-E3 E8 `report_agent_block_built_once`, D5, FD-24: one model holds
+    /// every AI line for both writers. A confirmed result says "confirmed in
+    /// Testmate", an open one "NOT confirmed in Testmate" (NOT bold), a
+    /// rejected one nothing; the AI app's figure caption names it; the
+    /// appendix lists done writes only, never a refusal or a control answer.
+    #[test]
+    fn report_agent_block_built_once() {
+        let mut d = D::new(&["Search", "Add to cart", "Pay", "Receipt"]);
+        pass(&mut d, 0, helper());
+        pass(&mut d, 1, helper());
+        pass(&mut d, 2, helper());
+        pass(&mut d, 3, crate::eventlog::Actor::Human);
+        d.image_as(helper(), 1);
+        d.image(3);
+        let s0 = d.run.steps[0].step_id;
+        let s2 = d.run.steps[2].step_id;
+        let e = d.run.confirm_result(s0).unwrap();
+        d.exec(e);
+        let e = d.run.reject_result(s2).unwrap();
+        d.exec(e);
+        // A refusal and a control answer: Review only, never the report.
+        d.exec_as(
+            helper(),
+            EventKind::AgentActivity {
+                action: "step_set_status".into(),
+                step_id: Some(s2),
+                code: Some("stale".into()),
+                count: 1,
+            },
+        );
+        d.exec_as(
+            helper(),
+            EventKind::AgentActivity {
+                action: "control".into(),
+                step_id: None,
+                code: None,
+                count: 1,
+            },
+        );
+        let r = Report::from_run(&d.run, at(999), 1, &TimeStyle::default());
+        let a = r.agents.as_ref().expect("agents acted");
+        assert_eq!(
+            a.cover,
+            "AI app actions: 2 results (1 confirmed in Testmate, 1 not confirmed), 1 screenshot."
+        );
+        assert_eq!(a.names, "AI apps: “Helper”. Names are as each app reported them.");
+        let ok = r.steps[0].agent.as_ref().unwrap();
+        assert_eq!(ok.text(), "Result set by AI app “Helper”; confirmed in Testmate.");
+        let no = r.steps[1].agent.as_ref().unwrap();
+        assert_eq!(no.text(), "Result set by AI app “Helper”; NOT confirmed in Testmate.");
+        assert!(no.segments().contains(&("NOT".to_string(), true)), "NOT is bold");
+        assert!(r.steps[2].agent.is_none(), "rejected: the tester's result now");
+        assert!(r.steps[3].agent.is_none(), "the tester's own mark");
+        for s in &r.steps {
+            for l in s.agent.iter().map(AgentLine::text) {
+                assert!(!l.contains("by the tester"), "{l}");
+            }
+        }
+        assert!(a.cover.contains("confirmed in Testmate") && !a.cover.contains("by the tester"));
+        assert!(r.steps[1].images[0].caption.ends_with(" · captured by AI app “Helper”"));
+        assert!(!r.steps[3].images[0].caption.contains("AI app"));
+        let actions: Vec<(&str, &str)> = a
+            .appendix
+            .iter()
+            .map(|x| (x.action.as_str(), x.step.as_str()))
+            .collect();
+        assert_eq!(
+            actions,
+            vec![
+                ("Marked a step", "Step 1"),
+                ("Marked a step", "Step 2"),
+                ("Marked a step", "Step 3"),
+                ("Took a screenshot", "Step 2"),
+            ]
+        );
+        assert!(a.appendix.iter().all(|x| x.app == "“Helper”" && !x.time.is_empty()));
+    }
+
+    /// L-E3 E8 `report_omits_agent_block_when_no_agent_events`: a run no AI
+    /// app touched prints exactly what it printed before section L.
+    #[test]
+    fn report_omits_agent_block_when_no_agent_events() {
+        let mut d = D::new(&["Search", "Pay"]);
+        pass(&mut d, 0, crate::eventlog::Actor::Human);
+        d.image(0);
+        let r = Report::from_run(&d.run, at(999), 1, &TimeStyle::default());
+        assert!(r.agents.is_none());
+        assert!(r.steps.iter().all(|s| s.agent.is_none()));
+        assert!(!r.steps[0].images[0].caption.contains("AI app"));
+    }
+
+    /// S-5, S-6: names are sanitised and look-alikes get their hash.
+    #[test]
+    fn report_agent_names_are_sanitised_and_told_apart() {
+        let mut d = D::new(&["Search", "Pay"]);
+        let a = crate::eventlog::Actor::agent("Helper\u{202e}", "0123456789abcdef0123456789abcdef", None);
+        pass(&mut d, 0, a);
+        pass(&mut d, 1, helper());
+        let r = Report::from_run(&d.run, at(999), 1, &TimeStyle::default());
+        let names = &r.agents.as_ref().unwrap().names;
+        assert!(!names.contains('\u{202e}'), "{names}");
+        assert_eq!(names.matches('#').count(), 2, "both look-alikes carry a hash: {names}");
     }
 }

@@ -53,14 +53,20 @@ pub(crate) fn step_restore(state: tauri::State<'_, AppState>, step_id: String) -
     lock(&state).restore_step(&step_id)
 }
 
-/// `export_run` (M8): first with `false`; after the Not run prompt with `true`.
+/// `export_run` (M8): first with `false`; after the Not run prompt with
+/// `true`. `confirmAgents` is the tester's Export anyway for results from
+/// AI apps that are not confirmed (FD-24); only this window sends it.
 #[tauri::command]
-pub(crate) async fn export_run(app: AppHandle, confirm_not_run: bool) -> AppResult<ExportResult> {
+pub(crate) async fn export_run(
+    app: AppHandle,
+    confirm_not_run: bool,
+    confirm_agents: Option<bool>,
+) -> AppResult<crate::session::UiExport> {
     let a = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = a.state::<AppState>();
         let mut eng = lock(&state);
-        eng.export(confirm_not_run)
+        eng.export_ui(confirm_not_run, confirm_agents.unwrap_or(false))
     })
     .await
     .map_err(|e| AppError::Other(e.to_string()))?
@@ -129,4 +135,62 @@ pub(crate) fn retest_info(state: tauri::State<'_, AppState>) -> AppResult<Option
 pub(crate) fn go_home(app: AppHandle, state: tauri::State<'_, AppState>) {
     lock(&state).close();
     leave_run_mode(&app);
+}
+
+// ---------------------------------------------------------------- AI app results (FD-21, FD-22)
+
+/// The proof that a call came from the tester's own window. Only this
+/// module can make one (the field is private), and only the Tauri commands
+/// below do; no MCP tool, and nothing in `mcp/`, can reach
+/// [`crate::session::Engine::decide_result`] without it (FD-21).
+pub(crate) struct HumanOnly(());
+
+impl HumanOnly {
+    fn from_ui() -> HumanOnly {
+        HumanOnly(())
+    }
+
+    /// Tests stand in for the tester's window.
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> HumanOnly {
+        HumanOnly(())
+    }
+
+    /// The debug-only headless app of `tests/mcp_harness_writes.rs` stands
+    /// in for the tester's window on its stdin (release builds don't have
+    /// it, S2).
+    #[cfg(debug_assertions)]
+    pub(crate) fn for_test_app() -> HumanOnly {
+        HumanOnly(())
+    }
+}
+
+fn decide(state: &AppState, step_id: &str, d: crate::session::Decision) -> AppResult<RunView> {
+    lock(state).decide_result(step_id, d, &HumanOnly::from_ui())
+}
+
+/// `review_confirm {stepId}`: the tester confirms an AI app's result.
+#[tauri::command]
+pub(crate) fn review_confirm(state: tauri::State<'_, AppState>, step_id: String) -> AppResult<RunView> {
+    decide(&state, &step_id, crate::session::Decision::Confirm)
+}
+
+/// `review_reject {stepId}`: the step gets back the result it had before
+/// AI apps set it.
+#[tauri::command]
+pub(crate) fn review_reject(state: tauri::State<'_, AppState>, step_id: String) -> AppResult<RunView> {
+    decide(&state, &step_id, crate::session::Decision::Reject)
+}
+
+/// `review_unreject {stepId}`: Undo in the 8 s toast; the AI result is
+/// back, not confirmed.
+#[tauri::command]
+pub(crate) fn review_unreject(state: tauri::State<'_, AppState>, step_id: String) -> AppResult<RunView> {
+    decide(&state, &step_id, crate::session::Decision::Unreject)
+}
+
+/// `review_confirm_all {stepIds}`: "Confirm all…" after the list was shown.
+#[tauri::command]
+pub(crate) fn review_confirm_all(state: tauri::State<'_, AppState>, step_ids: Vec<String>) -> AppResult<RunView> {
+    lock(&state).confirm_all(&step_ids, &HumanOnly::from_ui())
 }

@@ -1,0 +1,142 @@
+[
+  {
+    "agentText": "Open Testmate and turn on Settings → AI apps.",
+    "code": "not_connected",
+    "uiId": null
+  },
+  {
+    "agentText": "The tester said no to {client}. They can allow it in Settings → AI apps.",
+    "code": "denied",
+    "uiId": "ag.e.denied"
+  },
+  {
+    "agentText": "No answer from the tester. Ask them to watch for the Testmate prompt, then try again.",
+    "code": "noanswer",
+    "uiId": "ag.c.timeout"
+  },
+  {
+    "agentText": "Another request is waiting for the tester. Try again in a moment.",
+    "code": "waiting",
+    "uiId": null
+  },
+  {
+    "agentText": "Paused by the tester. Wait until they resume AI apps.",
+    "code": "paused",
+    "uiId": "ag.paused.banner"
+  },
+  {
+    "agentText": "No run is open. Start one with run_start, or ask the tester to start one.",
+    "code": "no_run",
+    "uiId": "ag.e.no_run"
+  },
+  {
+    "agentText": "A run is already open. Finish it in Testmate first.",
+    "code": "run_open",
+    "uiId": null
+  },
+  {
+    "agentText": "This run is finished. AI apps can't change it.",
+    "code": "run_finished",
+    "uiId": null
+  },
+  {
+    "agentText": "Another AI app is controlling this run.",
+    "code": "other_agent",
+    "uiId": null
+  },
+  {
+    "agentText": "The tester said no to controlling this run.",
+    "code": "no_control",
+    "uiId": null
+  },
+  {
+    "agentText": "The tester is editing this step. Try again after they close it.",
+    "code": "editing",
+    "uiId": "ag.bar.conflict"
+  },
+  {
+    "agentText": "Testmate is busy with this run. Try again in a moment.",
+    "code": "busy",
+    "uiId": null
+  },
+  {
+    "agentText": "Run changed; read it again.",
+    "code": "stale",
+    "uiId": null
+  },
+  {
+    "agentText": "Too many requests. Try again in {s} s.",
+    "code": "limit",
+    "uiId": null
+  },
+  {
+    "agentText": "This run has 300 screenshots from AI apps, the most allowed.",
+    "code": "cap_limit",
+    "uiId": "ag.e.cap_limit"
+  },
+  {
+    "agentText": "Less than 1 GB free. AI apps can't take screenshots until space is freed.",
+    "code": "disk",
+    "uiId": "ag.e.disk"
+  },
+  {
+    "agentText": "{n} AI app {results} not confirmed; the tester confirms in Testmate.",
+    "code": "unconfirmed",
+    "uiId": "ag.rv.export"
+  },
+  {
+    "agentText": "{n} {steps} Not run. The tester decides in Testmate.",
+    "code": "notrun",
+    "uiId": null
+  },
+  {
+    "agentText": "No {kind} with that ID. List them again.",
+    "code": "unknown_id",
+    "uiId": null
+  },
+  {
+    "agentText": "{Field} is too long ({n} / {max}).",
+    "code": "too_long",
+    "uiId": "len"
+  },
+  {
+    "agentText": "Testmate opened its privacy check. Nothing is sent until the tester confirms there.",
+    "code": "check_opened",
+    "uiId": null
+  },
+  {
+    "agentText": "Testmate hit an error. Try again.",
+    "code": "failed",
+    "uiId": null
+  },
+  {
+    "agentText": "Waiting for the tester to allow this app in Testmate.",
+    "code": "asking",
+    "uiId": null
+  },
+  {
+    "agentText": "Wrong input: {detail}. Fix the input and call again.",
+    "code": "bad_input",
+    "uiId": null
+  },
+  {
+    "agentText": "Testmate can't take screenshots on this computer. Ask the tester to open Testmate's pre-check and allow screen recording, then try again.",
+    "code": "capture_blocked",
+    "uiId": null
+  },
+  {
+    "agentText": "The tester has no saved region. Use mode \"full\", or ask the tester to set a region in Testmate.",
+    "code": "no_region",
+    "uiId": null
+  },
+  {
+    "agentText": "The tester's saved region no longer fits any screen. Use mode \"full\", or ask the tester to draw the region again in Testmate.",
+    "code": "region_off_screen",
+    "uiId": null
+  },
+  {
+    "agentText": "Testmate's file of cases written by AI apps is full. Use the cases already there, or ask the tester to tidy that file.",
+    "code": "cases_full",
+    "uiId": null
+  }
+]

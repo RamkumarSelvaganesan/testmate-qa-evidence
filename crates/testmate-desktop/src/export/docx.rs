@@ -128,6 +128,7 @@ fn text_above_pt(s: &ReportStep, content_w: f32) -> f32 {
     let line = |label: &str, t: &str| 15.0 * lines(&format!("{label}: {t}"));
     // The "Step N · Status" heading, then the labelled paragraphs.
     let mut pt = 30.0 + line("Action", &s.text) + line("Expected", &s.expected) + line("Actual", &s.actual);
+    pt += s.agent.as_ref().map_or(0.0, |a| line("", &a.text()));
     pt += s.severity.map_or(0.0, |v| line("Severity", v.as_str()));
     pt += s.review_notes.iter().map(|n| line("", n)).sum::<f32>();
     pt += s.test_data.as_deref().map_or(0.0, |td| line("Test data", td));
@@ -260,6 +261,11 @@ pub(crate) fn render(
     part.p(label_value("Finished", &r.finished));
     part.p(label_value("Duration", &r.duration));
     part.p(label_value("Run ID", &r.run_id.to_string()));
+    // D5: after the run details, only when AI apps acted.
+    if let Some(a) = &r.agents {
+        part.p(text(&a.cover));
+        part.p(text(&a.names));
+    }
     part.p(heading("Environment", 24));
     let env_rows = r
         .environment
@@ -326,6 +332,25 @@ pub(crate) fn render(
             part.p(text(&format!("{} · {}", img.file, img.sha256)));
         }
     }
+    // D5: the end appendix, only when AI apps acted; done writes only.
+    if let Some(a) = r.agents.as_ref().filter(|a| !a.appendix.is_empty()) {
+        part.p(heading(testmate_core::report::AGENT_APPENDIX_HEADING, 22));
+        let mut rows = vec![TableRow::new(vec![
+            head_cell("Time"),
+            head_cell("App"),
+            head_cell("Action"),
+            head_cell("Step"),
+        ])];
+        for x in &a.appendix {
+            rows.push(TableRow::new(vec![
+                cell(&x.time),
+                cell(&x.app),
+                cell(&x.action),
+                cell(&x.step),
+            ]));
+        }
+        part.t(Table::new(rows).width(5000, WidthType::Pct));
+    }
     doc = part.body(doc);
 
     let mut out = Cursor::new(Vec::new());
@@ -363,6 +388,15 @@ fn step_part(
                 .color(status_color(s.status)),
         ));
     let keep = !s.images.is_empty();
+    // D5: after the status line; NOT is bold, not colour.
+    if let Some(a) = &s.agent {
+        let mut p = Paragraph::new().keep_next(keep);
+        for (t, bold) in a.segments() {
+            let run = Run::new().add_text(t);
+            p = p.add_run(if bold { run.bold() } else { run });
+        }
+        part.p(p);
+    }
     if s.added {
         part.p(text("Added during the run (not in the test case file).").keep_next(keep));
     }

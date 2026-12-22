@@ -312,6 +312,49 @@ pub(crate) async fn run_capture(app: AppHandle, mode: Option<String>) -> AppResu
         .map_err(|e| AppError::Other(e.to_string()))?
 }
 
+/// What an AI app's shot gives the dispatcher.
+pub(crate) type AgentShot = AppResult<Option<(Vec<CapturedImage>, CaptureMode)>>;
+
+/// An AI app's screenshot (P4, FD-16, FD-17): the same keep-out path as a
+/// human capture (protection on: no window call; a change waits the 50 ms
+/// settle; off or an old Windows build: the bar hides and comes back
+/// without being activated), then the outline on the captured display.
+/// Region is the tester's fixed box only, never the picker (`None` when
+/// there is none or it no longer fits).
+pub(crate) fn agent_shot(app: &AppHandle, shot: crate::mcp::write_tools::Shot) -> AgentShot {
+    let state = app.state::<AppState>();
+    let clock = state.clock;
+    let (images, mode) = match shot {
+        crate::mcp::write_tools::Shot::Full => {
+            let mode = lock(&state).full_capture_mode();
+            let mut cap = HidingCapturer {
+                app: app.clone(),
+                inner: screen_capturer(app, &clock),
+            };
+            let images = cap.capture(&CaptureRequest {
+                mode,
+                delay_ms: 0,
+                region: None,
+            })?;
+            (images, mode)
+        }
+        crate::mcp::write_tools::Shot::FixedRegion => match super::region::fixed_region_image(app, &clock)? {
+            super::region::FixedImage::Image(img) => (vec![img], CaptureMode::Region),
+            _ => return Ok(None),
+        },
+    };
+    if let Some(img) = images.first() {
+        super::region::agent_outline(app, img.rect);
+    }
+    Ok(Some((images, mode)))
+}
+
+/// The shutter the dispatcher calls for `run_capture`.
+pub(crate) fn agent_shutter(app: &AppHandle) -> crate::mcp::write_tools::Shutter {
+    let app = app.clone();
+    std::sync::Arc::new(move |shot| super::queue::from_agent(&app, shot))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

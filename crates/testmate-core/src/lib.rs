@@ -13,12 +13,14 @@ pub mod jira;
 pub mod limits;
 pub mod manifest;
 pub mod mask;
+pub mod mcp;
 pub mod model;
 pub mod naming;
 pub mod precheck;
 pub mod report;
 pub mod result;
 pub mod run;
+pub mod sanitize;
 pub mod timefmt;
 pub mod verify;
 

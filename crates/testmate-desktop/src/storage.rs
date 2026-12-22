@@ -369,7 +369,7 @@ impl Storage for FsStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use testmate_core::eventlog::{read_log, EventKind, EventWriter, LOG_FILE};
+    use testmate_core::eventlog::{read_log, Actor, EventKind, EventWriter, LOG_FILE};
     use testmate_core::model::*;
     use testmate_core::Run;
 
@@ -413,13 +413,13 @@ mod tests {
     fn append_then_replay_rebuilds_the_run_ac_m07_1() {
         let dir = tempfile::tempdir().unwrap();
         let mut w = EventWriter::new(FsStorage::new(dir.path()), 0);
-        let first = w.append(stamp(0), Run::start(header())).unwrap();
+        let first = w.append(stamp(0), &Actor::Human, Run::start(header())).unwrap();
         let mut run = Run::replay(std::slice::from_ref(&first)).unwrap();
         let id = run.steps[0].step_id;
         let e = run
             .set_status(id, StepStatus::Pass, testmate_core::run::ResultInput::default())
             .unwrap();
-        let ev = w.append(stamp(1), e).unwrap();
+        let ev = w.append(stamp(1), &Actor::Human, e).unwrap();
         run.apply(&ev);
 
         let text = std::fs::read_to_string(dir.path().join(LOG_FILE)).unwrap();
@@ -435,8 +435,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut s = FsStorage::new(dir.path());
         let mut w = EventWriter::new(s.clone(), 0);
-        let first = w.append(stamp(0), Run::start(header())).unwrap();
-        w.append(stamp(1), EventKind::Navigated { index: 1 }).unwrap();
+        let first = w.append(stamp(0), &Actor::Human, Run::start(header())).unwrap();
+        w.append(stamp(1), &Actor::Human, EventKind::Navigated { index: 1 })
+            .unwrap();
         // Simulate a crash in the middle of a write: half a line, no newline.
         let path = dir.path().join(LOG_FILE);
         let mut f = OpenOptions::new().append(true).open(&path).unwrap();
@@ -457,18 +458,21 @@ mod tests {
     fn star_short_write_is_rolled_back_so_the_next_event_survives_f10_20() {
         let dir = tempfile::tempdir().unwrap();
         let mut w = EventWriter::new(FsStorage::new(dir.path()), 0);
-        w.append(stamp(0), Run::start(header())).unwrap();
+        w.append(stamp(0), &Actor::Human, Run::start(header())).unwrap();
         let path = dir.path().join(LOG_FILE);
         let len = fs::metadata(&path).unwrap().len();
         short_write_next_append(12); // disk full partway through the line
-        let err = w.append(stamp(1), EventKind::Navigated { index: 1 }).unwrap_err();
+        let err = w
+            .append(stamp(1), &Actor::Human, EventKind::Navigated { index: 1 })
+            .unwrap_err();
         match err {
             testmate_core::eventlog::LogError::Storage(e) => assert!(e.is_disk_full(), "{e}"),
             e => panic!("{e}"),
         }
         assert_eq!(fs::metadata(&path).unwrap().len(), len, "the fragment is cut off");
         // Space freed: the tester saves again.
-        w.append(stamp(2), EventKind::Navigated { index: 1 }).unwrap();
+        w.append(stamp(2), &Actor::Human, EventKind::Navigated { index: 1 })
+            .unwrap();
         let rec = read_log(&fs::read_to_string(&path).unwrap());
         assert!(rec.dropped_lines.is_empty(), "{:?}", rec.dropped_lines);
         assert_eq!(Run::replay(&rec.events).unwrap().cursor, 1);
@@ -479,12 +483,13 @@ mod tests {
         // A crash (no chance to roll back) left half a line with no newline.
         let dir = tempfile::tempdir().unwrap();
         let mut w = EventWriter::new(FsStorage::new(dir.path()), 0);
-        w.append(stamp(0), Run::start(header())).unwrap();
+        w.append(stamp(0), &Actor::Human, Run::start(header())).unwrap();
         let path = dir.path().join(LOG_FILE);
         let mut f = OpenOptions::new().append(true).open(&path).unwrap();
         f.write_all(b"{\"seq\":1,\"at\":{\"utc").unwrap();
         drop(f);
-        w.append(stamp(1), EventKind::Navigated { index: 1 }).unwrap();
+        w.append(stamp(1), &Actor::Human, EventKind::Navigated { index: 1 })
+            .unwrap();
         let rec = read_log(&fs::read_to_string(&path).unwrap());
         assert_eq!(rec.dropped_lines, vec![2], "only the fragment");
         assert_eq!(rec.events.len(), 2, "the saved event is kept");
@@ -496,10 +501,11 @@ mod tests {
         // A log written before the fix: the next event was appended to the fragment.
         let dir = tempfile::tempdir().unwrap();
         let mut w = EventWriter::new(FsStorage::new(dir.path()), 0);
-        let first = w.append(stamp(0), Run::start(header())).unwrap();
+        let first = w.append(stamp(0), &Actor::Human, Run::start(header())).unwrap();
         let next = serde_json::to_string(&testmate_core::eventlog::Event {
             seq: 1,
             at: stamp(1),
+            actor: Actor::Human,
             kind: EventKind::Navigated { index: 1 },
         })
         .unwrap();

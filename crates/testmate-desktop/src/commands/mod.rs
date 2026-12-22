@@ -38,7 +38,8 @@ pub(crate) const FIRST_RUN_FLAG: &str = "precheck-passed";
 
 /// Shared state: the engine and the app's clock.
 pub(crate) struct AppState {
-    pub engine: Mutex<Engine>,
+    /// Shared with the AI apps dispatcher (`mcp::dispatch::Ctx`).
+    pub engine: std::sync::Arc<Mutex<Engine>>,
     pub clock: SystemClock,
     pub config_dir: PathBuf,
     /// Config levels and the user file (spec J5).
@@ -389,6 +390,19 @@ pub(crate) fn on_shortcut(app: &AppHandle, sc: &Shortcut, state: ShortcutState) 
         "capture" => queue::hotkey(app, false),
         "region" => queue::hotkey(app, true),
         "showHideBar" => toggle_bar(app),
+        // Pause works in Rust, so a busy or hung UI can't hold it up (B5,
+        // FD-18); the UI only reflects `ag-state`.
+        "pauseAgents" => {
+            let Some(agents) = app.try_state::<agents::Agents>() else {
+                return;
+            };
+            match agents::pause_from_hotkey(&agents) {
+                // The UI only says so; `ag-state` already went out.
+                Ok(true) => crate::prefs::emit_action(app, "pauseAgents"),
+                Ok(false) => crate::prefs::emit_action(app, "pauseAgentsAlready"),
+                Err(e) => eprintln!("pause AI apps: {e}"),
+            }
+        }
         "resultMenu" | "focusBar" => {
             focus_bar(app);
             crate::prefs::emit_action(app, action);
@@ -423,6 +437,7 @@ mod notice_tests {
     }
 }
 
+pub(crate) mod agents;
 pub(crate) mod api;
 pub(crate) mod capture;
 pub(crate) mod cli;

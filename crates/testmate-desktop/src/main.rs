@@ -15,6 +15,7 @@ mod export;
 mod ext;
 mod hotkeys;
 mod jira;
+mod mcp;
 mod nm;
 mod prefs;
 mod probes;
@@ -127,8 +128,71 @@ fn on_second_instance(app: &tauri::AppHandle, argv: &[String]) {
     }
 }
 
+/// AI apps (section L): the shared dispatcher context and the socket
+/// server. The socket exists only while allow is on.
+fn start_ai_apps(
+    app: &tauri::AppHandle,
+    engine: std::sync::Arc<Mutex<Engine>>,
+    config_dir: &std::path::Path,
+) -> std::sync::Arc<mcp::dispatch::Ctx> {
+    let store = mcp::store::Store::load(config_dir);
+    let ctx = std::sync::Arc::new(mcp::dispatch::Ctx::new(engine, store));
+    let data = mcp::app_data()
+        .or_else(|| app.path().app_local_data_dir().ok())
+        .unwrap_or_default();
+    let server = mcp::server::Server::new(ctx.clone(), data, tauri::async_runtime::handle().inner().clone());
+    let weak = std::sync::Arc::downgrade(&server);
+    let emitter = app.clone();
+    ctx.set_on_change(Box::new(move || {
+        if let Some(s) = weak.upgrade() {
+            let _ = tauri::Emitter::emit(
+                &emitter,
+                commands::agents::AG_STATE_EVENT,
+                commands::agents::state_payload(&s),
+            );
+        }
+    }));
+    // P4: consent prompts, conflicts and Activity go to the UI; an open
+    // prompt asks for the tester's attention once (FD-11).
+    let em = app.clone();
+    let last_prompt = std::sync::Mutex::new(String::new());
+    ctx.gate
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .set_emit(std::sync::Arc::new(move |name, v| {
+            if name == mcp::consent::CONSENT_EVENT && v["op"] == "open" {
+                let id = v["promptId"].as_str().unwrap_or_default().to_string();
+                let mut last = last_prompt.lock().unwrap_or_else(|p| p.into_inner());
+                if *last != id {
+                    *last = id;
+                    if let Some(w) = em.get_webview_window("main") {
+                        if !w.is_focused().unwrap_or(true) {
+                            let _ = w.request_user_attention(Some(tauri::UserAttentionType::Informational));
+                        }
+                    }
+                }
+            }
+            let _ = tauri::Emitter::emit(&em, name, v);
+        }));
+    ctx.writes.set_shutter(commands::capture::agent_shutter(app));
+    server.start();
+    bar_window::set_agent_row(app, ctx.store().data.allow);
+    app.manage(commands::agents::Agents::new(server));
+    ctx
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    // An AI app starts this executable with exactly `--mcp` (L-E3 §1): a
+    // JSON-RPC server on stdio, no window. Checked before anything else
+    // reads the argv or the environment.
+    if args.len() == 2 && args[1] == mcp::CHILD_ARG {
+        std::process::exit(mcp::child::main());
+    }
+    #[cfg(debug_assertions)]
+    if args.len() == 2 && args[1] == mcp::TEST_APP_ARG {
+        std::process::exit(mcp::server::test_app_main());
+    }
     // Chrome or Edge starts the registered host (this executable) with the
     // extension origin (and `--parent-window=…` on Windows): relay native
     // messages and exit, no window. Checked before the argv parser (F22 P2-9).
@@ -174,13 +238,30 @@ fn main() {
             if let Some(problem) = prefs.cli_problem() {
                 commands::cli::warn(&problem);
             }
+            // Live run updates for the UI, from every committed event (L-E3
+            // E3). The sender never touches AppState: it runs under the
+            // engine lock.
+            // The AI app names, for the S-5 look-alike hash in `actor`.
+            let agents: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<mcp::dispatch::Ctx>>> = Default::default();
+            let names = agents.clone();
+            let emitter = app.handle().clone();
             let mut engine = Engine::new(runs, results, Box::new(clock), os_info::get().to_string())
-                .with_time_style(probes::system_time_style);
+                .with_time_style(probes::system_time_style)
+                .with_notify(Box::new(move |c| {
+                    let others: Vec<String> = names
+                        .get()
+                        .map(|ctx| ctx.store().names().into_iter().map(str::to_string).collect())
+                        .unwrap_or_default();
+                    let others: Vec<&str> = others.iter().map(String::as_str).collect();
+                    let _ = tauri::Emitter::emit(&emitter, session::RUN_CHANGED_EVENT, c.payload(&others));
+                }));
             engine.set_settings(prefs.merged.settings.clone());
+            let engine = std::sync::Arc::new(Mutex::new(engine));
+            let _ = agents.set(start_ai_apps(app.handle(), engine.clone(), &config_dir));
             let jira =
                 jira::flow::JiraService::new(Box::new(jira::token::Keychain), &data_dir.join(jira::queue::QUEUE_FILE));
             app.manage(AppState {
-                engine: Mutex::new(engine),
+                engine,
                 clock,
                 config_dir,
                 prefs: Mutex::new(prefs),
@@ -190,6 +271,10 @@ fn main() {
                 last_region: Mutex::new(None),
             });
             start_browser_connection(app.handle());
+            // `api_calls_list` reads the recording run's calls from the hub.
+            if let (Some(ctx), Some(hub)) = (agents.get(), app.try_state::<std::sync::Arc<nm::Hub>>()) {
+                ctx.reads.set_hub(hub.inner().clone());
+            }
             // Finish exports whose trash moves were cut short (E3, K-R2 item 10).
             let handle = app.handle().clone();
             std::thread::spawn(move || {
@@ -210,6 +295,12 @@ fn main() {
         .on_window_event(|w, e| {
             if matches!(e, tauri::WindowEvent::Focused(false)) && w.label() == "main" {
                 prefs::resume_hotkeys(w.app_handle());
+            }
+            // FD-7: Allow waits 1 s after the window becomes active.
+            if matches!(e, tauri::WindowEvent::Focused(true)) && w.label() == "main" {
+                if let Some(a) = w.app_handle().try_state::<commands::agents::Agents>() {
+                    mcp::consent::focus(&a.server.ctx);
+                }
             }
             // The bar's place is remembered per monitor layout (F06-12, N4).
             if let tauri::WindowEvent::Moved(at) = e {
@@ -316,6 +407,24 @@ fn main() {
             commands::links::open_link,
             commands::links::open_path,
             commands::links::export_diagnostics,
+            commands::agents::agents_get,
+            commands::agents::agents_set_allow,
+            commands::agents::agents_pause,
+            commands::agents::agents_resume,
+            commands::agents::agents_app_remove,
+            commands::agents::agents_app_undo,
+            commands::agents::agents_app_allow,
+            commands::agents::agents_ask_again,
+            commands::agents::ui_editing,
+            commands::agents::ag_consent_answer,
+            mcp::jira_tools::ag_jira_opened,
+            mcp::setup::agents_setup_text,
+            mcp::setup::agents_install_link,
+            mcp::setup::agents_save_mcpb,
+            commands::review::review_confirm,
+            commands::review::review_reject,
+            commands::review::review_unreject,
+            commands::review::review_confirm_all,
         ])
         .run(context());
     if let Err(e) = result {

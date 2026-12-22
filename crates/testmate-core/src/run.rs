@@ -1,6 +1,8 @@
 //! One run: commands are checked here, turned into events, written to the
 //! log by the caller, then applied. Replaying the log rebuilds the same run.
 
+use std::collections::BTreeMap;
+
 use uuid::Uuid;
 
 use crate::eventlog::{Event, EventKind};
@@ -65,6 +67,13 @@ pub enum RunError {
     /// EC-7.03: Passed while a step is Fail.
     #[error("The overall result can't be Passed while step {0} is Fail.")]
     OverridePassedWithFail(usize),
+    /// FD-21: confirm or reject needs a result an AI app set and nobody
+    /// decided yet.
+    #[error("This result was not set by an AI app, or it is already decided.")]
+    NoAgentResult,
+    /// FD-21: Undo reject needs a rejected AI result.
+    #[error("Nothing to undo")]
+    NotRejected,
 }
 
 /// The overall result set by hand in Review (EC-7.03).
@@ -143,6 +152,8 @@ pub struct LastMark {
     pub prev_draft: Option<Draft>,
     /// The mark pushed a "Changed during run" line.
     pub change: bool,
+    /// The step's AI result before the mark, put back by Undo (E4).
+    pub prev_agent: Option<Box<AgentResult>>,
 }
 
 /// Run lifecycle state.
@@ -191,7 +202,35 @@ pub struct Run {
     /// Set by hand in Review (EC-7.03); see [`Run::override_in_force`].
     pub overall_override: Option<OverallOverride>,
     pub last_seq: u64,
+    /// `seq` of the last event that changes state: every event but
+    /// `agentActivity` (L-E3 E3). Agents send it back as `expectedRev`.
+    pub rev: u64,
+    /// `requestId` of agent writes → `rev` after that write, so a repeated
+    /// call writes nothing, even after a crash (L-E3 §8 item 18).
+    pub agent_requests: BTreeMap<String, u64>,
+    /// Agent activity (FD-23): what AI apps did and were refused, oldest
+    /// first. The same refusal from the same app within 60 s merges into
+    /// one row (`count`). Rebuilt on replay from the event actors.
+    pub activity: Vec<ActivityRec>,
 }
+
+/// One Agent activity row (FD-23). Never a payload: the action (a tool
+/// name, data for the UI only), the step and the result code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivityRec {
+    /// The latest time the row was counted.
+    pub at: Stamp,
+    /// Raw `clientInfo.name`; show it only through `sanitize::client_display`.
+    pub client: String,
+    pub action: String,
+    pub step_id: Option<Uuid>,
+    /// `None` = done; else a code from `mcp-codes.json`.
+    pub code: Option<String>,
+    pub count: u32,
+}
+
+/// Refusals of one kind merge into one row within this window (FD-23).
+pub const ACTIVITY_MERGE_MS: i64 = 60_000;
 
 /// What the tester wants to record for the current step.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -213,6 +252,11 @@ fn was_text(a: &Attempt) -> Option<String> {
         .map(|t| t.trim())
         .find(|t| !t.is_empty())
         .map(str::to_string)
+}
+
+/// A step an AI app added (FD-12: the tester's cursor stays put).
+fn step_added_by_agent(ev: &Event) -> bool {
+    ev.actor.client().is_some()
 }
 
 impl Run {
@@ -254,7 +298,13 @@ impl Run {
             overall_at_end: None,
             overall_override: None,
             last_seq: first.seq,
+            rev: first.seq,
+            agent_requests: BTreeMap::new(),
+            activity: Vec::new(),
         };
+        if let Some(r) = first.actor.request_id() {
+            run.agent_requests.insert(r.to_string(), first.seq);
+        }
         for ev in it {
             run.apply(ev);
         }
@@ -882,6 +932,149 @@ impl Run {
             .collect()
     }
 
+    /// Steps whose result an AI app set and the tester has not confirmed
+    /// or rejected (FD-24: Finish and Export ask about them).
+    pub fn unconfirmed_agent_results(&self) -> usize {
+        self.steps
+            .iter()
+            .filter(|s| s.agent_result.as_deref().is_some_and(AgentResult::unconfirmed))
+            .count()
+    }
+
+    fn open_agent_result(&self, step_id: Uuid) -> Result<&AgentResult, RunError> {
+        let i = self.step_index(step_id)?;
+        self.steps[i]
+            .agent_result
+            .as_deref()
+            .filter(|a| a.unconfirmed())
+            .ok_or(RunError::NoAgentResult)
+    }
+
+    /// Review Confirm (FD-21). Human only: the caller logs it with the human
+    /// actor; replay ignores it from anyone else. Also on an ended run.
+    pub fn confirm_result(&self, step_id: Uuid) -> Result<EventKind, RunError> {
+        let a = self.open_agent_result(step_id)?;
+        Ok(EventKind::ResultConfirmed { step_id, seq: a.seq })
+    }
+
+    /// Review Reject (FD-21): the step gets back the result it had before AI
+    /// apps set it. Human only.
+    pub fn reject_result(&self, step_id: Uuid) -> Result<EventKind, RunError> {
+        let a = self.open_agent_result(step_id)?;
+        let step = &self.steps[self.step_index(step_id)?];
+        // The note goes back too when an AI app wrote the one there now; a
+        // note the tester wrote after the AI result stays (final review 4).
+        let note = (step.note_by.is_some() && step.note != a.prior_note).then(|| a.prior_note.clone());
+        Ok(EventKind::ResultRejected {
+            step_id,
+            reject_of: a.seq,
+            status: a.prior.status,
+            actual: a.prior.actual.clone(),
+            blocked_category: a.prior.blocked_category,
+            reason: a.prior.reason.clone(),
+            note,
+            severity: a.prior.severity,
+        })
+    }
+
+    /// Undo of Reject (the 8 s toast): the AI result is back, not confirmed.
+    /// Human only.
+    pub fn unreject_result(&self, step_id: Uuid) -> Result<EventKind, RunError> {
+        let i = self.step_index(step_id)?;
+        let a = self.steps[i]
+            .agent_result
+            .as_ref()
+            .filter(|a| a.rejected_at.is_some())
+            .ok_or(RunError::NotRejected)?;
+        Ok(EventKind::ResultUnrejected {
+            step_id,
+            reject_of: a.seq,
+        })
+    }
+
+    /// What Reject would put back if this event is an AI write: the result
+    /// from before the first AI write still open; a confirmed or rejected AI
+    /// result is the tester's now, so the step's current result.
+    fn prior_result(&self, step_id: Uuid) -> Option<ResultFields> {
+        let step = &self.steps[self.step_index(step_id).ok()?];
+        match &step.agent_result {
+            Some(a) if a.unconfirmed() => Some(a.prior.clone()),
+            _ => Some(ResultFields::of(step)),
+        }
+    }
+
+    /// After a result event: an agent sets an unconfirmed AI result (a later
+    /// agent write replaces it, so an old confirm no longer covers it); any
+    /// other actor clears it (E4 replay rules).
+    fn mark_result(&mut self, ev: &Event, step_id: Uuid, prior: Option<ResultFields>) {
+        let Ok(i) = self.step_index(step_id) else {
+            return;
+        };
+        let step = &mut self.steps[i];
+        // The note from before the first AI write still open (the AI app's
+        // own note comes in a later event of the same call).
+        let (prior_note, prior_note_by) = match &step.agent_result {
+            Some(a) if a.unconfirmed() => (a.prior_note.clone(), a.prior_note_by.clone()),
+            _ => (step.note.clone(), step.note_by.clone()),
+        };
+        step.agent_result = match (ev.actor.client(), prior) {
+            (Some(client), Some(prior)) => Some(Box::new(AgentResult {
+                client: client.to_string(),
+                seq: ev.seq,
+                set: ResultFields::of(step),
+                prior,
+                prior_note,
+                prior_note_by,
+                confirmed_by: None,
+                rejected_at: None,
+            })),
+            _ => None,
+        };
+    }
+
+    /// Agent activity (FD-23): agent writes and the `agentActivity` events.
+    /// A refusal merges into the newest row when the app, action and code
+    /// are the same and it came within [`ACTIVITY_MERGE_MS`].
+    fn note_activity(&mut self, ev: &Event) {
+        let Some(client) = ev.actor.client() else {
+            return;
+        };
+        let (action, step_id, code, count) = match &ev.kind {
+            EventKind::StatusSet { step_id, .. } | EventKind::StatusChanged { step_id, .. } => {
+                ("step_set_status", Some(*step_id), None, 1)
+            }
+            EventKind::StepAdded { step, .. } => ("step_add", Some(step.step_id), None, 1),
+            EventKind::EvidenceAdded { evidence } => ("run_capture", Some(evidence.step_id), None, 1),
+            EventKind::AgentActivity {
+                action,
+                step_id,
+                code,
+                count,
+            } => (action.as_str(), *step_id, code.clone(), (*count).max(1)),
+            _ => return,
+        };
+        if let Some(last) = self.activity.last_mut() {
+            if code.is_some()
+                && last.code == code
+                && last.action == action
+                && last.client == client
+                && ev.at.utc_ms.saturating_sub(last.at.utc_ms) < ACTIVITY_MERGE_MS
+            {
+                last.count = last.count.saturating_add(count);
+                last.at = ev.at;
+                return;
+            }
+        }
+        self.activity.push(ActivityRec {
+            at: ev.at,
+            client: client.to_string(),
+            action: action.to_string(),
+            step_id,
+            code,
+            count,
+        });
+    }
+
     /// After a mark on a Quick run's last step with the cursor on it, the
     /// cursor goes to the empty slot (the bar showed the slot there before
     /// 0.9 too, so old logs replay the same).
@@ -894,6 +1087,23 @@ impl Run {
     /// Apply an event that has been written to the log.
     pub fn apply(&mut self, ev: &Event) {
         self.last_seq = ev.seq;
+        // FD-21: confirm, reject and undo-reject only from a person.
+        if ev.is_refused_human_only() {
+            return;
+        }
+        if ev.kind.moves_rev() {
+            self.rev = ev.seq;
+            if let Some(r) = ev.actor.request_id() {
+                self.agent_requests.insert(r.to_string(), ev.seq);
+            }
+        }
+        let result_of = match &ev.kind {
+            EventKind::StatusSet { step_id, .. }
+            | EventKind::StatusChanged { step_id, .. }
+            | EventKind::StatusCorrected { step_id, .. }
+            | EventKind::AttemptStarted { step_id, .. } => Some((*step_id, self.prior_result(*step_id))),
+            _ => None,
+        };
         // Undo covers only the newest mark, and only until something else
         // changes results or the run's shape.
         let cleared = if matches!(
@@ -906,6 +1116,8 @@ impl Run {
                 | EventKind::StepDeleted { .. }
                 | EventKind::StepRestored { .. }
                 | EventKind::StatusReverted { .. }
+                | EventKind::ResultRejected { .. }
+                | EventKind::ResultUnrejected { .. }
         ) {
             self.last_mark.take()
         } else {
@@ -947,6 +1159,7 @@ impl Run {
                         prev: if created { None } else { step.attempts.last().cloned() },
                         prev_draft: step.draft.clone(),
                         change: false,
+                        prev_agent: step.agent_result.clone(),
                     });
                     if created {
                         let number = step.attempts.len() as u32 + 1;
@@ -1012,6 +1225,7 @@ impl Run {
                         prev: Some(prev),
                         prev_draft: step.draft.take(),
                         change: true,
+                        prev_agent: step.agent_result.clone(),
                     });
                     self.changed_since_export = self.report_version > 0;
                     self.slot_after_mark(i);
@@ -1041,6 +1255,7 @@ impl Run {
                             step.changes.pop();
                         }
                         step.draft = m.prev_draft;
+                        step.agent_result = m.prev_agent;
                         self.cursor = i;
                         self.changed_since_export = self.report_version > 0;
                     }
@@ -1051,12 +1266,22 @@ impl Run {
                     Some(a) => self.step_index(*a).map(|i| i + 1).unwrap_or(self.steps.len()),
                     None => self.steps.len(),
                 };
-                self.steps.insert(at, step.clone());
-                self.cursor = at;
+                let mut step = step.clone();
+                step.added_by = ev.actor.client().map(str::to_string);
+                self.steps.insert(at, step);
+                if step_added_by_agent(ev) {
+                    // FD-12: the tester stays on their step.
+                    if at <= self.cursor {
+                        self.cursor += 1;
+                    }
+                } else {
+                    self.cursor = at;
+                }
             }
             EventKind::NoteSet { step_id, note } => {
                 if let Ok(i) = self.step_index(*step_id) {
                     self.steps[i].note = note.clone();
+                    self.steps[i].note_by = ev.actor.client().map(str::to_string);
                 }
             }
             EventKind::StepDataSet { step_id, data } => {
@@ -1070,7 +1295,9 @@ impl Run {
                         a.evidence_ids.push(evidence.id);
                     }
                 }
-                self.evidence.push(evidence.clone());
+                let mut evidence = evidence.clone();
+                evidence.by_agent = ev.actor.client().map(str::to_string);
+                self.evidence.push(evidence);
             }
             EventKind::EvidenceRemoved { id } => {
                 if let Some(e) = self.evidence.iter_mut().find(|e| e.id == *id) {
@@ -1349,10 +1576,87 @@ impl Run {
                 attachment_ids: attachment_ids.clone(),
                 comment_id: comment_id.clone(),
             }),
+            EventKind::ResultConfirmed { step_id, seq } => {
+                if let Ok(i) = self.step_index(*step_id) {
+                    let open = self.steps[i]
+                        .agent_result
+                        .as_mut()
+                        .filter(|a| a.seq == *seq && a.unconfirmed());
+                    if let Some(a) = open {
+                        a.confirmed_by = Some(ev.at);
+                        self.changed_since_export = self.report_version > 0;
+                    }
+                }
+            }
+            EventKind::ResultRejected {
+                step_id,
+                reject_of,
+                status,
+                actual,
+                blocked_category,
+                reason,
+                note,
+                severity,
+            } => {
+                if let Ok(i) = self.step_index(*step_id) {
+                    let step = &mut self.steps[i];
+                    let open = step
+                        .agent_result
+                        .as_mut()
+                        .filter(|a| a.seq == *reject_of && a.unconfirmed());
+                    if let Some(a) = open {
+                        a.rejected_at = Some(ev.at);
+                        let note_by = a.prior_note_by.clone();
+                        let back = ResultFields {
+                            status: *status,
+                            actual: actual.clone(),
+                            blocked_category: *blocked_category,
+                            reason: reason.clone(),
+                            severity: *severity,
+                        };
+                        back.put(step, ev.at);
+                        if let Some(n) = note {
+                            step.note = n.clone();
+                            step.note_by = note_by;
+                        }
+                        self.changed_since_export = self.report_version > 0;
+                    }
+                }
+            }
+            EventKind::ResultUnrejected { step_id, reject_of } => {
+                if let Ok(i) = self.step_index(*step_id) {
+                    let step = &mut self.steps[i];
+                    let rejected = step
+                        .agent_result
+                        .as_mut()
+                        .filter(|a| a.seq == *reject_of && a.rejected_at.is_some());
+                    if let Some(a) = rejected {
+                        a.rejected_at = None;
+                        a.confirmed_by = None;
+                        let set = a.set.clone();
+                        set.put(step, ev.at);
+                        self.changed_since_export = self.report_version > 0;
+                    }
+                }
+            }
             EventKind::ClockChanged { .. }
             | EventKind::DisplayChanged
             | EventKind::CaptureFailed { .. }
+            | EventKind::AgentActivity { .. }
             | EventKind::Unknown => {}
+        }
+        self.note_activity(ev);
+        if let Some((step_id, prior)) = result_of {
+            match ev.kind {
+                EventKind::StatusSet { .. } | EventKind::StatusChanged { .. } => self.mark_result(ev, step_id, prior),
+                // A Review correction or a retry is the tester's: the AI
+                // result no longer stands.
+                _ => {
+                    if let Ok(i) = self.step_index(step_id) {
+                        self.steps[i].agent_result = None;
+                    }
+                }
+            }
         }
     }
 }
@@ -1406,6 +1710,7 @@ mod tests {
             let first = Event {
                 seq: 0,
                 at: at(0),
+                actor: crate::eventlog::Actor::Human,
                 kind: Run::start(h),
             };
             let run = Run::replay(std::slice::from_ref(&first)).unwrap();
@@ -1415,6 +1720,7 @@ mod tests {
             let ev = Event {
                 seq: self.log.len() as u64,
                 at: at(self.log.len() as i64),
+                actor: crate::eventlog::Actor::Human,
                 kind,
             };
             self.run.apply(&ev);
@@ -1683,6 +1989,7 @@ mod tests {
         let first = Event {
             seq: 0,
             at: at(0),
+            actor: crate::eventlog::Actor::Human,
             kind: Run::start(header(false, &["Open the home page"])),
         };
         let line0 = serde_json::to_string(&first).unwrap();
@@ -1697,6 +2004,7 @@ mod tests {
         let second = Event {
             seq: 1,
             at: at(1),
+            actor: crate::eventlog::Actor::Human,
             kind: EventKind::StatusSet {
                 step_id: id,
                 status: StepStatus::Pass,
@@ -1755,6 +2063,7 @@ mod tests {
         let ev = Event {
             seq: 3,
             at: at(3),
+            actor: crate::eventlog::Actor::Human,
             kind: EventKind::RunReopened,
         };
         let line = serde_json::to_string(&ev).unwrap();
@@ -1933,6 +2242,7 @@ mod tests {
             excluded_from_upload: false,
             api: None,
             console_entries: None,
+            by_agent: None,
         }
     }
 
@@ -2364,5 +2674,316 @@ mod tests {
             plain.run.set_step_text(plain.id(0), " ".into()),
             Err(RunError::EmptyStepText)
         );
+    }
+
+    // ---- section L, P1: AI results on replay (spec-mcp.md E4, FD-21) ----
+
+    use crate::eventlog::Actor;
+
+    fn helper() -> Actor {
+        Actor::agent("Helper", "0123456789abcdef0123456789abcdef", None)
+    }
+
+    impl Driver {
+        fn exec_as(&mut self, actor: Actor, kind: EventKind) {
+            let ev = Event {
+                seq: self.log.len() as u64,
+                at: at(self.log.len() as i64),
+                actor,
+                kind,
+            };
+            self.run.apply(&ev);
+            self.log.push(ev);
+        }
+        /// The tester's mark, built like the app builds it.
+        fn mark(&mut self, actor: Actor, i: usize, status: StepStatus, actual: Option<&str>) {
+            let input = ResultInput {
+                actual: actual.map(str::to_string),
+                ..Default::default()
+            };
+            let kind = self.run.set_status(self.id(i), status, input).expect("mark");
+            self.exec_as(actor, kind);
+        }
+        fn agent(&self, i: usize) -> Option<&AgentResult> {
+            self.run.steps[i].agent_result.as_deref()
+        }
+        fn replayed(&self) -> Run {
+            Run::replay(&self.log).expect("replay")
+        }
+    }
+
+    /// E4: an agent's status sets an unconfirmed AI result with the raw name
+    /// and the event's seq; a human mark clears it; both survive replay.
+    #[test]
+    fn agent_status_sets_unconfirmed_result() {
+        let mut d = Driver::new(header(false, &["a", "b"]));
+        d.mark(helper(), 0, StepStatus::Fail, Some("Cart shows 1"));
+        let a = d.agent(0).expect("AI result").clone();
+        assert_eq!((a.client.as_str(), a.seq), ("Helper", 1));
+        assert!(a.unconfirmed());
+        assert_eq!(a.set.status, StepStatus::Fail);
+        assert_eq!(a.prior.status, StepStatus::NotRun);
+        assert_eq!(d.run.unconfirmed_agent_results(), 1);
+        assert_eq!(d.replayed(), d.run);
+        d.mark(Actor::Human, 0, StepStatus::Pass, None);
+        assert_eq!(d.agent(0), None, "the tester's mark is the tester's");
+        assert_eq!(d.run.unconfirmed_agent_results(), 0);
+        assert_eq!(d.replayed(), d.run);
+    }
+
+    /// E4 / FD-21: a confirm logged with an agent actor changes nothing
+    /// (`read_log` counts it as unknown); a human confirm sets confirmedBy.
+    #[test]
+    fn confirm_with_agent_actor_ignored() {
+        let mut d = Driver::new(header(false, &["a"]));
+        d.mark(helper(), 0, StepStatus::Pass, None);
+        let confirm = d.run.confirm_result(d.id(0)).expect("confirm");
+        let before = d.run.clone();
+        d.exec_as(helper(), confirm.clone());
+        assert_eq!(d.agent(0), before.steps[0].agent_result.as_deref());
+        assert_eq!(d.run.rev, before.rev, "an ignored event doesn't move rev");
+        d.exec_as(Actor::Other, confirm.clone());
+        assert!(
+            d.agent(0).expect("AI result").unconfirmed(),
+            "an unknown actor is not a person"
+        );
+        d.exec_as(Actor::Human, confirm);
+        assert_eq!(d.agent(0).expect("AI result").confirmed_by, Some(at(4)));
+        assert_eq!(
+            d.run.confirm_result(d.id(0)),
+            Err(RunError::NoAgentResult),
+            "decided once"
+        );
+        assert_eq!(d.replayed(), d.run);
+    }
+
+    /// ★ FD-21: a later agent write clears an earlier confirmation, so the
+    /// tester's confirm never covers a result they didn't see. (Guard: the
+    /// AI result `mark_result` sets on every agent write in `Run::apply`.)
+    #[test]
+    fn later_agent_write_clears_confirmation() {
+        let mut d = Driver::new(header(false, &["a"]));
+        d.mark(helper(), 0, StepStatus::Pass, None);
+        let confirm = d.run.confirm_result(d.id(0)).expect("confirm");
+        d.exec_as(Actor::Human, confirm.clone());
+        assert!(d.agent(0).expect("AI result").confirmed_by.is_some());
+        // The same app changes its mind: Fail, with a new seq.
+        d.mark(helper(), 0, StepStatus::Fail, Some("Total is 0"));
+        let a = d.agent(0).expect("AI result");
+        assert_eq!(a.confirmed_by, None, "confirmation cleared");
+        assert_eq!(a.seq, 3);
+        assert_eq!(a.set.status, StepStatus::Fail);
+        assert_eq!(d.run.unconfirmed_agent_results(), 1);
+        // The old confirm (seq 1) replayed late doesn't cover the new result.
+        d.exec_as(Actor::Human, confirm);
+        assert!(d.agent(0).expect("AI result").unconfirmed());
+        // Reject now goes back to the confirmed Pass, which was the tester's.
+        let reject = d.run.reject_result(d.id(0)).expect("reject");
+        assert!(matches!(
+            reject,
+            EventKind::ResultRejected {
+                status: StepStatus::Pass,
+                ..
+            }
+        ));
+        assert_eq!(d.replayed(), d.run);
+    }
+
+    /// ★ FD-21: Reject puts the step back as it was before the AI app;
+    /// Undo reject puts the AI result back, not confirmed. (Guard: the
+    /// `ResultUnrejected` arm in `Run::apply`.)
+    #[test]
+    fn undo_reject_restores_unconfirmed() {
+        let mut d = Driver::new(header(false, &["a", "b"]));
+        d.exec_as(
+            Actor::Human,
+            EventKind::StatusSet {
+                step_id: d.id(0),
+                status: StepStatus::Blocked,
+                actual: Some("Server down".into()),
+                blocked_category: Some(BlockedCategory::EnvironmentDown),
+                reason: None,
+                severity: None,
+            },
+        );
+        d.mark(helper(), 0, StepStatus::Fail, Some("Cart shows 1"));
+        let reject = d.run.reject_result(d.id(0)).expect("reject");
+        d.exec_as(Actor::Human, reject);
+        let s = &d.run.steps[0];
+        assert_eq!(s.status(), StepStatus::Blocked, "back to the tester's result");
+        let last = s.attempts.last().expect("attempt");
+        assert_eq!(last.actual.as_deref(), Some("Server down"));
+        assert_eq!(last.blocked_category, Some(BlockedCategory::EnvironmentDown));
+        assert!(d.agent(0).expect("kept for Undo").rejected_at.is_some());
+        assert_eq!(d.run.unconfirmed_agent_results(), 0, "a rejected result is decided");
+        assert_eq!(d.run.confirm_result(d.id(0)), Err(RunError::NoAgentResult));
+        let undo = d.run.unreject_result(d.id(0)).expect("undo");
+        d.exec_as(Actor::Human, undo);
+        let s = &d.run.steps[0];
+        assert_eq!(s.status(), StepStatus::Fail);
+        assert_eq!(
+            s.attempts.last().expect("attempt").actual.as_deref(),
+            Some("Cart shows 1")
+        );
+        let a = d.agent(0).expect("AI result");
+        assert!(a.unconfirmed(), "back as not confirmed");
+        assert_eq!(d.run.unconfirmed_agent_results(), 1);
+        assert_eq!(d.run.unreject_result(d.id(0)), Err(RunError::NotRejected));
+        // A never-tried step rejected goes back to Not run, attempt open.
+        d.mark(helper(), 1, StepStatus::Pass, None);
+        let reject = d.run.reject_result(d.id(1)).expect("reject");
+        d.exec_as(Actor::Human, reject);
+        assert_eq!(d.run.steps[1].status(), StepStatus::NotRun);
+        assert_eq!(d.replayed(), d.run);
+    }
+
+    /// ★ Final review 4+5: Reject puts back the tester's note and severity,
+    /// not only the status. An AI app replaced "Login slow" (Fail, Major)
+    /// with Pass and "Looks fine"; after Reject the step is Fail/Major with
+    /// "Login slow" by the tester. A note the tester writes after the AI
+    /// result stays. Replay gives the same run; a reject line without
+    /// `severity` (older logs) still reads. (Guard: `prior_note` and the
+    /// `severity` of `ResultRejected`.)
+    #[test]
+    fn reject_restores_the_testers_note_and_severity() {
+        let mut d = Driver::new(header(false, &["a", "b"]));
+        d.exec_as(
+            Actor::Human,
+            EventKind::StatusSet {
+                step_id: d.id(0),
+                status: StepStatus::Fail,
+                actual: Some("Spinner for 9 s".into()),
+                blocked_category: None,
+                reason: None,
+                severity: Some(Severity::Major),
+            },
+        );
+        let note_on = |d: &Driver, i: usize, text: &str| EventKind::NoteSet {
+            step_id: d.id(i),
+            note: text.into(),
+        };
+        d.exec_as(Actor::Human, note_on(&d, 0, "Login slow"));
+        d.mark(helper(), 0, StepStatus::Pass, None);
+        d.exec_as(helper(), note_on(&d, 0, "Looks fine"));
+        assert_eq!(d.run.steps[0].note, "Looks fine");
+        let reject = d.run.reject_result(d.id(0)).expect("reject");
+        d.exec_as(Actor::Human, reject);
+        let s = &d.run.steps[0];
+        assert_eq!(s.status(), StepStatus::Fail);
+        assert_eq!(s.attempts.last().expect("attempt").severity, Some(Severity::Major));
+        assert_eq!(s.note, "Login slow", "the tester's note is back");
+        assert_eq!(s.note_by, None, "written by the tester");
+        assert_eq!(d.replayed(), d.run);
+        // A note the tester wrote after the AI result is theirs: it stays.
+        d.mark(helper(), 1, StepStatus::Fail, Some("x"));
+        d.exec_as(helper(), note_on(&d, 1, "AI note"));
+        d.exec_as(Actor::Human, note_on(&d, 1, "Tester's later note"));
+        let reject = d.run.reject_result(d.id(1)).expect("reject");
+        d.exec_as(Actor::Human, reject);
+        assert_eq!(d.run.steps[1].note, "Tester's later note");
+        assert_eq!(d.replayed(), d.run);
+        // An older reject line, without `severity`, still reads.
+        let old = r#"{"seq":9,"at":{"utcMs":0,"utcOffsetMin":0,"monotonicMs":0},"type":"resultRejected","payload":{"step_id":"00000000-0000-0000-0000-000000000000","reject_of":1,"status":"Pass"}}"#;
+        let ev = crate::eventlog::parse_event(old).expect("old line reads");
+        assert!(matches!(
+            ev.kind,
+            EventKind::ResultRejected {
+                severity: None,
+                note: None,
+                ..
+            }
+        ));
+    }
+
+    /// FD-21: an agent can't reject or undo-reject either.
+    #[test]
+    fn reject_and_unreject_by_an_agent_are_ignored() {
+        let mut d = Driver::new(header(false, &["a"]));
+        d.mark(helper(), 0, StepStatus::Fail, Some("x"));
+        let reject = d.run.reject_result(d.id(0)).expect("reject");
+        d.exec_as(helper(), reject.clone());
+        assert_eq!(d.run.steps[0].status(), StepStatus::Fail);
+        d.exec_as(Actor::Human, reject);
+        let undo = d.run.unreject_result(d.id(0)).expect("undo");
+        d.exec_as(helper(), undo);
+        assert_eq!(d.run.steps[0].status(), StepStatus::NotRun);
+    }
+
+    /// F09-1 Undo of an agent's mark puts back the AI result the step had.
+    #[test]
+    fn undo_of_a_mark_restores_the_ai_result_before_it() {
+        let mut d = Driver::new(header(false, &["a"]));
+        d.mark(helper(), 0, StepStatus::Fail, Some("x"));
+        let before = d.agent(0).cloned();
+        d.mark(Actor::Human, 0, StepStatus::Pass, None);
+        assert_eq!(d.agent(0), None);
+        let undo = d.run.undo_mark(d.id(0)).expect("undo");
+        d.exec_as(Actor::Human, undo);
+        assert_eq!(d.agent(0).cloned(), before);
+        assert_eq!(d.replayed(), d.run);
+    }
+
+    /// E4: what an agent adds, notes or captures is marked with its raw name;
+    /// a later human note clears the note mark; a retry clears the result.
+    #[test]
+    fn agent_steps_notes_and_images_are_marked() {
+        let mut d = Driver::new(header(false, &["a"]));
+        let add = d.run.add_step(Some(d.id(0)), "Check the total".into()).expect("add");
+        d.exec_as(helper(), add);
+        assert_eq!(d.run.steps[1].added_by.as_deref(), Some("Helper"));
+        assert_eq!(d.run.steps[0].added_by, None);
+        d.exec_as(
+            helper(),
+            EventKind::NoteSet {
+                step_id: d.id(0),
+                note: "seen".into(),
+            },
+        );
+        assert_eq!(d.run.steps[0].note_by.as_deref(), Some("Helper"));
+        d.exec_as(helper(), d.run.add_evidence(evidence(d.id(0), 1)).expect("add"));
+        assert_eq!(d.run.evidence[0].by_agent.as_deref(), Some("Helper"));
+        assert_eq!(d.replayed(), d.run);
+        d.exec_as(
+            Actor::Human,
+            EventKind::NoteSet {
+                step_id: d.id(0),
+                note: "mine".into(),
+            },
+        );
+        assert_eq!(d.run.steps[0].note_by, None);
+        d.mark(helper(), 0, StepStatus::Fail, Some("x"));
+        let retry = d.run.retry_step(d.id(0)).expect("retry");
+        d.exec_as(Actor::Human, retry);
+        assert_eq!(d.agent(0), None, "a retry is the tester's new attempt");
+    }
+
+    /// L-E3 E3: `rev` is the seq of the last state change; agent activity
+    /// doesn't move it. Request IDs map to the rev after their write and
+    /// survive replay (§8 item 18).
+    #[test]
+    fn rev_skips_agent_activity_and_request_ids_replay() {
+        let mut d = Driver::new(header(false, &["a"]));
+        assert_eq!(d.run.rev, 0);
+        let with_req = Actor::agent("Helper", "0123456789abcdef0123456789abcdef", Some("req-7"));
+        let kind = d
+            .run
+            .set_status(d.id(0), StepStatus::Pass, ResultInput::default())
+            .expect("mark");
+        d.exec_as(with_req.clone(), kind);
+        assert_eq!(d.run.rev, 1);
+        d.exec_as(
+            with_req,
+            EventKind::AgentActivity {
+                action: "step_set_status".into(),
+                step_id: Some(d.id(0)),
+                code: Some("limit".into()),
+                count: 3,
+            },
+        );
+        assert_eq!((d.run.rev, d.run.last_seq), (1, 2), "activity is no state change");
+        assert_eq!(d.run.agent_requests.get("req-7"), Some(&1));
+        d.exec(EventKind::Navigated { index: 0 });
+        assert_eq!(d.run.rev, 3);
+        assert_eq!(d.replayed(), d.run);
     }
 }

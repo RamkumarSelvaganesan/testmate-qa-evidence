@@ -824,7 +824,14 @@ fn views_serialize_as_the_ipc_contract() {
         assert!(run.get(key).is_some(), "RunView lacks {key} (F09/F04/F13)");
     }
     assert!(run.get("markUnchanged").is_none(), "only sent when true");
-    assert_eq!(run.as_object().unwrap().len(), 29, "no extra RunView fields");
+    // Section L (P4): Agent activity rows, newest first.
+    assert_eq!(run["activity"], serde_json::json!([]));
+    assert_eq!(run.as_object().unwrap().len(), 30, "no extra RunView fields");
+    let s0 = &run["steps"][0];
+    for key in ["agent", "addedBy", "note", "noteBy"] {
+        assert!(s0.get(key).is_some(), "StepView lacks {key} (section L)");
+    }
+    assert!(s0["images"][0].get("byAgent").is_some());
     assert_eq!(run["env"]["baseUrl"], "https://demo-store.example");
     assert_eq!(run["overall"], "incomplete");
     let step = &run["steps"][0];

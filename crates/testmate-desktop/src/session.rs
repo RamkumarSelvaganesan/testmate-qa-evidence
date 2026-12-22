@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize, Serializer};
-use testmate_core::eventlog::{read_log, EventKind, EventWriter, LOG_FILE};
+use testmate_core::eventlog::{read_log, Actor, EventKind, EventWriter, LOG_FILE};
 use testmate_core::host::{CaptureRequest, Capturer, Clock, Storage};
 use testmate_core::import::{self, ImportError, ImportReport};
 use testmate_core::model::*;
@@ -16,6 +16,7 @@ use testmate_core::naming;
 use testmate_core::precheck::{space_verdict, Space, DISK_FULL_MESSAGE};
 use testmate_core::report::{self, Report};
 use testmate_core::run::{Removed, ResultInput, RunError, RunState};
+use testmate_core::sanitize::{client_display, ClientDisplay};
 use testmate_core::timefmt::TimeStyle;
 
 use crate::settings::{ReportImages, Settings, StampClock};
@@ -58,6 +59,11 @@ pub(crate) enum AppError {
     /// F12-1: the run's save file can't be read or doesn't start a run.
     #[error("{DAMAGED_RUN}")]
     Damaged,
+    /// QA P7 Q2-3: the image file is there but is not a PNG; the viewer
+    /// shows PNG evidence only. Sent as `{code: "not_png", message}` so the
+    /// viewer doesn't call it missing.
+    #[error("{NOT_PNG}")]
+    NotPng,
     #[error("{JIRA_KEY_FORMAT}")]
     BadJiraKey,
     #[error("That run was not found.")]
@@ -195,6 +201,8 @@ impl From<StorageError> for AppError {
 
 /// F12-5: disk full on a save that is not a capture.
 pub(crate) const SAVE_DISK_FULL: &str = "Disk almost full: free some space, then try again. Nothing was lost.";
+/// QA P7 Q2-3: an evidence file that is not a PNG (the viewer reads PNG only).
+pub(crate) const NOT_PNG: &str = "Testmate can only show PNG screenshots, and this file is not one.";
 /// F12-1: a run whose save file is damaged or unreadable (Resume, Review).
 pub(crate) const DAMAGED_RUN: &str =
     "This run can't be opened: its save file is damaged. Use Show folder to see its screenshots.";
@@ -242,6 +250,13 @@ impl Serialize for AppError {
                 st.serialize_field("code", e.code())?;
                 st.serialize_field("message", &e.to_string())?;
                 st.serialize_field("details", &e.details())?;
+                st.end()
+            }
+            AppError::NotPng => {
+                use serde::ser::SerializeStruct;
+                let mut st = s.serialize_struct("NotPng", 2)?;
+                st.serialize_field("code", "not_png")?;
+                st.serialize_field("message", NOT_PNG)?;
                 st.end()
             }
             other => s.serialize_str(&other.to_string()),
@@ -321,6 +336,31 @@ pub(crate) struct ImageView {
     pub fig: String,
     /// `Fig 3.2 · 14:41:08 +05:30`
     pub caption: String,
+    /// Captured by an AI app (FD-16, ipc-contract Section L).
+    pub by_agent: Option<ClientDisplay>,
+}
+
+/// The AI-app mark on a step result (FD-21, ipc-contract `AgentMark`).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentMarkView {
+    pub client: ClientDisplay,
+    pub confirmed: bool,
+    pub rejected: bool,
+}
+
+/// One Agent activity row (FD-23, ipc-contract `ActivityRow`). `action` is
+/// a tool name: data for the UI, which turns it into words. It is never in
+/// any text an AI app can read back (PO 6).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ActivityView {
+    pub at: String,
+    pub client: ClientDisplay,
+    pub action: String,
+    pub step_id: Option<String>,
+    pub code: Option<String>,
+    pub count: u32,
 }
 
 /// One step as the UI sees it.
@@ -356,6 +396,14 @@ pub(crate) struct StepView {
     pub bugs: Vec<BugView>,
     /// Unsaved Fail/Blocked/Skip text (U3).
     pub draft: Option<DraftView>,
+    /// The result an AI app set, and whether the tester decided (FD-21).
+    pub agent: Option<AgentMarkView>,
+    /// The AI app that added the step.
+    pub added_by: Option<ClientDisplay>,
+    /// The step note (an AI app's `step_set_status.note`), else "".
+    pub note: String,
+    /// The AI app that wrote the note.
+    pub note_by: Option<ClientDisplay>,
 }
 
 /// One bug on a step (contract K: `{key, summary, status, created, at, queued}`).
@@ -526,14 +574,40 @@ pub(crate) struct RunView {
     /// already had exactly that result (F09-2, F13 P2-1). Only sent when true.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub mark_unchanged: bool,
+    /// Agent activity, newest first (FD-23).
+    pub activity: Vec<ActivityView>,
 }
 
 fn s(v: &Option<String>) -> String {
     v.clone().unwrap_or_default()
 }
 
+/// The AI app names a run mentions: the look-alike hash (S-5) compares a
+/// name with these.
+fn agent_names(run: &Run) -> Vec<&str> {
+    let mut names: Vec<&str> = run
+        .steps
+        .iter()
+        .flat_map(|s| {
+            [
+                s.agent_result.as_deref().map(|a| a.client.as_str()),
+                s.added_by.as_deref(),
+                s.note_by.as_deref(),
+            ]
+        })
+        .flatten()
+        .chain(run.evidence.iter().filter_map(|e| e.by_agent.as_deref()))
+        .chain(run.activity.iter().map(|a| a.client.as_str()))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
 /// Build the view of a run.
 pub(crate) fn view(run: &Run, style: &TimeStyle) -> RunView {
+    let names = agent_names(run);
+    let who = |raw: &str| client_display(raw, &names);
     let steps = run
         .steps
         .iter()
@@ -601,6 +675,7 @@ pub(crate) fn view(run: &Run, style: &TimeStyle) -> RunView {
                         evidence_id: e.id,
                         fig: format!("Fig {}.{}", i + 1, k + 1),
                         caption: format!("Fig {}.{} · {}", i + 1, k + 1, style.time_s(&e.captured_at)),
+                        by_agent: e.by_agent.as_deref().map(who),
                     })
                     .collect(),
                 bugs: st
@@ -621,6 +696,14 @@ pub(crate) fn view(run: &Run, style: &TimeStyle) -> RunView {
                     text: d.text.clone(),
                     category: d.category.and_then(category_word),
                 }),
+                agent: st.agent_result.as_deref().map(|a| AgentMarkView {
+                    client: who(&a.client),
+                    confirmed: a.confirmed_by.is_some(),
+                    rejected: a.rejected_at.is_some(),
+                }),
+                added_by: st.added_by.as_deref().map(who),
+                note: st.note.clone(),
+                note_by: st.note_by.as_deref().map(who),
             }
         })
         .collect();
@@ -728,6 +811,19 @@ pub(crate) fn view(run: &Run, style: &TimeStyle) -> RunView {
             _ => None,
         },
         mark_unchanged: false,
+        activity: run
+            .activity
+            .iter()
+            .rev()
+            .map(|a| ActivityView {
+                at: style.time(&a.at),
+                client: who(&a.client),
+                action: a.action.clone(),
+                step_id: a.step_id.map(|i| i.to_string()),
+                code: a.code.clone(),
+                count: a.count,
+            })
+            .collect(),
     }
 }
 
@@ -851,6 +947,17 @@ pub(crate) enum CapturedUnmarked {
     Pass,
 }
 
+/// A Review decision on an AI app's result (FD-21).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Decision {
+    Confirm,
+    Reject,
+    Unreject,
+}
+
+/// An agent actor tried a human-only action (never reachable from MCP).
+pub(crate) const HUMAN_ONLY: &str = "Only the tester can do this in Testmate.";
+
 /// What a mark from the bar carries besides the result (F09-2).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct MarkOptions {
@@ -953,6 +1060,18 @@ pub(crate) enum ExportResult {
     Done(Box<ExportView>),
 }
 
+/// `export_run`'s answer to the tester's window (ipc-contract Section L):
+/// the export, or how many AI app results are not confirmed (FD-24).
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub(crate) enum UiExport {
+    #[serde(rename_all = "camelCase")]
+    NeedsAgentConfirm {
+        needs_agent_confirm: usize,
+    },
+    Result(ExportResult),
+}
+
 /// What the open retest repeats (`retest_info`, F16-3, P2-1).
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1015,6 +1134,12 @@ pub(crate) struct RecentRun {
     pub last_saved_at: String,
     #[serde(skip)]
     pub started_ms: i64,
+    /// When the run started, with its offset (MCP `runs_list` sends RFC 3339).
+    #[serde(skip)]
+    pub started: Stamp,
+    /// The run's `rev` (MCP `runs_list`); 0 for a damaged run.
+    #[serde(skip)]
+    pub rev: u64,
 }
 
 /// A run's Jira state on Home.
@@ -1058,6 +1183,15 @@ impl Loaded {
 type FreeSpace = Box<dyn Fn(&Path) -> Option<u64> + Send>;
 
 /// Free bytes on the volume of `path` (its nearest existing ancestor).
+/// Why "Agent cases.md" takes no more cases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AgentCasesRoom {
+    /// 500 cases or 1 MB.
+    Full,
+    /// Not enough free disk space for the rewrite.
+    Disk,
+}
+
 pub(crate) fn free_space_of(path: &Path) -> Option<u64> {
     let mut p = Some(path);
     while let Some(cur) = p {
@@ -1199,6 +1333,38 @@ impl DeletePlan {
     }
 }
 
+/// A committed event, for the UI's live update (`run-changed`, L-E3 E3):
+/// the run, its `rev` after the event, and who made it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RunChanged {
+    pub(crate) run_id: String,
+    pub(crate) rev: u64,
+    pub(crate) actor: Actor,
+}
+
+/// The Tauri event the UI listens to for live run updates (ipc-contract
+/// "Section L").
+pub(crate) const RUN_CHANGED_EVENT: &str = "run-changed";
+
+impl RunChanged {
+    /// `{runId, rev, actor: "human" | {client: ClientName}}`. The name goes
+    /// through `sanitize::client_display`; the raw name never reaches the
+    /// UI (S-1..S-5). P2 passes the other app names for the S-5 hash.
+    pub(crate) fn payload(&self, others: &[&str]) -> serde_json::Value {
+        let actor = match &self.actor {
+            Actor::Human => serde_json::json!("human"),
+            other => serde_json::json!({
+                "client": other.display(others).unwrap_or_else(|| testmate_core::sanitize::client_display("", others)),
+            }),
+        };
+        serde_json::json!({ "runId": self.run_id, "rev": self.rev, "actor": actor })
+    }
+}
+
+/// Called after each committed event (`Engine::with_notify`). It must not
+/// touch `AppState`: it runs with the engine lock held (L-E1 should-fix 10).
+pub(crate) type Notify = Box<dyn Fn(&RunChanged) + Send>;
+
 pub(crate) struct Engine {
     runs_dir: PathBuf,
     results_dir: PathBuf,
@@ -1225,6 +1391,13 @@ pub(crate) struct Engine {
     /// Restore notices by run ID (F12-3, P2-3): every view of that run
     /// carries its notice until the tester dismisses it.
     notices: std::collections::HashMap<String, String>,
+    /// Who the next events are by: human, except inside [`Engine::acting`].
+    actor: Actor,
+    /// The `run-changed` sender (set in `main.rs`).
+    notify: Option<Notify>,
+    /// Test case files opened this session, by app-issued ID (MCP
+    /// `cases_list`, `run_start`; file names only, never paths).
+    opened: crate::mcp::read_tools::OpenedFiles,
 }
 
 impl Engine {
@@ -1248,6 +1421,48 @@ impl Engine {
             project_run: None,
             cli_run: None,
             notices: std::collections::HashMap::new(),
+            actor: Actor::Human,
+            notify: None,
+            opened: Default::default(),
+        }
+    }
+
+    /// Send `run-changed` after each committed event.
+    pub(crate) fn with_notify(mut self, f: Notify) -> Self {
+        self.notify = Some(f);
+        self
+    }
+
+    /// Run `f` with every event it commits made by `actor` (an AI app
+    /// through MCP). The actor is human again afterwards, also when `f`
+    /// fails or panics (the engine lock recovers from poisoning, so a
+    /// panic must not leave the next human event marked as an agent's).
+    /// UI commands never call this, so they stay unchanged.
+    // Called by `mcp::dispatch` from P2 on; tests use it now.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn acting<T>(&mut self, actor: Actor, f: impl FnOnce(&mut Engine) -> AppResult<T>) -> AppResult<T> {
+        self.actor = actor;
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
+        self.actor = Actor::Human;
+        match out {
+            Ok(r) => r,
+            Err(p) => std::panic::resume_unwind(p),
+        }
+    }
+
+    /// Who the next event is by (tests).
+    #[cfg(test)]
+    pub(crate) fn actor(&self) -> &Actor {
+        &self.actor
+    }
+
+    fn notify(&self, run: &Run) {
+        if let Some(f) = &self.notify {
+            f(&RunChanged {
+                run_id: run.header.id.to_string(),
+                rev: run.rev,
+                actor: self.actor.clone(),
+            });
         }
     }
 
@@ -1380,6 +1595,14 @@ impl Engine {
             .map(|l| l.run.header.id.to_string())
     }
 
+    /// The recording run for MCP `testmate_status`: its ID, title and the
+    /// tester's current step ID (FD-12: the status names the tester's step).
+    pub(crate) fn recording_summary(&self) -> Option<(String, String, Option<String>)> {
+        let l = self.active.as_ref().filter(|l| l.run.is_active())?;
+        let step = l.run.steps.get(l.run.cursor).map(|s| s.step_id.to_string());
+        Some((l.run.header.id.to_string(), l.run.header.case.title.clone(), step))
+    }
+
     /// The settings in use (Settings screen).
     pub(crate) fn settings(&self) -> &Settings {
         &self.settings
@@ -1451,6 +1674,7 @@ impl Engine {
         let first = testmate_core::eventlog::Event {
             seq: 0,
             at: self.clock.now(),
+            actor: Actor::Human,
             kind: Run::start(header),
         };
         Ok(Run::replay(std::slice::from_ref(&first))?)
@@ -1573,8 +1797,11 @@ impl Engine {
     fn commit(&mut self, kind: EventKind) -> AppResult<()> {
         let at = self.clock.now();
         let l = self.active.as_mut().ok_or(AppError::NoRun)?;
-        let ev = l.writer.append(at, kind).map_err(log_error)?;
+        let ev = l.writer.append(at, &self.actor, kind).map_err(log_error)?;
         l.run.apply(&ev);
+        if let Some(l) = &self.active {
+            self.notify(&l.run);
+        }
         Ok(())
     }
 
@@ -1648,12 +1875,24 @@ impl Engine {
                 .collect(),
             ignored_lines: report.ignored_lines,
         };
+        self.opened.register(&name, &report);
         self.imported = Some((name, report));
         v
     }
 
+    /// The test case files opened this session (MCP `cases_list`).
+    pub(crate) fn opened_files(&self) -> &crate::mcp::read_tools::OpenedFiles {
+        &self.opened
+    }
+
     /// Start a run from Run setup.
     pub(crate) fn start(&mut self, req: StartRequest) -> AppResult<RunView> {
+        self.start_inner(req, false)
+    }
+
+    /// [`Self::start`]; `agent` lets the tester be empty (an AI app's run
+    /// before any tester name is known: the report says "Not recorded").
+    fn start_inner(&mut self, req: StartRequest, agent: bool) -> AppResult<RunView> {
         use testmate_core::limits::{check, clean as limit, Field};
         let clean = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         for v in [
@@ -1703,9 +1942,12 @@ impl Engine {
             case.jira_key = jira;
         }
         // E8/U11: every typed value is trimmed and checked; nothing is cut.
-        let tester = limit(Field::Tester, &req.tester)
-            .map_err(|e| AppError::Other(e.to_string()))?
-            .ok_or_else(|| AppError::Other(TESTER_EMPTY.into()))?;
+        let tester = limit(Field::Tester, &req.tester).map_err(|e| AppError::Other(e.to_string()))?;
+        let tester = match tester {
+            Some(t) => t,
+            None if agent => String::new(),
+            None => return Err(AppError::Other(TESTER_EMPTY.into())),
+        };
         let header = RunHeader {
             id: Uuid::new_v4(),
             schema_version: SCHEMA_VERSION,
@@ -1877,7 +2119,7 @@ impl Engine {
                 let f = std::fs::File::open(e.path().join(LOG_FILE)).ok()?;
                 let mut line = String::new();
                 std::io::BufReader::new(f).read_line(&mut line).ok()?;
-                let ev: testmate_core::eventlog::Event = serde_json::from_str(line.trim_end()).ok()?;
+                let ev = testmate_core::eventlog::parse_event(line.trim_end()).ok()?;
                 match ev.kind {
                     EventKind::RunStarted { header, .. } => Some((ev.at.utc_ms, *header)),
                     _ => None,
@@ -1901,8 +2143,11 @@ impl Engine {
         let mut storage = FsStorage::new(&dir);
         storage.create_dir_new("images")?;
         let mut writer = EventWriter::new(storage, 0);
-        let first = writer.append(self.clock.now(), Run::start(header)).map_err(log_error)?;
+        let first = writer
+            .append(self.clock.now(), &self.actor, Run::start(header))
+            .map_err(log_error)?;
         let run = Run::replay(std::slice::from_ref(&first))?;
+        self.notify(&run);
         self.active = Some(Loaded { run, writer });
         Ok(self.view_of(&self.loaded()?.run))
     }
@@ -2021,6 +2266,8 @@ impl Engine {
                     cursor: run.cursor,
                     last_saved_at,
                     started_ms: run.started_at.utc_ms,
+                    started: run.started_at,
+                    rev: run.rev,
                 })
             })
             .collect();
@@ -2076,6 +2323,8 @@ impl Engine {
             cursor: 0,
             last_saved_at: String::new(),
             started_ms: made,
+            started: at,
+            rev: 0,
         }
     }
 
@@ -2318,6 +2567,36 @@ impl Engine {
             self.commit(kind)?;
         }
         let step_id = self.run()?.current_step().ok_or(RunError::NoSuchStep)?.step_id;
+        self.save_images(step_id, images, mode, warning)
+    }
+
+    /// An AI app's capture (`run_capture`, FD-12): the images go on the step
+    /// the app named, never the tester's current one, and the cursor stays.
+    /// The caller took the shot (same keep-out path as a human capture).
+    pub(crate) fn capture_on_step(
+        &mut self,
+        step_id: &str,
+        images: Vec<testmate_core::host::CapturedImage>,
+        mode: CaptureMode,
+    ) -> AppResult<CaptureOutcome> {
+        let id = Self::step_uuid(step_id)?;
+        let dir = self.loaded()?.dir().to_path_buf();
+        self.run()?.next_image(id)?;
+        let warning = self.check_space(&dir)?;
+        if images.is_empty() {
+            return Err(CaptureError::NoMonitor.into());
+        }
+        self.save_images(id, images, mode, warning)
+    }
+
+    /// Save captured images as evidence of `step_id`, in display order.
+    fn save_images(
+        &mut self,
+        step_id: Uuid,
+        images: Vec<testmate_core::host::CapturedImage>,
+        mode: CaptureMode,
+        warning: Option<String>,
+    ) -> AppResult<CaptureOutcome> {
         let mut previous = self.run()?.images_of(step_id).last().map(|e| e.sha256.clone());
         let mut first: Option<(Uuid, Option<Uuid>)> = None;
         let mut figs = Vec::new();
@@ -2358,6 +2637,7 @@ impl Engine {
                 excluded_from_upload: false,
                 api: None,
                 console_entries: None,
+                by_agent: None,
             })?;
             self.commit(kind)?;
             if first.is_none() {
@@ -2558,6 +2838,7 @@ impl Engine {
             excluded_from_upload: false,
             api,
             console_entries,
+            by_agent: None,
         })?;
         self.commit(ev)
     }
@@ -2874,6 +3155,237 @@ impl Engine {
         self.commit(kind)
     }
 
+    // ---- AI apps (section L, P4) ----
+
+    /// The open run, if any (the MCP write gates read it).
+    pub(crate) fn open_run(&self) -> Option<&Run> {
+        self.active.as_ref().map(|l| &l.run)
+    }
+
+    /// `run_start` from an AI app (P5): a run of `case` (`None` = a Quick
+    /// run) from the opened file named `file`, with Run setup's defaults
+    /// (tester from Settings or the newest run; base URL, browser and
+    /// environment from the newest run of the same file). The tester's
+    /// loaded file is not changed. The caller sets the actor, so the start
+    /// event names the app and its `requestId` (L-E3 §8 item 18).
+    pub(crate) fn start_for_agent(&mut self, file: &str, case: Option<TestCase>) -> AppResult<RunView> {
+        let saved = self.imported.take();
+        let case_id = case.as_ref().map(|c| c.case_id.clone());
+        self.imported = case.map(|c| {
+            (
+                file.to_string(),
+                ImportReport {
+                    cases: vec![c],
+                    ..ImportReport::default()
+                },
+            )
+        });
+        let out = self
+            .setup_defaults_for(&DefaultsRequest {
+                case_id: case_id.clone(),
+                quick: Some(case_id.is_none()),
+                ..DefaultsRequest::default()
+            })
+            .and_then(|d| {
+                self.start_inner(
+                    StartRequest {
+                        case_id,
+                        tester: d.tester,
+                        env: d.env,
+                        jira_key: None,
+                        title: None,
+                    },
+                    true,
+                )
+            });
+        self.imported = saved;
+        out
+    }
+
+    /// The file the cases written by AI apps go to: `<data>/Agent cases.md`.
+    fn agent_cases_path(&self) -> PathBuf {
+        self.runs_dir
+            .parent()
+            .unwrap_or(&self.runs_dir)
+            .join(import::AGENT_CASES_FILE)
+    }
+
+    /// Whether "Agent cases.md" can take one more section of about
+    /// `adding` bytes (final review 3): under 500 cases and 1 MB, and the
+    /// disk can hold the rewritten file with room to spare.
+    pub(crate) fn agent_cases_room(&self, adding: usize) -> Result<(), AgentCasesRoom> {
+        use testmate_core::limits::{MCP_AGENT_CASES_MAX, MCP_AGENT_CASES_MAX_BYTES};
+        /// Free space kept after the rewrite.
+        const SPARE_BYTES: u64 = 16 * 1024 * 1024;
+        let path = self.agent_cases_path();
+        let size = std::fs::metadata(&path).map_or(0, |m| usize::try_from(m.len()).unwrap_or(usize::MAX));
+        if size.saturating_add(adding) > MCP_AGENT_CASES_MAX_BYTES {
+            return Err(AgentCasesRoom::Full);
+        }
+        if size > 0 {
+            let text = std::fs::read(&path)
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default();
+            // Every case starts with a `# ` heading; an AI app's text can't
+            // add one (import::agent_case_section).
+            if text.lines().filter(|l| l.starts_with("# ")).count() >= MCP_AGENT_CASES_MAX {
+                return Err(AgentCasesRoom::Full);
+            }
+        }
+        let dir = path.parent().unwrap_or(&path);
+        let need = u64::try_from(size.saturating_add(adding))
+            .unwrap_or(u64::MAX)
+            .saturating_add(SPARE_BYTES);
+        if (self.free_space)(dir).is_some_and(|free| free < need) {
+            return Err(AgentCasesRoom::Disk);
+        }
+        Ok(())
+    }
+
+    /// `case_create_from_text` (P5): add an AI app's case to "Agent
+    /// cases.md" through the real text importer and register the file, so
+    /// `cases_list` and `run_start` reach it by ID. The tester's loaded file
+    /// is not changed. `by` is the "Written by AI app …" line. Returns the
+    /// file's ID, the case's ID and its step count.
+    pub(crate) fn add_agent_case(&mut self, title: &str, text: &str, by: &str) -> AppResult<(Uuid, Uuid, usize)> {
+        let path = self.agent_cases_path();
+        let existing = match std::fs::read(&path) {
+            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(source) => return Err(StorageError::Io { path, source }.into()),
+        };
+        let case_id = import::next_agent_case_id(&existing);
+        let (section, steps) = import::agent_case_section(&case_id, title, text, by).map_err(|e| match e {
+            import::AgentCaseError::TooLong(t) => AppError::Run(RunError::TooLong(t)),
+            other => AppError::Other(format!("{other:?}")),
+        })?;
+        let mut all = existing;
+        if !all.is_empty() && !all.ends_with("\n\n") {
+            all.push_str(if all.ends_with('\n') { "\n" } else { "\n\n" });
+        }
+        all.push_str(&section);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|source| StorageError::Io {
+                path: dir.to_path_buf(),
+                source,
+            })?;
+        }
+        write_file_atomic(&path, all.as_bytes(), true)?;
+        let mut report = import::import_bytes(import::AGENT_CASES_FILE, all.as_bytes())?;
+        clean_jira_keys(&mut report);
+        let file_id = self.opened.register(import::AGENT_CASES_FILE, &report);
+        let i = report
+            .cases
+            .iter()
+            .position(|c| c.case_id == case_id)
+            .ok_or_else(|| AppError::NoCase(case_id.clone()))?;
+        let id = self
+            .opened
+            .get(&file_id.to_string())
+            .and_then(|f| f.case_ids.get(i).copied())
+            .ok_or(AppError::NoCase(case_id))?;
+        Ok((file_id, id, steps))
+    }
+
+    /// Whether an upload or export of `run_id` is running (agent writes
+    /// only check it, L-E3 §8 item 5).
+    pub(crate) fn is_busy(&self, run_id: &str) -> bool {
+        self.busy.is_busy(run_id)
+    }
+
+    /// Free bytes on the open run's volume, when known (agent captures
+    /// need 1 GB, L-E3 §4 `disk`).
+    pub(crate) fn run_free_bytes(&self) -> Option<u64> {
+        let l = self.active.as_ref()?;
+        (self.free_space)(l.dir())
+    }
+
+    /// `step_set_status.note` (P1 note): set a step's note. Same text from
+    /// the same actor records nothing.
+    pub(crate) fn set_note(&mut self, step_id: &str, note: &str) -> AppResult<()> {
+        let id = Self::step_uuid(step_id)?;
+        let run = self.run()?;
+        if !run.is_active() {
+            return Err(RunError::Ended.into());
+        }
+        testmate_core::limits::check(testmate_core::limits::Field::Reason, note).map_err(RunError::from)?;
+        let step = run.step(id).ok_or(RunError::NoSuchStep)?;
+        if step.note == note && step.note_by.as_deref() == self.actor.client() {
+            return Ok(());
+        }
+        self.commit(EventKind::NoteSet {
+            step_id: id,
+            note: note.to_string(),
+        })
+    }
+
+    /// Log an Agent activity row on the open run (FD-23): the action, the
+    /// step and the code only, never a payload. Call it inside
+    /// [`Engine::acting`]; a human actor logs nothing.
+    pub(crate) fn log_activity(&mut self, action: &str, step_id: Option<Uuid>, code: Option<&str>) -> AppResult<()> {
+        if self.actor.client().is_none() {
+            return Ok(());
+        }
+        self.commit(EventKind::AgentActivity {
+            action: action.to_string(),
+            step_id,
+            code: code.map(str::to_string),
+            count: 1,
+        })
+    }
+
+    /// The event with `seq` in the open run's log: a repeated `requestId`
+    /// is answered from what that request wrote (L-E3 §8 item 18).
+    pub(crate) fn event_at(&self, seq: u64) -> Option<testmate_core::eventlog::Event> {
+        let l = self.active.as_ref()?;
+        let text = crate::storage::read_run_log(l.dir()).ok().flatten()?;
+        read_log(&text).events.into_iter().find(|e| e.seq == seq)
+    }
+
+    /// Review Confirm, Reject, Undo reject (FD-21). Human only twice over:
+    /// only `commands/review.rs` can make the [`HumanOnly`] token, and an
+    /// agent actor (inside [`Engine::acting`]) is refused before anything
+    /// is written.
+    pub(crate) fn decide_result(
+        &mut self,
+        step_id: &str,
+        decision: Decision,
+        _human: &crate::commands::review::HumanOnly,
+    ) -> AppResult<RunView> {
+        if !self.actor.is_human() {
+            return Err(AppError::Other(HUMAN_ONLY.into()));
+        }
+        self.ensure_not_busy()?;
+        let id = Self::step_uuid(step_id)?;
+        let run = self.run()?;
+        let kind = match decision {
+            Decision::Confirm => run.confirm_result(id)?,
+            Decision::Reject => run.reject_result(id)?,
+            Decision::Unreject => run.unreject_result(id)?,
+        };
+        self.commit(kind)?;
+        self.open_view()
+    }
+
+    /// Review "Confirm all…" (FD-22): every listed step that still has an
+    /// undecided AI result. One that was decided meanwhile is skipped.
+    pub(crate) fn confirm_all(
+        &mut self,
+        step_ids: &[String],
+        human: &crate::commands::review::HumanOnly,
+    ) -> AppResult<RunView> {
+        if step_ids.is_empty() {
+            return Err(AppError::Other("Choose at least one step.".into()));
+        }
+        for id in step_ids {
+            match self.decide_result(id, Decision::Confirm, human) {
+                Ok(_) | Err(AppError::Run(RunError::NoAgentResult)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        self.open_view()
+    }
+
     /// A small PNG data URL of an image, for Review (CSP allows `data:`).
     #[cfg(test)]
     pub(crate) fn thumbnail(&self, evidence_id: &str) -> AppResult<String> {
@@ -3001,6 +3513,22 @@ impl Engine {
                 ..ExportOptions::default()
             },
         )
+    }
+
+    /// `export_run {confirmNotRun, confirmAgents}` from the tester's window
+    /// (FD-24): Not run steps ask first, then results from AI apps that are
+    /// not confirmed (`needsAgentConfirm`). Only the tester's window passes
+    /// `confirm_agents` (Export anyway); no AI app tool reaches it.
+    pub(crate) fn export_ui(&mut self, confirm_not_run: bool, confirm_agents: bool) -> AppResult<UiExport> {
+        let run = self.run()?;
+        let not_run = run.count(StepStatus::NotRun);
+        let agents = run.unconfirmed_agent_results();
+        if (not_run == 0 || confirm_not_run) && agents > 0 && !confirm_agents {
+            return Ok(UiExport::NeedsAgentConfirm {
+                needs_agent_confirm: agents,
+            });
+        }
+        self.export(confirm_not_run).map(UiExport::Result)
     }
 
     /// Export with Jira options: images and API/console files left out
@@ -3577,11 +4105,9 @@ pub(crate) fn thumbnail_of(path: PathBuf) -> AppResult<String> {
 /// JPEG (quality 90). Raw bytes, never base64.
 pub(crate) fn preview_of(path: PathBuf, max_px: u32) -> AppResult<Vec<u8>> {
     let bytes = std::fs::read(&path).map_err(|source| StorageError::Io { path, source })?;
-    let (w, h) = image::ImageReader::new(std::io::Cursor::new(&bytes))
-        .with_guessed_format()
-        .map_err(|e| AppError::Other(e.to_string()))?
-        .into_dimensions()
-        .map_err(|e| AppError::Other(e.to_string()))?;
+    // The PNG header alone: the format-guessing reader links every enabled
+    // decoder (JPEG's ~330 KB) for images the app only ever writes as PNG.
+    let (w, h) = export::png_dimensions(&bytes).map_err(|_| AppError::NotPng)?;
     if w.max(h) <= max_px {
         return Ok(bytes);
     }
@@ -3654,3 +4180,8 @@ mod f12_tests;
 /// Tests for the F10 Fail panel fixes and the Fail severity.
 #[cfg(test)]
 mod f10_tests;
+
+/// Section L (MCP) tests: actors on events, `acting`, `run-changed`, and the
+/// ★ tests of P1–P3 (spec-mcp.md L-E3 §5).
+#[cfg(test)]
+mod agent_tests;

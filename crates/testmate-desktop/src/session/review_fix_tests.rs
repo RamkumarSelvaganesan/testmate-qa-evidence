@@ -559,6 +559,24 @@ fn preview_is_capped_raw_bytes_f13_p2_8() {
     assert_eq!((img.width(), img.height()), (2560, 1440));
 }
 
+/// ★ QA P7 Q2-3: a file that is there but not a PNG (a JPEG dropped into the
+/// run's images folder) is `not_png` for the viewer, never "missing"; a
+/// file that is gone stays a plain file error. (Guard: `AppError::NotPng`
+/// in `preview_of` and its `code` in `Serialize`.)
+#[test]
+fn preview_of_a_non_png_says_not_png_not_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let jpeg = dir.path().join("j.jpg");
+    image::RgbImage::new(40, 30).save(&jpeg).unwrap();
+    let err = preview_of(jpeg, 2560).unwrap_err();
+    assert!(matches!(err, AppError::NotPng), "{err:?}");
+    let sent = serde_json::to_value(&err).unwrap();
+    assert_eq!(sent, serde_json::json!({"code": "not_png", "message": NOT_PNG}));
+    let gone = preview_of(dir.path().join("gone.png"), 2560).unwrap_err();
+    assert!(!matches!(gone, AppError::NotPng));
+    assert!(serde_json::to_value(&gone).unwrap().is_string());
+}
+
 /// F05-14 / F20 ★: a `run:` block is read from a level file and is not a
 /// Settings key (no "unknown key" notice); over-long values are ignored.
 #[test]

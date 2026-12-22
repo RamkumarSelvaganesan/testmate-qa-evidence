@@ -479,6 +479,12 @@ fn merge_hotkeys(base: &mut Map<String, Value>, f: &LevelFile, v: &Value, out: &
     for (action, key) in map {
         let line = crate::settings::line_of(&f.text, Some("hotkeys"), action);
         let name = format!("hotkeys.{action}");
+        // "Pause AI apps" is user-level only (FD-20): a shared file can't
+        // set it, like the user-only settings.
+        if action == "pauseAgents" {
+            out.ignored.entry(f.path.clone()).or_default().push(name);
+            continue;
+        }
         let Some(a) = crate::settings::HOTKEY_ACTIONS.iter().copied().find(|a| a == action) else {
             out.ignored.entry(f.path.clone()).or_default().push(name.clone());
             out.unknown.entry(f.path.clone()).or_default().push(name);
@@ -1129,6 +1135,34 @@ mod tests {
         // A project file can't set it either.
         let project = level(dir.path(), "p.yml", Level::Project, "captureProtection: false\n");
         assert!(merge(&Settings::default(), &[&project]).settings.capture_protection);
+    }
+
+    /// ★ X3, FD-20 (spec-mcp.md L-E3 §5): `--config` can't turn AI apps on
+    /// or set the "Pause AI apps" key. `allowAiApps` is no setting at all
+    /// (agents.json holds it), and `hotkeys.pauseAgents` must be skipped in
+    /// `merge_hotkeys` now that it is a hotkey action. Guard: that skip.
+    #[test]
+    fn cli_config_cannot_set_allow_ai_apps_or_pause_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = level(
+            dir.path(),
+            "c.yml",
+            Level::Cli,
+            "allowAiApps: true\nhotkeys:\n  pauseAgents: CommandOrControl+Shift+F9\nstamp: true\n",
+        );
+        let m = merge(&Settings::default(), &[&cli]);
+        assert!(m.settings.stamp, "other keys still apply");
+        let refused: Vec<&String> = m.ignored[&cli.path].iter().chain(m.unknown[&cli.path].iter()).collect();
+        for k in ["allowAiApps", "hotkeys.pauseAgents"] {
+            assert!(refused.iter().any(|r| *r == k), "{k} refused: {refused:?}");
+            assert!(!m.sources.contains_key(k), "{k}");
+        }
+        let hk = serde_json::to_value(&m.settings.hotkeys).unwrap();
+        assert!(
+            hk.get("pauseAgents")
+                .is_none_or(|v| v.as_str().unwrap_or_default().is_empty()),
+            "{hk}"
+        );
     }
 
     #[test]

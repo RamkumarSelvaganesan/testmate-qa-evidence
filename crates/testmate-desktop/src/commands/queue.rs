@@ -24,6 +24,12 @@ pub(crate) enum Job {
         mode: Option<String>,
         reply: mpsc::Sender<Answer>,
     },
+    /// An AI app's `run_capture` (section L, P4): the shot only; the
+    /// dispatcher saves it after its gates.
+    Agent {
+        shot: crate::mcp::write_tools::Shot,
+        reply: mpsc::Sender<super::capture::AgentShot>,
+    },
 }
 
 /// Runs jobs one by one on its own thread, first in, first out.
@@ -106,6 +112,9 @@ fn run_job(app: &AppHandle, job: Job) {
                 let _ = app.emit(CAPTURE_EVENT, payload);
             }
         }
+        Job::Agent { shot, reply } => {
+            let _ = reply.send(super::capture::agent_shot(app, shot));
+        }
         Job::Ui { mode, reply } => {
             let out = do_capture(app, mode.as_deref());
             log_failure(app, &out, mode.as_deref() == Some("region"));
@@ -177,6 +186,17 @@ pub(crate) fn from_ui(app: &AppHandle, mode: Option<String>) -> Answer {
     }
     rx.recv()
         .unwrap_or_else(|_| Err(AppError::Other("The capture worker stopped. Restart Testmate.".into())))
+}
+
+/// An AI app's shot, queued behind any capture in progress (F08-3).
+pub(crate) fn from_agent(app: &AppHandle, shot: crate::mcp::write_tools::Shot) -> super::capture::AgentShot {
+    let (reply, rx) = mpsc::channel();
+    let stopped = || AppError::Other("The capture worker stopped. Restart Testmate.".into());
+    if !queue(app).send(Job::Agent { shot, reply }) {
+        return Err(stopped());
+    }
+    rx.recv_timeout(Duration::from_millis(testmate_core::mcp::wire::WRITE_MS))
+        .unwrap_or_else(|_| Err(stopped()))
 }
 
 #[cfg(test)]

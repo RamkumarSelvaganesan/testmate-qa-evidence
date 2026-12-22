@@ -113,6 +113,15 @@
 //   jira_bug_prepare maps it to Priority by name (Major → High, Minor → Low here) like Rust.
 // Events: the UI listens via __TAURI_INTERNALS__ ('plugin:event|listen' + transformCallback); tests fire one with
 //   window.__MOCK_EMIT__(event, payload), e.g. ('hotkey', { action: 'pass' }) or ('hotkey-check', { ok: true }).
+// Section L (AI apps; ipc-contract "Section L"): scenario `agents: { allow, paused, apps: [{ name: ClientName, state,
+//   connected, firstSeen, lastUsed }], translocated, nonstdPath, sockErr: 'inUse'|'noWrite'|'other', clientTimeoutMs,
+//   rotationStopped, copyFails, mcpbFails: reason, mcpbCancel, installFails: reason, lastConnection: { name, at } }`, `agentResults: [{ step | stepId,
+//   client, confirmed?, status?, note?, capture? }]` (seeded into the next run), `agentActivity: [ActivityRow & { step?: n }]` (`step` = the open run's step n). Names are
+//   ClientName rows from testdata/sanitize-vectors.json. Hooks: window.__MOCK_AGENT__.write(tool, args, client) →
+//   { ok } | { code } (emits run-changed / ag-conflict / ag-activity), .ask(kind, client, untrusted, extra) → promptId
+//   (null while it waits behind bar-ask/stop/add: ui_editing), .connect/.disconnect/.control(client), .focus()/.blur()
+//   (tauri://focus / tauri://blur), .state(), .activity(). With `agents` set, navigator.clipboard is a fake: the text
+//   lands in window.__MOCK_CLIPBOARD__ (copyFails rejects). Hotkey action pauseAgents (no default key).
 // Every call is recorded in window.__MOCK_CALLS__ as { cmd, args }.
 // Rules follow the PRD and the core: Fail and Blocked need an actual result,
 // Blocked a category, Skipped a reason; overall result per M6. Like the real
@@ -621,7 +630,12 @@ function installMockBackend(scenario) {
     const steps = run.steps.map((st, i) => ({
       ...st,
       number: i + 1,
-      images: st.images.map((im, k) => ({ evidenceId: im.evidenceId, fig: `Fig ${i + 1}.${k + 1}`, caption: `Fig ${i + 1}.${k + 1} · ${T(14, 5, k)}` })),
+      images: st.images.map((im, k) => ({ evidenceId: im.evidenceId, fig: `Fig ${i + 1}.${k + 1}`, caption: `Fig ${i + 1}.${k + 1} · ${T(14, 5, k)}`, byAgent: im.byAgent || null })),
+      // Section L: AgentMark, and who added the step or wrote the note (ipc-contract "Section L").
+      agent: st.agent ? { client: Object.assign({}, st.agent.client), confirmed: !!st.agent.confirmed, rejected: !!st.agent.rejected } : null,
+      addedBy: st.addedBy || null,
+      note: st.note || '',
+      noteBy: st.noteBy || null,
     }));
     const active = run.state === 'active';
     const cursor = run.quick && active && needsStepForCapture() ? run.steps.length : Math.min(run.cursor, Math.max(0, run.steps.length - 1));
@@ -659,6 +673,7 @@ function installMockBackend(scenario) {
       editedSinceExport: !!exportVersion && !!run.changedSinceExport,
       busy: !!cfg.busy,
       reopenedAt: (run.reopenedAt || []).slice(),
+      activity: agRows(), // Section L FD-23: newest first, merged ×k
       // G2: steps with a result but no screenshot.
       stepsWithoutEvidence: steps
         .filter((st) => ['pass', 'fail', 'blocked'].includes(st.status) && st.images.length === 0)
@@ -1129,6 +1144,8 @@ function installMockBackend(scenario) {
     evidence_preview: ({ evidenceId } = {}) => {
       need();
       if (!hasImage(evidenceId)) throw 'No such image.';
+      // session.rs AppError::NotPng: the file is there but not a PNG (scenario previewNotPng).
+      if (cfg.previewNotPng) throw { code: 'not_png', message: 'Testmate can only show PNG screenshots, and this file is not one.' };
       return Uint8Array.from(atob(PNG.split(',')[1]), (ch) => ch.charCodeAt(0));
     },
     evidence_thumb: ({ evidenceId }) => {
@@ -1179,10 +1196,13 @@ function installMockBackend(scenario) {
       if (exportVersion) run.changedSinceExport = true;
       return view();
     },
-    export_run: ({ confirmNotRun = false }) => {
+    export_run: ({ confirmNotRun = false, confirmAgents = false }) => {
       need();
       const notRun = run.steps.filter((s) => s.status === 'notRun').length;
       if (notRun > 0 && !confirmNotRun) return { needsConfirm: { notRun } };
+      // Section L FD-24: results from AI apps not confirmed by the tester ask first (Export anyway).
+      const needsAgentConfirm = run.steps.filter((s) => s.agent && !s.agent.confirmed && !s.agent.rejected).length;
+      if (needsAgentConfirm > 0 && !confirmAgents) return { needsAgentConfirm };
       exportVersion += 1;
       run.changedSinceExport = false;
       if (!firstExportOverall) firstExportOverall = overall(run.steps);
@@ -2024,10 +2044,10 @@ function installMockBackend(scenario) {
   }
 
   // ---------- J4. hotkey model ----------
-  const HOTKEY_ACTIONS = ['capture', 'region', 'resultMenu', 'showHideBar', 'pass', 'fail', 'blocked', 'skip', 'next', 'previous', 'undo', 'focusBar'];
+  const HOTKEY_ACTIONS = ['capture', 'region', 'resultMenu', 'showHideBar', 'pass', 'fail', 'blocked', 'skip', 'next', 'previous', 'undo', 'focusBar', 'pauseAgents'];
   // J-R2 10: the alternative set is ⌘/Ctrl+Alt+Shift+F7/F8/F9/F10.
   // Copied from crates/testmate-desktop/src/hotkeys.rs label().
-  const HOTKEY_LABELS = { capture: 'Capture', region: 'Region', resultMenu: 'Result menu', showHideBar: 'Show or hide bar', pass: 'Pass', fail: 'Fail', blocked: 'Blocked', skip: 'Skip', next: 'Next', previous: 'Previous', undo: 'Undo', focusBar: 'Focus bar' };
+  const HOTKEY_LABELS = { capture: 'Capture', region: 'Region', resultMenu: 'Result menu', showHideBar: 'Show or hide bar', pass: 'Pass', fail: 'Fail', blocked: 'Blocked', skip: 'Skip', next: 'Next', previous: 'Previous', undo: 'Undo', focusBar: 'Focus bar', pauseAgents: 'Pause AI apps' };
   // K-R3 UX 1: the alternative set is ⌘⌥⇧ / Ctrl+Alt+Shift + 7, 8, 9, 0 (mirroring F7–F10).
   const ALT_HOTKEYS = { showHideBar: 'CmdOrCtrl+Alt+Shift+Digit7', capture: 'CmdOrCtrl+Alt+Shift+Digit8', region: 'CmdOrCtrl+Alt+Shift+Digit9', resultMenu: 'CmdOrCtrl+Alt+Shift+Digit0' };
   // Accelerator → { mods: Set('ctrl'|'alt'|'shift'|'cmd'|'super'), key }, as Tauri parses it on this platform:
@@ -2191,7 +2211,7 @@ function installMockBackend(scenario) {
     jiraBugLinkType: 'Relates',
     jiraBugIssueType: '',
     // J4
-    hotkeys: { capture: 'CmdOrCtrl+Shift+F8', region: 'CmdOrCtrl+Shift+F9', resultMenu: 'CmdOrCtrl+Shift+F10', showHideBar: 'CmdOrCtrl+Shift+F7', pass: '', fail: '', blocked: '', skip: '', next: '', previous: '', undo: '', focusBar: '' },
+    hotkeys: { capture: 'CmdOrCtrl+Shift+F8', region: 'CmdOrCtrl+Shift+F9', resultMenu: 'CmdOrCtrl+Shift+F10', showHideBar: 'CmdOrCtrl+Shift+F7', pass: '', fail: '', blocked: '', skip: '', next: '', previous: '', undo: '', focusBar: '', pauseAgents: '' },
   };
   const VIEW_ONLY = ['fileNamePreview', 'outputCloudWarning', 'defaultOutputDir', 'defaultTester', 'version', 'configError', 'jiraHasToken', 'jiraTokenWarning', 'hotkeyStates', 'hotkeyFailures', 'sources', 'projectConfig', 'firstKeyCheckDone', 'userConfigError', 'notices', 'jiraUnusedTokens'];
   const JIRA_ON = cfg.jira ? { useJira: true, jiraSite: 'https://demo.atlassian.net', jiraEmail: 'demo.tester@example.com' } : {};
@@ -2345,6 +2365,14 @@ function installMockBackend(scenario) {
   };
   // Rust on_shortcut (commands/mod.rs) + the capture queue (commands/queue.rs).
   window.__MOCK_HOTKEY__ = async (action) => {
+    // Pause AI apps is handled in Rust (PO 3): pause, ag-state, then the action
+    // (pauseAgentsAlready when it was already paused). The UI never calls agents_pause for it.
+    if (action === 'pauseAgents') {
+      const already = AGC.paused;
+      if (!already) { AGC.paused = true; agEmitState(); }
+      emit('hotkey', { action: already ? 'pauseAgentsAlready' : 'pauseAgents' });
+      return;
+    }
     if (action !== 'capture' && action !== 'region') { emit('hotkey', { action }); return; }
     if (!run || run.state !== 'active') { emit('capture-no-run', { action }); return; }
     const region = action === 'region';
@@ -2359,6 +2387,400 @@ function installMockBackend(scenario) {
     }
     if (payload) emit('capture-result', payload);
   };
+
+  // ---------- Section L: AI apps (docs/dev/ipc-contract.md "Section L"; spec-mcp.md L-D3) ----------
+  // Names (ClientName {short, full, hash4?, unverified}) come from testdata/sanitize-vectors.json rows passed in by
+  // the specs: the mock never sanitises on its own. Times use Date.now() and setTimeout, so page.clock works.
+  const AGC = Object.assign({ allow: false, paused: false, apps: [], translocated: false, nonstdPath: false, sockErr: null, clientTimeoutMs: 60000, rotationStopped: false, copyFails: false, mcpbFails: null, mcpbCancel: false, lastConnection: null }, cfg.agents || {});
+  const agName = (n) => (n && typeof n === 'object' ? { short: n.short ?? '', full: n.full ?? n.short ?? '', hash4: n.hash4 || undefined, unverified: !!n.unverified } : { short: String(n ?? ''), full: String(n ?? ''), unverified: false });
+  const sameName = (a, b) => a && b && a.full === b.full && (a.hash4 || '') === (b.hash4 || '');
+  const AG_ID = (n) => { let h = 2166136261; for (const ch of `${n.full}#${n.hash4 || ''}`) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619) >>> 0; } return h.toString(16).padStart(8, '0').slice(0, 8); };
+  let agApps = (AGC.apps || []).map((a) => {
+    const name = agName(a.name ?? a);
+    return { id: a.id || AG_ID(name), name, state: a.state || 'allowed', connected: !!a.connected, firstSeen: a.firstSeen || '18 Dec 2026, 14:05', lastUsed: a.lastUsed === undefined ? '19 Dec 2026, 09:12' : a.lastUsed };
+  });
+  const agUndo = new Map(); // undo token → { app, index }
+  let agController = null; // ClientName in control of the open run
+  let agPrompt = null; // { promptId, kind, client, untrusted, deadline, canMore, shownAt, more, start, timer, steps }
+  let agPending = null; // a prompt waiting behind bar-ask / bar-stop / bar-add (FD-9): its timer has not started
+  let agEditing = { stepId: null, panel: null }; // ui_editing
+  let agLastFocus = 0;
+  let agRev = 0;
+  const agActivity = []; // ActivityRow, newest first
+  // A seeded row may name `step: n` (1-based) instead of a stepId: it is the open run's step n.
+  const agRows = () => agActivity.map(({ step, ...r }) => (step && run?.steps[step - 1] ? { ...r, stepId: run.steps[step - 1].id } : r)).map((r) => JSON.parse(JSON.stringify(r)));
+  const agPrev = new Map(); // stepId → the step before the agent's write (Reject restores it)
+  const agResult = new Map(); // stepId → the agent's result (Undo reject puts it back)
+  const AG_BAR_PANELS = ['barAsk', 'barStop', 'barAdd'];
+  function agView() {
+    return {
+      allow: !!AGC.allow,
+      paused: !!AGC.paused,
+      sockErr: AGC.allow ? AGC.sockErr || null : null,
+      translocated: !!AGC.translocated,
+      nonstdPath: !!AGC.nonstdPath,
+      rotationStopped: !!AGC.rotationStopped,
+      clientTimeoutMs: AGC.clientTimeoutMs,
+      lastConnection: AGC.lastConnection ? { name: agName(AGC.lastConnection.name), at: AGC.lastConnection.at } : null,
+      apps: agApps.map((a) => ({ id: a.id, name: Object.assign({}, a.name), state: a.state, connected: !!(a.connected && AGC.allow), firstSeen: a.firstSeen, lastUsed: a.lastUsed })),
+    };
+  }
+  function agEmitState() {
+    const v = agView();
+    emit('ag-state', Object.assign(v, {
+      connectedNames: v.apps.filter((a) => a.connected && a.state === 'allowed').map((a) => a.name),
+      controller: AGC.allow && agController ? Object.assign({}, agController) : null,
+      waitask: !!agPending,
+    }));
+  }
+  window.__MOCK_AG_STATE__ = () => JSON.parse(JSON.stringify(Object.assign(agView(), { controller: agController, waitask: !!agPending, editing: agEditing, prompt: agPrompt && { promptId: agPrompt.promptId, kind: agPrompt.kind, deadline: agPrompt.deadline, more: agPrompt.more } })));
+  const agDeadlineMs = () => Math.min(45000, AGC.clientTimeoutMs - 5000); // FD-8 T
+  function agOpen(p) {
+    const now = Date.now();
+    p.shownAt = now;
+    p.start = p.start || now;
+    p.deadline = now + agDeadlineMs();
+    p.more = 0;
+    p.canMore = p.deadline + 45000 - p.start < AGC.clientTimeoutMs;
+    agPrompt = p;
+    agArm();
+    emit('ag-consent', agPayload('open'));
+  }
+  function agPayload(op) {
+    const p = agPrompt;
+    const out = { op, promptId: p.promptId, kind: p.kind, client: Object.assign({}, p.client), untrusted: p.untrusted ?? null, deadline: p.deadline, canMore: !!p.canMore };
+    if (p.steps !== undefined) out.steps = p.steps;
+    return out;
+  }
+  function agArm() {
+    clearTimeout(agPrompt.timer);
+    const p = agPrompt;
+    p.timer = setTimeout(() => { if (agPrompt === p) agClose('timeout'); }, Math.max(0, p.deadline - Date.now()));
+  }
+  function agClose(why) {
+    const p = agPrompt;
+    if (!p) return;
+    clearTimeout(p.timer);
+    const payload = agPayload('close');
+    // PO 2: why it closed, so the UI never guesses from the deadline.
+    payload.reason = why === 'timeout' ? 'timeout' : why === 'superseded' ? 'superseded' : why === 'not_connected' || why === 'cancelled' ? 'cancelled' : 'answered';
+    agPrompt = null;
+    window.__MOCK_AG_LAST_CLOSE__ = why;
+    emit('ag-consent', payload);
+  }
+  function agTouch(client) {
+    let a = agApps.find((x) => sameName(x.name, client));
+    if (!a) { a = { id: AG_ID(client), name: agName(client), state: 'allowed', connected: false, firstSeen: '19 Dec 2026, 10:00', lastUsed: null }; agApps.push(a); }
+    a.connected = true;
+    a.lastUsed = '19 Dec 2026, 10:01';
+    AGC.lastConnection = { name: agName(client), at: '19 Dec 2026, 10:01' };
+    return a;
+  }
+  function agRow(tool, stepId, code, client) {
+    const top = agActivity[0];
+    if (top && code && top.code === code && top.action === tool && sameName(top.client, client)) { top.count += 1; return; } // FD-23 ×k
+    agActivity.unshift({ at: T(14, 40 + agActivity.length), client: agName(client), action: tool, stepId: stepId || null, code: code || null, count: 1 });
+    if (run) emit('ag-activity', { runId: run.runId, row: JSON.parse(JSON.stringify(agActivity[0])) });
+  }
+  const agMark = (st) => (st.agent ? { client: Object.assign({}, st.agent.client), confirmed: !!st.agent.confirmed, rejected: !!st.agent.rejected } : null);
+  function agChanged(client) {
+    agRev += 1;
+    emit('run-changed', { runId: run.runId, rev: agRev, actor: client ? { client: agName(client) } : 'human' });
+  }
+  const AG_STATUS = { pass: 'pass', fail: 'fail', blocked: 'blocked', skip: 'skipped', skipped: 'skipped' };
+  // window.__MOCK_AGENT__: what an AI app does through the child (L-E3 agent_dispatch, mock depth).
+  const agJiraOpens = new Map(); // openId → answer(opened), for ag_jira_opened
+  window.__MOCK_AGENT__ = {
+    /** P5 run_start after the tester allowed it (mock depth: a Quick run): the app controls it; `ag-run` started. */
+    startRun(client) {
+      const who = agName(client);
+      H.run_start({ caseId: null });
+      agController = who;
+      agRow('run_start', null, null, who);
+      emit('ag-run', { runId: run.runId, op: 'started' });
+      return { runId: run.runId };
+    },
+    /** P5 run_finish by the app: the run ends; `ag-run` finished. */
+    finishRun(client) {
+      H.run_finish({});
+      agRow('run_finish', null, null, agName(client));
+      emit('ag-run', { runId: run.runId, op: 'finished' });
+      return { ok: true };
+    },
+    /** An agent write. Returns { ok } or { code } (a code from docs/dev/mcp-codes.json). */
+    write(tool, args = {}, client) {
+      const who = agName(client);
+      if (!AGC.allow) return { code: 'not_connected' };
+      if (AGC.paused) return { code: 'paused' };
+      const app = agApps.find((x) => sameName(x.name, who));
+      if (app && app.state === 'denied') return { code: 'denied' };
+      agTouch(who);
+      const refuse = (code, stepId) => { agRow(tool, stepId, code, who); agEmitState(); return { code }; };
+      if (!run) return refuse('no_run');
+      if (run.state !== 'active') return refuse('run_finished');
+      if (agController && !sameName(agController, who)) return refuse('other_agent');
+      if (agPrompt) return refuse('busy');
+      if (!agController) agController = who;
+      const st = args.stepId ? run.steps.find((s) => s.id === args.stepId) : run.steps[(args.step || 1) - 1];
+      if (tool !== 'step_add' && !st) return refuse('unknown_id');
+      if (st && (agEditing.stepId === st.id || (st.draft && st.draft.text))) {
+        emit('ag-conflict', { stepId: st.id, client: who });
+        return refuse('editing', st.id);
+      }
+      if (tool === 'step_set_status') {
+        const status = AG_STATUS[args.status];
+        if (!status) return refuse('failed', st.id);
+        if (!st.agent) agPrev.set(st.id, { status: st.status, actual: st.actual, reason: st.reason, blockedCategory: st.blockedCategory });
+        Object.assign(st, { status, actual: (args.actual || '').trim(), reason: status === 'skipped' ? (args.note || args.reason || 'Skipped by the AI app').trim() : '', blockedCategory: status === 'blocked' ? 'other' : null });
+        if (args.note) { st.note = String(args.note).trim(); st.noteBy = who; }
+        st.agent = { client: who, confirmed: false, rejected: false }; // a later write clears a confirmation (FD-21)
+        agResult.set(st.id, { status: st.status, actual: st.actual, reason: st.reason, blockedCategory: st.blockedCategory });
+      } else if (tool === 'run_capture') {
+        st.images.push({ evidenceId: uid('ev'), mode: 'full', byAgent: who });
+      } else if (tool === 'step_add') {
+        const at = args.afterStepId ? run.steps.findIndex((s) => s.id === args.afterStepId) + 1 : run.steps.length;
+        run.steps.splice(at, 0, Object.assign(makeStep(String(args.text || '').trim()), { added: true, addedBy: who }));
+        if (at <= run.cursor) run.cursor += 1; // the tester stays on their step (FD-12)
+      } else return refuse('failed', st && st.id);
+      if (exportVersion) run.changedSinceExport = true;
+      agRow(tool, st ? st.id : null, null, who);
+      agChanged(who);
+      agEmitState();
+      return { ok: true };
+    },
+    /** An app asks (newApp / start / control). Returns the promptId, or null when it waits behind a bar row. */
+    ask(kind, client, untrusted = null, extra = {}) {
+      if (!['newApp', 'start', 'control'].includes(kind)) throw new Error(`unknown kind ${kind}`);
+      if (agPrompt || agPending) return { code: 'waiting' };
+      const p = Object.assign({ promptId: uid('prompt'), kind, client: agName(client), untrusted, start: Date.now() }, extra);
+      if (AG_BAR_PANELS.includes(agEditing.panel)) { agPending = p; agEmitState(); return null; }
+      agOpen(p);
+      return p.promptId;
+    },
+    connect(client) { agTouch(agName(client)); agEmitState(); },
+    disconnect(client) { const a = agApps.find((x) => sameName(x.name, agName(client))); if (a) a.connected = false; agEmitState(); },
+    control(client) { agController = client ? agName(client) : null; if (client) agTouch(agName(client)); agEmitState(); },
+    focus() { agLastFocus = Date.now(); emit('tauri://focus', {}); },
+    blur() { emit('tauri://blur', {}); },
+    state: () => window.__MOCK_AG_STATE__(),
+    activity: () => agRows(),
+    /**
+     * P6 jira_upload_prepare / bug_prepare (mcp/jira_tools.rs): sends ag-jira-open and resolves with the code the
+     * AI app would get once the window answers: check_opened (opened), busy (couldn't), failed (no answer in 5 s).
+     */
+    jiraOpen(kind, args = {}, client) {
+      const who = agName(client);
+      if (!AGC.allow) return Promise.resolve({ code: 'not_connected' });
+      if (AGC.paused) return Promise.resolve({ code: 'paused' });
+      if (!run || run.runId !== args.runId) return Promise.resolve({ code: 'unknown_id' });
+      let number;
+      if (kind === 'bug') {
+        const i = run.steps.findIndex((s) => s.id === args.stepId);
+        if (i < 0 || !['fail', 'blocked'].includes(run.steps[i].status)) return Promise.resolve({ code: 'unknown_id' });
+        number = i + 1;
+      }
+      const openId = uid('open');
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => { agJiraOpens.delete(openId); resolve({ code: 'failed' }); }, 5000);
+        agJiraOpens.set(openId, (opened) => { clearTimeout(timer); resolve({ code: opened ? 'check_opened' : 'busy' }); });
+        const p = { openId, kind, runId: args.runId, client: who };
+        if (kind === 'bug') Object.assign(p, { stepId: args.stepId, number });
+        else p.issueKey = run.jiraKey ?? null;
+        emit('ag-jira-open', p);
+      });
+    },
+  };
+  // FD-25: the clipboard is the webview's; a fake one only when a spec sets `agents` (copyFails makes it reject).
+  if (cfg.agents) {
+    const clip = { writeText: async (t) => { if (AGC.copyFails) throw new DOMException('Write permission denied.', 'NotAllowedError'); window.__MOCK_CLIPBOARD__ = String(t); } };
+    try { Object.defineProperty(navigator, 'clipboard', { get: () => clip, configurable: true }); } catch { /* keep the real one */ }
+  }
+  // The standard installs (mcp/setup.rs): /Applications on mac, the per-user NSIS folder on Windows.
+  const EXE = cfg.platform === 'win' ? 'C:\\Users\\demo\\AppData\\Local\\Testmate QA Evidence\\Testmate QA Evidence.exe' : '/Applications/Testmate QA Evidence.app/Contents/MacOS/Testmate QA Evidence';
+  const jsonServers = (key, stdio = false) => JSON.stringify({ [key]: { testmate: Object.assign(stdio ? { type: 'stdio' } : {}, { command: EXE, args: ['--mcp'] }, stdio ? { tools: ['*'] } : {}) } }, null, 2);
+  // setup.rs home_file: `~/…` on a Mac, `%USERPROFILE%\…` on Windows.
+  const homeFile = (rel) => (cfg.platform === 'win' ? `%USERPROFILE%\\${rel.replaceAll('/', '\\')}` : `~/${rel}`);
+  const SETUP = {
+    claudeDesktop: () => ({ text: jsonServers('mcpServers'), where: 'claude_desktop_config.json' }),
+    claudeCode: () => ({ text: `claude mcp add --scope user testmate -- "${EXE}" --mcp`, where: 'a terminal' }),
+    vscode: () => ({ text: jsonServers('mcpServers', true), where: homeFile('.copilot/mcp-config.json') }),
+    cursor: () => ({ text: jsonServers('mcpServers'), where: homeFile('.cursor/mcp.json') }),
+    codex: () => ({ text: `[mcp_servers.testmate]\ncommand = ${JSON.stringify(EXE)}\nargs = ["--mcp"]\n`, where: homeFile('.codex/config.toml') }),
+    gemini: () => ({ text: jsonServers('mcpServers'), where: homeFile('.gemini/settings.json') }),
+  };
+  const agStep = (stepId) => {
+    need();
+    const st = stepById(stepId);
+    if (!st.agent) throw 'That step has no result from an AI app.';
+    return st;
+  };
+  Object.assign(H, {
+    agents_get: () => agView(),
+    agents_set_allow: ({ on } = {}) => {
+      if (typeof on !== 'boolean') throw 'on: true or false.';
+      AGC.allow = on;
+      if (!on) {
+        for (const a of agApps) a.connected = false;
+        agController = null;
+        agPending = null;
+        if (agPrompt) agClose('not_connected');
+      }
+      agEmitState();
+      return agView();
+    },
+    agents_pause: () => { AGC.paused = true; agEmitState(); return agView(); },
+    agents_resume: () => { AGC.paused = false; agEmitState(); return agView(); },
+    agents_app_remove: ({ id } = {}) => {
+      const index = agApps.findIndex((a) => a.id === id);
+      if (index < 0) throw 'No app with that ID.';
+      const app = agApps[index];
+      agApps.splice(index, 1);
+      if (agController && sameName(agController, app.name)) agController = null;
+      const undo = uid('undo');
+      agUndo.set(undo, { app, index });
+      agEmitState();
+      return { undo };
+    },
+    agents_app_undo: ({ undo } = {}) => {
+      const u = agUndo.get(undo);
+      if (!u) throw 'Nothing to undo.';
+      agUndo.delete(undo);
+      agApps.splice(Math.min(u.index, agApps.length), 0, Object.assign(u.app, { connected: false })); // the entry, not run control (FD-19)
+      agEmitState();
+      return agView();
+    },
+    agents_app_allow: ({ id } = {}) => {
+      const a = agApps.find((x) => x.id === id);
+      if (!a) throw 'No app with that ID.';
+      a.state = 'allowed';
+      agEmitState();
+      return agView();
+    },
+    agents_ask_again: () => { AGC.rotationStopped = false; agEmitState(); return agView(); },
+    ag_jira_opened: ({ openId, opened } = {}) => {
+      const done = agJiraOpens.get(openId);
+      agJiraOpens.delete(openId);
+      if (done) done(!!opened);
+      return !!done;
+    },
+    ag_consent_answer: ({ promptId, answer } = {}) => {
+      if (!agPrompt || agPrompt.promptId !== promptId) throw 'That request is no longer waiting.';
+      if (!['notnow', 'deny', 'allow', 'more'].includes(answer)) throw `unknown answer ${answer}`;
+      const p = agPrompt;
+      if (answer === 'more') {
+        if (!p.canMore) throw 'No more time can be added.';
+        p.deadline += 45000;
+        p.more += 1;
+        p.canMore = p.more < 10 && p.deadline + 45000 - p.start < AGC.clientTimeoutMs;
+        agArm();
+        emit('ag-consent', agPayload('open'));
+        return { ok: true };
+      }
+      if (answer === 'allow' && Date.now() - Math.max(p.shownAt, agLastFocus) < 1000) return { wait: true }; // FD-7
+      window.__MOCK_AG_ANSWERS__ = (window.__MOCK_AG_ANSWERS__ || []).concat([{ kind: p.kind, answer }]);
+      if (p.kind === 'newApp') {
+        const a = agTouch(p.client);
+        if (answer === 'allow') a.state = 'allowed';
+        if (answer === 'deny') { a.state = 'denied'; a.connected = false; }
+        if (answer === 'notnow') agApps.splice(agApps.indexOf(a), 1);
+      } else if (p.kind === 'control') {
+        if (answer === 'allow') agController = p.client;
+        if (run) agRow('control', null, answer === 'allow' ? null : answer === 'deny' ? 'no_control' : 'noanswer', p.client);
+      } else if (p.kind === 'start' && run) agRow('run_start', null, answer === 'allow' ? null : 'denied', p.client);
+      agClose(answer);
+      agEmitState();
+      return { ok: true };
+    },
+    ui_editing: ({ stepId = null, panel = null } = {}) => {
+      if (panel !== null && !['fail', 'reason', 'barAsk', 'barStop', 'barAdd'].includes(panel)) throw `unknown panel ${panel}`;
+      agEditing = { stepId: stepId || null, panel };
+      if (agPending && !AG_BAR_PANELS.includes(panel)) {
+        const p = agPending;
+        agPending = null;
+        agOpen(p); // the timer starts now, not while it waited (FD-9)
+        agEmitState();
+      }
+      return null;
+    },
+    review_confirm: ({ stepId } = {}) => {
+      const st = agStep(stepId);
+      if (st.agent.rejected) throw 'That result was rejected.';
+      st.agent.confirmed = true;
+      return view();
+    },
+    review_reject: ({ stepId } = {}) => {
+      const st = agStep(stepId);
+      Object.assign(st, agPrev.get(st.id) || { status: 'notRun', actual: '', reason: '', blockedCategory: null });
+      st.agent.rejected = true;
+      st.agent.confirmed = false;
+      st.note = '';
+      st.noteBy = null;
+      if (exportVersion) run.changedSinceExport = true;
+      return view();
+    },
+    review_unreject: ({ stepId } = {}) => {
+      const st = agStep(stepId);
+      if (!st.agent.rejected) throw 'That result was not rejected.';
+      Object.assign(st, agResult.get(st.id));
+      st.agent.rejected = false;
+      st.agent.confirmed = false; // back as not confirmed (FD-21)
+      return view();
+    },
+    review_confirm_all: ({ stepIds } = {}) => {
+      need();
+      if (!Array.isArray(stepIds) || !stepIds.length) throw 'stepIds: at least one step.';
+      const list = stepIds.map(agStep);
+      for (const st of list) if (!st.agent.rejected) st.agent.confirmed = true;
+      return view();
+    },
+    agents_setup_text: ({ app } = {}) => {
+      if (!SETUP[app]) throw `unknown app ${app}`;
+      if (AGC.translocated) throw 'Copy is off: Testmate is running from Downloads or a disk image. Move it to Applications, then open it again.';
+      return SETUP[app]();
+    },
+    // Value review #4: the app's own install link (vscode / cursor). `agents.installFails`: the reason.
+    agents_install_link: ({ app } = {}) => {
+      if (!['vscode', 'cursor'].includes(app)) throw `No install link for ${app}`;
+      if (AGC.translocated) throw 'Copy is off: Testmate is running from Downloads or a disk image. Move it to Applications, then open it again.';
+      if (AGC.installFails) throw String(AGC.installFails);
+      return null;
+    },
+    agents_save_mcpb: () => {
+      if (AGC.translocated || AGC.nonstdPath) throw "Testmate can't make this file on this computer. Use Copy JSON.";
+      if (AGC.mcpbFails) throw String(AGC.mcpbFails); // the {reason} for ag.mcpb.fail, as a plain string (contract: errors are strings)
+      return { saved: !AGC.mcpbCancel };
+    },
+  });
+  // The tester's own status is the tester's (FD-21): the AI-app mark goes.
+  for (const cmd of ['run_set_status', 'review_set_status']) {
+    const orig = H[cmd];
+    H[cmd] = (a) => {
+      orig(a);
+      const st = run && run.steps.find((s) => s.id === a.stepId);
+      if (st && st.agent) { st.agent = null; st.note = ''; st.noteBy = null; }
+      return view();
+    };
+  }
+  // Scenario `agentResults: [{ stepId? | step, client, confirmed?, status?, actual? }]`: seeded into the next run.
+  const agSeed = (cfg.agentResults || []).slice();
+  const newRunPlain = newRun;
+  newRun = function (fields) {
+    newRunPlain(fields);
+    for (const r of agSeed) {
+      const st = r.stepId ? run.steps.find((s) => s.id === r.stepId) : run.steps[(r.step || 1) - 1];
+      if (!st) continue;
+      agPrev.set(st.id, { status: st.status, actual: st.actual, reason: st.reason, blockedCategory: st.blockedCategory });
+      const status = AG_STATUS[r.status || 'pass'];
+      Object.assign(st, { status, actual: r.actual || (status === 'fail' || status === 'blocked' ? 'Seen by the AI app' : ''), reason: status === 'skipped' ? 'Skipped by the AI app' : '', blockedCategory: status === 'blocked' ? 'other' : null });
+      st.agent = { client: agName(r.client), confirmed: !!r.confirmed, rejected: false };
+      if (r.note) { st.note = typeof r.note === 'string' ? r.note : ''; st.noteBy = agName(r.client); }
+      agResult.set(st.id, { status: st.status, actual: st.actual, reason: st.reason, blockedCategory: st.blockedCategory });
+      if (r.capture) st.images.push({ evidenceId: uid('ev'), mode: 'full', byAgent: agName(r.client) });
+    }
+    for (const a of cfg.agentActivity || []) agActivity.push(Object.assign({ at: T(14, 41), stepId: null, code: null, count: 1 }, a, { client: agName(a.client) }));
+    return view();
+  };
+
   window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
     const a = args === undefined || args === null ? {} : JSON.parse(JSON.stringify(args));
     calls.push({ cmd, args: a });

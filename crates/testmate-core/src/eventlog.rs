@@ -7,17 +7,110 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::host::Storage;
+use crate::limits::{mcp_request_id_ok, MCP_CLIENT_NAME_MAX_BYTES};
 use crate::model::{BlockedCategory, Evidence, OverallResult, RunHeader, Severity, Stamp, Step, StepStatus};
+use crate::sanitize::{client_display, ClientDisplay};
 
 pub const LOG_FILE: &str = "session.jsonl";
+
+/// Characters of the `childId` kept in an agent event (L-E2 should-fix 9:
+/// logs carry `childId[0..8]` only).
+pub const CONN_CHARS: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Event {
     pub seq: u64,
     pub at: Stamp,
+    /// Who made the event (spec-mcp.md L-E3 E4). Human lines don't write it,
+    /// so they are byte-equal to the lines of builds without AI apps, and
+    /// old lines (no field) read as human.
+    #[serde(default, skip_serializing_if = "Actor::is_human")]
+    pub actor: Actor,
     #[serde(flatten)]
     pub kind: EventKind,
+}
+
+impl Event {
+    /// A human-only event (confirm, reject, undo reject) that names another
+    /// actor: replay ignores it and [`read_log`] counts it in
+    /// `unknown_events` (E4, FD-21).
+    pub fn is_refused_human_only(&self) -> bool {
+        self.kind.is_human_only() && !self.actor.is_human()
+    }
+}
+
+/// Who made an event. The app sets it from the connection, never from tool
+/// input (L-P3 B4); UI commands are always [`Actor::Human`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Actor {
+    #[default]
+    Human,
+    /// An AI app through MCP.
+    #[serde(rename_all = "camelCase")]
+    Agent {
+        /// `clientInfo.name` as the app sent it: raw, the allow-list key.
+        /// Shown only through [`Actor::display`] (S-1..S-5).
+        #[serde(default)]
+        client: String,
+        /// The first [`CONN_CHARS`] characters of the child's `childId`.
+        #[serde(default)]
+        conn: String,
+        /// The call's `requestId`, so a repeated call writes nothing, even
+        /// after a crash (L-E3 §8 item 18).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        req: Option<String>,
+    },
+    /// An actor kind from a later version. Never human: human-only events
+    /// with it are ignored, and other events apply without an agent mark.
+    #[serde(other)]
+    Other,
+}
+
+impl Actor {
+    pub fn is_human(&self) -> bool {
+        matches!(self, Actor::Human)
+    }
+
+    /// An agent actor from the handshake: the raw name (cut to 256 bytes on a
+    /// character boundary, as the wire allows), the first 8 characters of
+    /// `childId`, and a `requestId` only when it is valid (≤ 64 printable
+    /// ASCII; the dispatcher refuses others before this).
+    pub fn agent(raw_name: &str, child_id: &str, request_id: Option<&str>) -> Actor {
+        let mut end = raw_name.len().min(MCP_CLIENT_NAME_MAX_BYTES);
+        while !raw_name.is_char_boundary(end) {
+            end -= 1;
+        }
+        Actor::Agent {
+            client: raw_name[..end].to_string(),
+            conn: child_id.chars().take(CONN_CHARS).collect(),
+            req: request_id.filter(|r| mcp_request_id_ok(r)).map(str::to_string),
+        }
+    }
+
+    /// The raw app name of an agent actor.
+    pub fn client(&self) -> Option<&str> {
+        match self {
+            Actor::Agent { client, .. } => Some(client),
+            _ => None,
+        }
+    }
+
+    /// The `requestId` of an agent actor.
+    pub fn request_id(&self) -> Option<&str> {
+        match self {
+            Actor::Agent { req, .. } => req.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The name as the UI and reports show it, through
+    /// [`client_display`]; `others` are the other raw names shown beside it
+    /// (S-5). `None` for a human.
+    pub fn display(&self, others: &[&str]) -> Option<ClientDisplay> {
+        self.client().map(|c| client_display(c, others))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -206,10 +299,78 @@ pub enum EventKind {
         #[serde(default)]
         region: bool,
     },
+    /// The tester confirmed an AI app's result in Review (FD-21). Human
+    /// only: `seq` is the event that set the result, so a later agent write
+    /// (a new `seq`) is never covered by an earlier confirm.
+    ResultConfirmed {
+        step_id: Uuid,
+        seq: u64,
+    },
+    /// The tester rejected an AI app's result: the step gets back the
+    /// result it had before (carried here, so replay stays O(1)). `note:
+    /// None` leaves the note as it is. Human only.
+    ResultRejected {
+        step_id: Uuid,
+        reject_of: u64,
+        status: StepStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        actual: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blocked_category: Option<BlockedCategory>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        /// The tester's severity put back (final review 5); absent in older
+        /// logs and when there was none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        severity: Option<Severity>,
+    },
+    /// Undo of a reject (the 8 s toast): the AI app's result is back, not
+    /// confirmed. Human only.
+    ResultUnrejected {
+        step_id: Uuid,
+        reject_of: u64,
+    },
+    /// What an AI app did or was refused, merged per app and code (FD-23).
+    /// The actor names the app. Never a payload: the tool, the step and the
+    /// result code only. Changes no state, so it doesn't move `rev`.
+    AgentActivity {
+        /// Tool name.
+        action: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step_id: Option<Uuid>,
+        /// `None` = done; else a code from `mcp-codes.json`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+        #[serde(default = "one")]
+        count: u32,
+    },
     /// An event type added by a later version. Replay skips it and counts
     /// it (`Recovered::unknown_events`), so older builds still open the run.
     #[serde(other)]
     Unknown,
+}
+
+fn one() -> u32 {
+    1
+}
+
+impl EventKind {
+    /// Events only a person may make in the UI (FD-21): no tool and no
+    /// agent actor can carry them.
+    pub fn is_human_only(&self) -> bool {
+        matches!(
+            self,
+            EventKind::ResultConfirmed { .. } | EventKind::ResultRejected { .. } | EventKind::ResultUnrejected { .. }
+        )
+    }
+
+    /// Whether the event moves the run's `rev` (L-E3 E3): every event but
+    /// [`EventKind::AgentActivity`].
+    pub fn moves_rev(&self) -> bool {
+        !matches!(self, EventKind::AgentActivity { .. })
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -231,10 +392,12 @@ impl<S: Storage> EventWriter<S> {
         Self { storage, next_seq }
     }
 
-    pub fn append(&mut self, at: Stamp, kind: EventKind) -> Result<Event, LogError<S::Error>> {
+    /// Write one event made by `actor` (L-E1 blocker 3: every caller says who).
+    pub fn append(&mut self, at: Stamp, actor: &Actor, kind: EventKind) -> Result<Event, LogError<S::Error>> {
         let event = Event {
             seq: self.next_seq,
             at,
+            actor: actor.clone(),
             kind,
         };
         let line = serde_json::to_string(&event)?;
@@ -322,11 +485,20 @@ fn unknown_event(line: &str) -> Option<Event> {
         kind: String,
     }
     let p: Probe = serde_json::from_str(line).ok()?;
-    let bare = serde_json::json!({ "type": p.kind });
-    match serde_json::from_value::<EventKind>(bare) {
+    // The bare type as a whole line through the one event decoder the log
+    // reader already has (a `serde_json::Value` decoder would be another
+    // ~70 KB copy of it).
+    let bare = format!(
+        r#"{{"seq":{},"at":{},"type":{}}}"#,
+        p.seq,
+        serde_json::to_string(&p.at).ok()?,
+        serde_json::to_string(&p.kind).ok()?
+    );
+    match serde_json::from_str::<Event>(&bare).map(|ev| ev.kind) {
         Ok(EventKind::Unknown) => Some(Event {
             seq: p.seq,
             at: p.at,
+            actor: Actor::Other,
             kind: EventKind::Unknown,
         }),
         _ => None,
@@ -344,6 +516,13 @@ fn glued_tail(line: &str) -> Option<(usize, Event)> {
         .find_map(|(at, _)| serde_json::from_str::<Event>(&line[at..]).ok().map(|ev| (at, ev)))
 }
 
+/// One log line as an [`Event`]. Callers in other crates use this instead of
+/// `serde_json::from_str::<Event>`, which would build a second copy of the
+/// (large) event decoder in their crate.
+pub fn parse_event(line: &str) -> serde_json::Result<Event> {
+    serde_json::from_str::<Event>(line)
+}
+
 pub fn read_log(text: &str) -> Recovered {
     let mut out = Recovered::default();
     for (i, line) in text.lines().enumerate() {
@@ -353,7 +532,9 @@ pub fn read_log(text: &str) -> Recovered {
         match serde_json::from_str::<Event>(line) {
             Ok(ev) => {
                 // Kept (apply ignores it) so the sequence numbers stay in step.
-                out.unknown_events += usize::from(ev.kind == EventKind::Unknown);
+                // A confirm, reject or undo-reject by a non-human is ignored
+                // the same way (E4).
+                out.unknown_events += usize::from(ev.kind == EventKind::Unknown || ev.is_refused_human_only());
                 out.events.push(ev);
             }
             Err(_) => match unknown_event(line) {
@@ -388,6 +569,7 @@ mod tests {
                 utc_offset_min: 330,
                 monotonic_ms: seq,
             },
+            actor: Actor::Human,
             kind: EventKind::NoteSet {
                 step_id: Uuid::nil(),
                 note: text.into(),
@@ -467,6 +649,7 @@ mod tests {
                 utc_offset_min: 0,
                 monotonic_ms: 0,
             },
+            actor: Actor::Human,
             kind: kind.clone(),
         })
         .unwrap();
@@ -474,5 +657,344 @@ mod tests {
         let rec = read_log(&line);
         assert_eq!(rec.unknown_events, 0);
         assert_eq!(rec.events[0].kind, kind);
+    }
+
+    // ---- section L, P1: actor on events (spec-mcp.md L-E3 E4) ----
+
+    use crate::model::{
+        CaptureMode, Environment, EvidenceKind, RunHeader, Severity, StepSpec, TestCase, SCHEMA_VERSION,
+    };
+
+    fn u(n: u128) -> Uuid {
+        Uuid::from_u128(0x5ee1_0000_0000_4000_8000_0000_0000_0000 + n)
+    }
+
+    fn at(n: i64) -> Stamp {
+        Stamp {
+            utc_ms: 1_797_585_060_000 + n,
+            utc_offset_min: 330,
+            monotonic_ms: n as u64,
+        }
+    }
+
+    /// The events behind `testdata/human-event-lines.jsonl`. That file was
+    /// written by the code before P1 (base 6ac4d59) from these same kinds.
+    fn golden_kinds() -> Vec<EventKind> {
+        let mut s0 = Step::from_spec(&StepSpec {
+            text: "Open the cart".into(),
+            expected: Some("Cart is empty".into()),
+            test_data: None,
+        });
+        s0.step_id = u(1);
+        let mut s1 = Step::from_spec(&StepSpec {
+            text: "சோதனை ✓".into(),
+            expected: None,
+            test_data: Some("user=a".into()),
+        });
+        s1.step_id = u(2);
+        let header = RunHeader {
+            id: u(0),
+            schema_version: SCHEMA_VERSION,
+            app_version: "0.9.0".into(),
+            retest_of: None,
+            quick: false,
+            case: TestCase {
+                case_id: "TC-014".into(),
+                title: "Place an order".into(),
+                steps: vec![StepSpec {
+                    text: "Open the cart".into(),
+                    expected: Some("Cart is empty".into()),
+                    test_data: None,
+                }],
+                ..Default::default()
+            },
+            tester: "Asha".into(),
+            environment: Environment::default(),
+            source_file: None,
+        };
+        let evidence = Evidence {
+            id: u(9),
+            step_id: u(1),
+            attempt: 1,
+            file: "images/step-1_1.png".into(),
+            kind: EvidenceKind::Screenshot,
+            captured_at: at(5),
+            mode: Some(CaptureMode::FullScreen),
+            display_id: None,
+            rect: None,
+            scale: Some(2.0),
+            sha256: "ab".repeat(32),
+            imported: false,
+            import_source: None,
+            removed: false,
+            excluded_from_upload: false,
+            api: None,
+            console_entries: None,
+            // Rebuilt on replay, never written: set here to prove it.
+            by_agent: Some("Helper".into()),
+        };
+        vec![
+            EventKind::RunStarted {
+                header: Box::new(header),
+                steps: vec![s0, s1.clone()],
+            },
+            EventKind::AttemptStarted {
+                step_id: u(1),
+                number: 1,
+            },
+            EventKind::StatusSet {
+                step_id: u(1),
+                status: StepStatus::Fail,
+                actual: Some("Cart shows 1".into()),
+                blocked_category: None,
+                reason: None,
+                severity: Some(Severity::Major),
+            },
+            EventKind::StatusChanged {
+                step_id: u(1),
+                from: StepStatus::Fail,
+                to: StepStatus::Blocked,
+                actual: None,
+                blocked_category: Some(BlockedCategory::TestData),
+                reason: Some("no user".into()),
+                severity: None,
+            },
+            EventKind::StatusReverted { step_id: u(1) },
+            EventKind::NoteSet {
+                step_id: u(1),
+                note: "see \"log\"\n".into(),
+            },
+            EventKind::StepAdded {
+                after: Some(u(1)),
+                step: Step {
+                    added_by: Some("Helper".into()),
+                    note_by: Some("Helper".into()),
+                    ..s1
+                },
+            },
+            EventKind::EvidenceAdded { evidence },
+            EventKind::EvidenceRemoved { id: u(9) },
+            EventKind::Navigated { index: 1 },
+            EventKind::StatusCorrected {
+                step_id: u(1),
+                from: StepStatus::Blocked,
+                to: StepStatus::Pass,
+                actual: None,
+                reason: None,
+                category: None,
+                review_reason: Some("retested".into()),
+            },
+            EventKind::RunStopped { from_fail_at: None },
+            EventKind::RunFinished,
+            EventKind::RunReopened,
+            EventKind::ExportDone {
+                result: OverallResult::Passed,
+                version: 1,
+                folder: Some("/r".into()),
+                stem: Some("TC-014".into()),
+            },
+            EventKind::CaptureFailed {
+                reason: "off".into(),
+                region: false,
+            },
+        ]
+    }
+
+    /// A log in memory, one string per file.
+    #[derive(Default)]
+    struct Mem(std::collections::BTreeMap<String, String>);
+
+    impl Storage for Mem {
+        type Error = std::io::Error;
+        fn append_line(&mut self, rel_path: &str, line: &str) -> Result<(), Self::Error> {
+            let f = self.0.entry(rel_path.to_string()).or_default();
+            f.push_str(line);
+            f.push('\n');
+            Ok(())
+        }
+        fn read_to_string(&self, rel_path: &str) -> Result<Option<String>, Self::Error> {
+            Ok(self.0.get(rel_path).cloned())
+        }
+        fn write_atomic(&mut self, rel_path: &str, bytes: &[u8]) -> Result<(), Self::Error> {
+            self.0
+                .insert(rel_path.into(), String::from_utf8_lossy(bytes).into_owned());
+            Ok(())
+        }
+        fn create_dir_new(&mut self, _: &str) -> Result<bool, Self::Error> {
+            Ok(true)
+        }
+    }
+
+    const GOLDEN: &str = include_str!("../../../testdata/human-event-lines.jsonl");
+
+    /// P1 done-when: a human line written now is byte-equal to the line the
+    /// code before AI apps wrote (no `actor` key), through the writer too,
+    /// and every old line reads back as human and writes back the same.
+    #[test]
+    fn human_event_lines_byte_equal() {
+        let golden: Vec<&str> = GOLDEN.lines().collect();
+        let kinds = golden_kinds();
+        assert_eq!(golden.len(), kinds.len());
+        let mut w = EventWriter::new(Mem::default(), 0);
+        for (i, kind) in kinds.into_iter().enumerate() {
+            let ev = w.append(at(i as i64), &Actor::Human, kind).expect("append");
+            assert_eq!(serde_json::to_string(&ev).expect("ser"), golden[i], "line {i}");
+            let back: Event = serde_json::from_str(golden[i]).expect("old line reads");
+            assert_eq!(back.actor, Actor::Human, "line {i}");
+            assert_eq!(serde_json::to_string(&back).expect("ser"), golden[i], "line {i}");
+        }
+        let text = w.storage().read_to_string(LOG_FILE).expect("read").expect("log");
+        assert_eq!(text, GOLDEN, "the writer's file is the old file byte for byte");
+    }
+
+    fn agent() -> Actor {
+        Actor::agent("Helper", "0123456789abcdef0123456789abcdef", Some("req-1"))
+    }
+
+    /// E4: an agent line carries the raw name, `childId[0..8]` and the
+    /// `requestId`, and nothing else from the connection.
+    #[test]
+    fn agent_actor_keeps_raw_name_8_chars_of_child_id_and_request_id() {
+        let ev = Event {
+            seq: 3,
+            at: at(3),
+            actor: agent(),
+            kind: EventKind::NoteSet {
+                step_id: u(1),
+                note: "n".into(),
+            },
+        };
+        let line = serde_json::to_string(&ev).expect("ser");
+        assert!(
+            line.starts_with("{\"seq\":3,"),
+            "glued-tail search needs seq first: {line}"
+        );
+        assert!(
+            line.contains(r#""actor":{"kind":"agent","client":"Helper","conn":"01234567","req":"req-1"}"#),
+            "{line}"
+        );
+        assert_eq!(serde_json::from_str::<Event>(&line).expect("de"), ev);
+        // The raw name stays raw (S-1: display goes through the sanitiser).
+        let rlo = Actor::agent("Help\u{202E}er", "ab", None);
+        assert_eq!(rlo.client(), Some("Help\u{202E}er"));
+        assert_eq!(rlo.display(&[]).expect("agent").full, "Helper");
+        assert_eq!(Actor::Human.display(&[]), None);
+        // Capped like the wire (256 B), on a character boundary.
+        let long = Actor::agent(&"é".repeat(200), "ab", None);
+        let c = long.client().expect("agent");
+        assert!(c.len() <= 256 && c.chars().all(|ch| ch == 'é'), "{}", c.len());
+        // A bad requestId is never stored (the dispatcher refuses it first).
+        assert_eq!(Actor::agent("a", "b", Some("has space")).request_id(), None);
+        assert_eq!(Actor::agent("a", "b", Some(&"x".repeat(65))).request_id(), None);
+    }
+
+    /// L-E1 should-fix 16 (downgrade): a build without `actor` still reads
+    /// an agent line, as a plain event.
+    #[test]
+    fn agent_line_reads_in_a_build_without_actor() {
+        #[derive(Deserialize)]
+        struct OldEvent {
+            seq: u64,
+            #[allow(dead_code)]
+            at: Stamp,
+            #[serde(flatten)]
+            kind: EventKind,
+        }
+        let line = serde_json::to_string(&Event {
+            seq: 4,
+            at: at(4),
+            actor: agent(),
+            kind: EventKind::Navigated { index: 2 },
+        })
+        .expect("ser");
+        let old: OldEvent = serde_json::from_str(&line).expect("old build reads it");
+        assert_eq!((old.seq, old.kind), (4, EventKind::Navigated { index: 2 }));
+    }
+
+    /// E4 / FD-21: a confirm, reject or undo-reject by an agent is kept (the
+    /// seq stays in step), ignored by replay and counted as unknown; an actor
+    /// kind from a later version reads as `Other`, never human.
+    #[test]
+    fn human_only_events_from_an_agent_are_counted_unknown() {
+        let mk = |seq: u64, actor: Actor, kind: EventKind| {
+            serde_json::to_string(&Event {
+                seq,
+                at: at(seq as i64),
+                actor,
+                kind,
+            })
+            .expect("ser")
+        };
+        let text = [
+            mk(0, Actor::Human, EventKind::ResultConfirmed { step_id: u(1), seq: 7 }),
+            mk(1, agent(), EventKind::ResultConfirmed { step_id: u(1), seq: 7 }),
+            mk(2, agent(), EventKind::ResultUnrejected { step_id: u(1), reject_of: 7 }),
+            mk(3, agent(), EventKind::Navigated { index: 0 }),
+            r#"{"seq":4,"at":{"utcMs":0,"utcOffsetMin":0,"monotonicMs":0},"actor":{"kind":"robot","x":1},"type":"navigated","payload":{"index":0}}"#.to_string(),
+        ]
+        .join("\n");
+        let rec = read_log(&text);
+        assert!(rec.dropped_lines.is_empty());
+        assert_eq!(rec.events.len(), 5);
+        assert_eq!(rec.unknown_events, 2);
+        assert_eq!(rec.events[4].actor, Actor::Other);
+        assert!(!rec.events[4].actor.is_human());
+        let activity = EventKind::AgentActivity {
+            action: "step_set_status".into(),
+            step_id: None,
+            code: Some("limit".into()),
+            count: 50,
+        };
+        assert!(!activity.moves_rev() && EventKind::RunFinished.moves_rev());
+    }
+
+    /// AC-M07.1 with AI apps: a cut at any byte of a log that mixes human
+    /// and agent lines (raw names in Tamil, Arabic and emoji) loses no whole
+    /// event, and every agent keeps its actor.
+    #[test]
+    fn a_cut_at_any_byte_keeps_every_whole_agent_line_ac_m07_1() {
+        let names = ["Helper", "சோதனை", "مساعد", "bot 👍🏽"];
+        let lines: Vec<String> = (0..8u64)
+            .map(|i| {
+                let actor = if i % 2 == 0 {
+                    Actor::Human
+                } else {
+                    Actor::agent(
+                        names[(i as usize / 2) % 4],
+                        "0123456789abcdef0123456789abcdef",
+                        Some("r"),
+                    )
+                };
+                serde_json::to_string(&Event {
+                    seq: i,
+                    at: at(i as i64),
+                    actor,
+                    kind: EventKind::NoteSet {
+                        step_id: u(1),
+                        note: names[i as usize % 4].into(),
+                    },
+                })
+                .expect("ser")
+            })
+            .collect();
+        let full: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        let bytes = full.as_bytes();
+        let mut ends = Vec::new();
+        let mut end = 0;
+        for l in &lines {
+            end += l.len();
+            ends.push(end);
+            end += 1;
+        }
+        let all = read_log(&full).events;
+        for cut in 0..=bytes.len() {
+            let rec = read_log_bytes(&bytes[..cut]);
+            let whole = ends.iter().filter(|e| **e <= cut).count();
+            assert_eq!(rec.events.len(), whole, "cut {cut}");
+            assert_eq!(rec.events[..], all[..whole], "cut {cut}: actors kept");
+            let fixed = repaired(&log_text(&bytes[..cut]), &rec);
+            assert_eq!(read_log(&fixed).events, rec.events, "cut {cut}");
+        }
+        assert_eq!(all.iter().filter(|e| !e.actor.is_human()).count(), 4);
     }
 }

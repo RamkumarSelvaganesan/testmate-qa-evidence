@@ -1,0 +1,11 @@
+Official MCPB (MCP Bundle) manifest JSON Schema, pinned for the .mcpb tests in
+crates/testmate-desktop/src/mcp/setup/tests.rs (spec-mcp.md L-E E9, L-S 10a).
+
+Source: github.com/modelcontextprotocol/mcpb, schemas/mcpb-manifest-v0.3.schema.json
+(byte-identical to schemas/mcpb-manifest-latest.schema.json at that commit; v0.4 only adds the "uv" server type)
+Commit: d66d732877559cc1bb2f3621803cfa7d04c3af7c (fetched 22 Dec 2026)
+Licence: Apache-2.0 for new contributions (older parts MIT), per the repository LICENSE at that commit.
+
+Update only on purpose: fetch the new file, update this note and the hash
+below, and run `cargo test -p testmate-desktop mcp::setup`.
+3a0ac9d845711a1b9b17dfa5a52f8b60628239d6a86a9db417206a9efc78592d  mcpb-manifest-v0.3.schema.json

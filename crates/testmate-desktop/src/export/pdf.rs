@@ -115,6 +115,9 @@ pub(crate) fn missing_glyphs(r: &Report) -> Vec<GlyphNotice> {
     for (_, v) in &r.environment {
         push(0, "environment", v);
     }
+    if let Some(a) = &r.agents {
+        push(0, "AI app names", &a.names);
+    }
     for st in &r.steps {
         push(st.number, "step text", &st.text);
         push(st.number, "expected", &st.expected);
@@ -325,6 +328,51 @@ impl Writer {
         }
     }
 
+    /// Runs of regular and bold text in one wrapped paragraph (a bold word
+    /// inside a sentence, D5 "NOT"). Words wrap at the content width.
+    fn runs(&mut self, segments: &[(String, bool)], size: f32, color: u32) {
+        let lh = size * 1.4;
+        let space = self.regular.width(" ", size);
+        let max_w = self.content_w();
+        // (word, bold, space before it)
+        let mut words: Vec<(String, bool, bool)> = Vec::new();
+        for (t, bold) in segments {
+            let font = if *bold { &self.bold } else { &self.regular };
+            let lead = t.starts_with(' ');
+            for (i, w) in t.split(' ').filter(|w| !w.is_empty()).enumerate() {
+                // A word wider than the line (a long name) is cut first.
+                for (k, piece) in wrap(font, w, size, max_w).into_iter().enumerate() {
+                    words.push((piece, *bold, k == 0 && (i > 0 || lead)));
+                }
+            }
+        }
+        let mut lines: Vec<Vec<(String, bool, f32)>> = vec![Vec::new()];
+        let mut x = 0.0;
+        for (w, bold, gap) in words {
+            let font = if bold { &self.bold } else { &self.regular };
+            let ww = font.width(&w, size);
+            let lead = if gap && x > 0.0 { space } else { 0.0 };
+            if x > 0.0 && x + lead + ww > max_w {
+                lines.push(Vec::new());
+                x = 0.0;
+            } else {
+                x += lead;
+            }
+            if let Some(l) = lines.last_mut() {
+                l.push((w, bold, x));
+            }
+            x += ww;
+        }
+        for line in lines.iter().filter(|l| !l.is_empty()) {
+            self.ensure(lh);
+            self.y -= lh;
+            for (w, bold, at) in line {
+                let font = if *bold { &self.bold } else { &self.regular };
+                Self::draw(&mut self.ops, font, w, size, MARGIN + at, self.y, color);
+            }
+        }
+    }
+
     /// One table row: each cell wraps inside its column; the row is as tall
     /// as its tallest cell. Bold for the header row; a status cell keeps its colour.
     fn table_row(&mut self, cols: &[f32], cells: &[(&str, u32)], header: bool) {
@@ -490,7 +538,7 @@ fn flate_image(png: &[u8]) -> Option<ExternalXObject> {
             image::DynamicImage::ImageRgba8(b) => b,
             _ => return None,
         };
-        if !rgba.as_raw().chunks_exact(4).all(|p| p[3] == 255) {
+        if !rgba.as_raw().as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
             return None;
         }
         let rgb = image::DynamicImage::ImageRgba8(rgba).into_rgb8();
@@ -660,6 +708,11 @@ pub(crate) fn render(
     w.para(Some("Finished"), &r.finished, 11.0, false, INK);
     w.para(Some("Duration"), &r.duration, 11.0, false, INK);
     w.para(Some("Run ID"), &r.run_id.to_string(), 11.0, false, INK);
+    // D5: after the run details, only when AI apps acted.
+    if let Some(a) = &r.agents {
+        w.para(None, &a.cover, 11.0, false, INK);
+        w.para(None, &a.names, 10.0, false, MUTED);
+    }
     w.gap(8.0);
     w.para(None, "Environment", 13.0, true, INK);
     for (k, v) in &r.environment {
@@ -701,6 +754,10 @@ pub(crate) fn render(
             14.0,
             status_color(s.status),
         );
+        // D5: after the status line; NOT is bold, not colour.
+        if let Some(a) = &s.agent {
+            w.runs(&a.segments(), 10.0, INK);
+        }
         if s.added {
             w.para(
                 None,
@@ -833,6 +890,24 @@ pub(crate) fn render(
         w.para(None, "Images removed after capture", 11.0, true, INK);
         for img in &r.removed_images {
             w.para(None, &format!("{} · {}", img.file, img.sha256), 8.0, false, INK);
+        }
+    }
+    // D5: the end appendix, only when AI apps acted; done writes only.
+    if let Some(a) = r.agents.as_ref().filter(|a| !a.appendix.is_empty()) {
+        w.gap(6.0);
+        w.para(None, testmate_core::report::AGENT_APPENDIX_HEADING, 11.0, true, INK);
+        let cols = [90.0, w.content_w() - 90.0 - 130.0 - 60.0, 130.0, 60.0];
+        w.table_row(
+            &cols,
+            &[("Time", INK), ("App", INK), ("Action", INK), ("Step", INK)],
+            true,
+        );
+        for x in &a.appendix {
+            w.table_row(
+                &cols,
+                &[(&x.time, INK), (&x.app, INK), (&x.action, INK), (&x.step, INK)],
+                false,
+            );
         }
     }
 

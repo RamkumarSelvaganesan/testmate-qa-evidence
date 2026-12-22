@@ -440,6 +440,95 @@ fn strip_list_marker(line: &str) -> Option<&str> {
     None
 }
 
+// ---------- cases an AI app writes (MCP `case_create_from_text`) ----------
+
+/// The file the cases written by AI apps go to, in the app's data folder
+/// (spec-mcp.md L-E3 §3).
+pub const AGENT_CASES_FILE: &str = "Agent cases.md";
+
+/// Case IDs of cases written by AI apps: `AG-1`, `AG-2`, …
+pub const AGENT_CASE_PREFIX: &str = "AG-";
+
+/// Why an AI app's text is not a test case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentCaseError {
+    /// The title is empty once cleaned.
+    EmptyTitle,
+    /// No line holds a step.
+    NoSteps,
+    /// The title, a step or an expected result is over its limit.
+    TooLong(crate::limits::TooLong),
+}
+
+/// The next free `AG-n` case ID in an "Agent cases.md" text.
+pub fn next_agent_case_id(existing: &str) -> String {
+    let n = from_text(existing)
+        .cases
+        .iter()
+        .filter_map(|c| c.case_id.strip_prefix(AGENT_CASE_PREFIX)?.parse::<u64>().ok())
+        .max()
+        .unwrap_or(0);
+    format!("{AGENT_CASE_PREFIX}{}", n.saturating_add(1))
+}
+
+/// One cleaned line: S-3 (no control, format or bidi characters, one space
+/// for each run of whitespace).
+fn agent_line(s: &str) -> String {
+    crate::sanitize::clean_untrusted(s)
+}
+
+/// One `# AG-n Title` section for "Agent cases.md" from an AI app's title
+/// and text, one step per line as in a `.txt` test case (`1. step =>
+/// expected`, `- step` or a bare line). `by` is a prose line saying who
+/// wrote it; the importer skips prose, so it never becomes a step.
+///
+/// The text can't add a second case or set a Jira key: a heading line in
+/// it is a step, and `@jira` in the title is plain text. Parsing the
+/// section with [`from_text`] gives exactly this one case. Returns the
+/// section (ending with a blank line) and its step count.
+pub fn agent_case_section(case_id: &str, title: &str, text: &str, by: &str) -> Result<(String, usize), AgentCaseError> {
+    use crate::limits::{check, Field};
+    let title = agent_line(title)
+        .trim_start_matches('#')
+        .trim()
+        .replace("@jira", "jira");
+    if title.is_empty() {
+        return Err(AgentCaseError::EmptyTitle);
+    }
+    check(Field::Title, &title).map_err(AgentCaseError::TooLong)?;
+    let mut steps = Vec::new();
+    for raw in text.lines() {
+        let line = agent_line(raw);
+        let line = strip_list_marker(&line).unwrap_or(&line).trim_start_matches('#').trim();
+        let (step, expected) = match line.split_once("=>") {
+            Some((a, b)) if !a.trim().is_empty() => (a.trim().to_string(), b.trim().to_string()),
+            Some((_, b)) => (b.trim().to_string(), String::new()),
+            None => (line.to_string(), String::new()),
+        };
+        if step.is_empty() {
+            continue;
+        }
+        check(Field::StepText, &step).map_err(AgentCaseError::TooLong)?;
+        check(Field::Expected, &expected).map_err(AgentCaseError::TooLong)?;
+        steps.push((step, expected));
+    }
+    if steps.is_empty() {
+        return Err(AgentCaseError::NoSteps);
+    }
+    let mut out = format!("# {case_id} {title}\n\n{}\n\n", agent_line(by));
+    for (k, (step, expected)) in steps.iter().enumerate() {
+        // `=>` inside the step would split it again on import.
+        let step = step.replace("=>", "->");
+        if expected.is_empty() {
+            out.push_str(&format!("{}. {step}\n", k + 1));
+        } else {
+            out.push_str(&format!("{}. {step} => {expected}\n", k + 1));
+        }
+    }
+    out.push('\n');
+    Ok((out, steps.len()))
+}
+
 // ---------- rows (CSV and Excel) ----------
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -1413,5 +1502,67 @@ mod tests {
             assert_eq!(e.code(), "damaged");
             assert!(!e.to_string().contains("Zip"), "{e}");
         }
+    }
+
+    /// MCP `case_create_from_text`: an AI app's text becomes exactly one
+    /// case through the real text importer; heading lines in the text are
+    /// steps, `@jira` in the title is text, controls and bidi characters go.
+    #[test]
+    fn agent_case_section_is_one_case_through_the_importer() {
+        let text = "1. Open the shop => Home page shows\n- Search for \u{202e}mug\n\n# TC-99 Not a new case\n=> only expected\nplain line\n";
+        let (sec, n) = agent_case_section(
+            "AG-1",
+            "Mug @jira QA-9\u{200b} order",
+            text,
+            "Written by AI app “Helper”.",
+        )
+        .unwrap();
+        assert_eq!(n, 5);
+        let r = from_text(&sec);
+        assert_eq!(r.cases.len(), 1, "{sec}");
+        let c = &r.cases[0];
+        assert_eq!((c.case_id.as_str(), c.title.as_str()), ("AG-1", "Mug jira QA-9 order"));
+        assert_eq!(c.jira_key, None);
+        let steps: Vec<(&str, Option<&str>)> = c
+            .steps
+            .iter()
+            .map(|s| (s.text.as_str(), s.expected.as_deref()))
+            .collect();
+        assert_eq!(
+            steps,
+            vec![
+                ("Open the shop", Some("Home page shows")),
+                ("Search for mug", None),
+                ("TC-99 Not a new case", None),
+                ("only expected", None),
+                ("plain line", None),
+            ]
+        );
+        assert!(r.bad_rows.is_empty(), "{:?}", r.bad_rows);
+        assert_eq!(r.ignored_lines, 1, "the Written by line is prose");
+    }
+
+    #[test]
+    fn agent_case_ids_count_up_and_limits_hold() {
+        assert_eq!(next_agent_case_id(""), "AG-1");
+        let (a, _) = agent_case_section("AG-1", "One", "step", "by").unwrap();
+        let (b, _) = agent_case_section("AG-7", "Two", "step", "by").unwrap();
+        assert_eq!(next_agent_case_id(&format!("{a}{b}# TC-100 Other\n1. x\n")), "AG-8");
+        assert_eq!(
+            agent_case_section("AG-1", " # ", "x", "by"),
+            Err(AgentCaseError::EmptyTitle)
+        );
+        assert_eq!(
+            agent_case_section("AG-1", "T", "\n  \n#\n", "by"),
+            Err(AgentCaseError::NoSteps)
+        );
+        match agent_case_section("AG-1", "T", &"s".repeat(2001), "by") {
+            Err(AgentCaseError::TooLong(t)) => assert_eq!((t.n, t.max), (2001, 2000)),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            agent_case_section("AG-1", &"t".repeat(201), "x", "by"),
+            Err(AgentCaseError::TooLong(_))
+        ));
     }
 }

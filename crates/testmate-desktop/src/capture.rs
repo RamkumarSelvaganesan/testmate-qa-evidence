@@ -37,7 +37,7 @@ pub(crate) enum CaptureError {
 /// one the PDF report can embed without decoding it again.
 pub(crate) fn encode_png(img: &RgbaImage) -> Result<Vec<u8>, CaptureError> {
     let mut out = Cursor::new(Vec::new());
-    let written = if img.as_raw().chunks_exact(4).all(|p| p[3] == u8::MAX) {
+    let written = if img.as_raw().as_chunks::<4>().0.iter().all(|p| p[3] == u8::MAX) {
         image::buffer::ConvertBuffer::<image::RgbImage>::convert(img).write_to(&mut out, ImageFormat::Png)
     } else {
         img.write_to(&mut out, ImageFormat::Png)

@@ -634,3 +634,101 @@ Playwright `ui-tests/tests/batch-b-screens.spec.js` (36 tests) plus Rust units. 
 | F21-5 | `cliUserOnly` notice and `config check` use "Hide Testmate from screenshots and screen sharing" (`prefs.rs` notice test, `commands/cli/tests.rs`, `tests/cli.rs`, `section-k-notices.spec.js`) | U + P |
 | F21-7 | Settings at 900×320, Capture tab scrolled, protection unticked: "✓ Saved" and Back are in the viewport ★ (`f20-settings.spec.js`) | P |
 | F13-13 | Removed rows: deleted steps named, label unchanged after another restore; image row "Step N image · time" with N now, and a thumbnail ★ (`removed_labels_stay_true_across_deletes_and_restores`, `section-k-review.spec.js` "F13-13 Removed rows") | U + P |
+
+## Section L (MCP), C0 contract, 19 Dec 2026
+
+| Test | Kind | Proof | Result |
+|---|---|---|---|
+| ★ `mcp::tests::tool_schemas_have_no_path_fields` (B3) | R | guard: added `outputPath` to `RunExportIn` in a scratch copy | fails there ("run_export: input field outputPath"); passes on C0 |
+| `mcp_schemas_snapshot`, `mcp_codes_snapshot`, `tool_inputs_reject_unknown_nested_field` | R | — | pass |
+| `sanitize_vectors_match` (43 vectors in `testdata/sanitize-vectors.json`), `untrusted_cut_at_4k_char_boundary` | R | — | pass |
+| L-S conformance: `tool_definitions_follow_the_spec_rules`, `annotations_are_complete_and_right`, `tools_validate_against_the_official_mcp_schema` (3 versions), `schemas_compile_and_outputs_match_them`, `protocol_constants_hold` | R | — | pass |
+
+Snapshots: `UPDATE_SCHEMAS=1 cargo test -p testmate-core mcp` rewrites `crates/testmate-core/src/mcp/schemas.json` and `docs/dev/mcp-codes.json`; run it twice, because `include_str!` only sees the new snapshot on the next build. Review the diff before committing.
+
+## Section L (MCP), P1 actor and events, 19 Dec 2026
+
+| Test | Kind | Proof | Result |
+|---|---|---|---|
+| ★ `session::agent_tests::old_session_log_reads_as_human` (B4) | R | guard: `#[serde(default)]` off `Event::actor` → fails ("rec.dropped_lines.is_empty()"); doesn't compile on 6ac4d59 (no `Actor`) | pass |
+| ★ `run::tests::later_agent_write_clears_confirmation` (FD-21) | R | guard: `mark_result` carries `confirmed_by` over → fails ("confirmation cleared") | pass |
+| ★ `run::tests::undo_reject_restores_unconfirmed` (FD-21) | R | guard: `ResultUnrejected` arm emptied → fails (status stays Blocked) | pass |
+| `eventlog::tests::human_event_lines_byte_equal` (golden `testdata/human-event-lines.jsonl`, written by 6ac4d59) | R | — | pass |
+| `eventlog::tests::a_cut_at_any_byte_keeps_every_whole_agent_line_ac_m07_1` (AC-M07.1) | R | — | pass |
+| `agent_actor_keeps_raw_name_8_chars_of_child_id_and_request_id`, `agent_line_reads_in_a_build_without_actor` (L-E1 16), `human_only_events_from_an_agent_are_counted_unknown` | R | — | pass |
+| `run::tests::agent_status_sets_unconfirmed_result`, `confirm_with_agent_actor_ignored`, `reject_and_unreject_by_an_agent_are_ignored`, `undo_of_a_mark_restores_the_ai_result_before_it`, `agent_steps_notes_and_images_are_marked`, `rev_skips_agent_activity_and_request_ids_replay` | R | — | pass |
+| `session::agent_tests::acting_marks_agent_events_and_puts_human_back` (Err and panic), `run_changed_after_each_commit_with_rev_and_actor`, `agent_activity_does_not_move_rev` | R | — | pass |
+| `sanitize_vectors_match` + 4 S-4 vectors (C0 QA fix) | R | old check → fails (`reserved-after-other-symbol unverified`) | pass |
+| ★ `config::tests::cli_config_cannot_set_allow_ai_apps_or_pause_key` (X3, FD-20) | R | `#[ignore = "P2"]`: passes today for the wrong reason (`pauseAgents` is no action yet); run and guard-prove in P4 | ignored |
+
+P2/P3 ★ tests that need code that doesn't exist yet, still to write in their phase: `mcp::tests::{no_mcp_socket_while_allow_off, stale_socket_removed_at_start, replayed_call_on_new_connection_refused}`, `mcp::limits::tests::fifth_child_in_60s_refused`, `mcp::dispatch::tests::agent_args_cannot_claim_human_or_confirm` (the core half is `tool_inputs_reject_unknown_nested_field` + `wire` `unknown_fields_and_kinds_are_refused`), H `limit_21st_call_in_one_second`, H `fixture_with_private_details_leaks_nothing_and_fits_256k`. Already present: `mcp::tests::tool_schemas_have_no_path_fields` (C0).
+
+## Section L value review, build-now items, 23 Dec 2026
+
+Spec: the value review (#1, #3, #4, #7, #8, #11, #12, #13, #16). The ★ proof runs each ★ spec against the UI before this change, rebuilt from the dropped stash and the untracked backup, with `UI_DIR=<copy>/ui`. Every ★ below fails there and passes now.
+
+| Test | Kind | Proof | Result |
+|---|---|---|---|
+| ★ #7 `agents-consent.spec.js` "with a 40-character name the {480, 400} px bar still shows 'wants to control this run' and 'not verified' in full" (range rect inside the question, not clipped, row ≤ 34 px) | P | old UI: `verb: false, nv: false` at both widths | pass |
+| #8 `agents-consent.spec.js` "a new app: …" body says "It will ask you again before it starts or controls a run." | P | — | pass |
+| ★ #3 `agents-settings.spec.js` "after Copy the tester is told to restart the app (or start a new session) and what to ask" (+ the Copy, clipboard-refused and .mcpb lines updated) | P | old UI fails | pass |
+| ★ #4 `agents-settings.spec.js` "Add to VS Code and Add to Cursor ask the app to install it" + "an install link that does not open says why" | P | old UI: no button | pass |
+| ★ #4 `mcp::setup::tests::install_links_carry_the_copy_json_server_and_nothing_else` (VS Code and Cursor links decode to the Copy JSON server; a path with spaces, `&`, `#`, `%`, `+`, quotes or `é` stays one value; no link for the other apps) | R | guard `uri_component` made the identity → fails | pass |
+| ★ #1 `agents-settings.spec.js` "Home: the AI apps line": on/who is connected, Pause/Resume with focus kept, follows `ag-state`, gone when off, never on the bar | P | old UI fails (3 of 4; "nothing while off" is not ★) | pass |
+| ★ #11 `agents-review.spec.js` "Next to check goes to each result still to check in order, then starts again" | P | old UI: no button | pass |
+| ★ #12 `agents-review.spec.js` "Confirm all shows each result's note (cut to 80) and says when there is no screenshot" (the note is text, never markup) | P | old UI fails | pass |
+| #13 wording: "set by AI apps?", "AI app activity (n)", "put back the AI app's result", "back to the AI app's result" (`agents-review.spec.js` updated) | P | — | pass |
+| ★ #16 `agents-jira.spec.js` "a refused ask is told to the tester (toast, or the strip on the bar); nothing opens" | P | old UI fails | pass |
+| ★ `mcp::jira_tools::tests::a_panic_in_the_emitter_never_leaves_the_context_busy` (and a second context is not busy while one waits) | R | guard `Waiting`'s drop emptied (remove after `recv_timeout` only) → fails "busy" | pass |
+
+The P5 flake in `prepare_says_check_opened_only_when_the_window_opened_it` had this root cause. `jira_tools::open` keyed waiting opens by the context's **address**, and removed the entry only after `recv_timeout`. A panic in between, from another test's failing emitter assert, left the entry behind. A later test thread on the reused stack then got a `Ctx` at the same address and was told `busy`. Fixed with `Ctx::id`, a per-process counter, and the `Waiting` drop guard. The full unit suite ran 20 times in a row after the fix.
+
+`agents_get` is now read once at boot for Home's line, so `agents-settings` "loads its code on first use" counts the pane's own read.
+
+## Section L QA pass 1 fixes (P7 optimisation round 1), 23 Dec 2026
+
+Spec: spec-mcp "QA P7: pass 1 fixes". **old** = fails on the code before this change; **guard** = fails with the named guard removed in place (file copied aside, edited, test run, copied back, `cmp` clean).
+
+| Test | Kind | Proof | Result |
+|---|---|---|---|
+| ★ F1 `core::mcp::tests::input_problem_names_the_field_and_the_rule` (type, enum, range, empty, length, pattern, items, unknown key never echoed, no-input tools, 200-char cap) | R | new module; guard: `input_problem` returns `None` → fails | pass |
+| ★ F1 `mcp::child` unit test (id 6) and H `protocol_errors_and_tool_failures` bad-input loop (actor, limit 0, limit "5", cursor "zzz" → `isError`, `bad_input`, exact text) | R/H | old: −32602 | pass |
+| ★ F2 `mcp::write_tools::tests::capture_failures_name_what_to_do` (PermissionMissing, NoMonitor → `capture_blocked`; region off every screen → `region_off_screen` (Q2-4); Backend, Other → `failed`; no figure saved) | R | guard: `shutter_code` always `Failed` → fails | pass |
+| ★ F4 `mcp::setup::tests::save_mcpb_names_the_running_app` (`~/Applications` and Program Files not off; manifest validates with the real path; the standard path equals the release bytes) | R | old `nonstd_path`: `~/Applications` was off → fails | pass |
+| ★ F5 `core::mcp::tests::served_schemas_use_only_standard_formats` | R | old snapshot (`uint32`, `uint`) → fails | pass |
+| ★ F6 `core::mcp::tests::counted_texts_are_singular_for_one_and_say_ai_app` + report tests ("AI app actions: 2 results (1 confirmed in Testmate, 1 not confirmed), 1 screenshot.") | R | old: "1 agent results" → fails | pass |
+| F7 H `limit_21st_call_in_one_second` on a frozen clock (`TESTMATE_MCP_TEST_CLOCK=frozen`), `retryAfterMs == 1000`, no wall-time assert | H | — | pass |
+| ★ VS Code key: `mcp::setup::tests::snippet_is_abs_path_and_mcp_no_env` reads `mcpServers` for every JSON app; `agents-settings.spec.js` Copy JSON for VS Code gives `mcpServers.testmate = {type, command, args}` and the new next steps (VS Code, Cursor) | R/P | old: `servers` key and "restart" text → fails | pass |
+| ★ bar row `agents-consent.spec.js` "at 480 px the usual app names show in full, with the countdown at the end of line 2" | P | old layout copy (`UI_DIR`): name cut, countdown beside the buttons → fails | pass |
+| F3 CI `mcp-conformance` (macOS): every release `.mcpb` passes `@anthropic-ai/mcpb@2.1.2 validate`; Inspector `runs_list limit=0` is a `bad_input` tool error | C | run locally: both manifests "Manifest schema validation passes!" | pass |
+
+## Section L QA pass 2 fixes (P7 optimisation round 2), 23 Dec 2026
+
+Spec: spec-mcp "QA P7: pass 2 fixes". **old** and **guard** as in the pass 1 table.
+
+| Test | Kind | Proof | Result |
+|---|---|---|---|
+| ★ Q2-1 desktop `tests/size_guard.rs` `shipped_app_code_avoids_the_known_binary_size_traps` | R | guard: a format-guessing reader planted inside `preview_of` (session.rs:4055) → fails; a typed `from_str::<…eventlog::Event>` planted in `run_headers` (session.rs:2099) → fails; restored, `cmp` clean | pass |
+| ★ Q2-1 core `tests/size_guard.rs` `shipped_event_log_code_has_one_event_decoder` + `guard_reads_code_after_a_test_module_and_skips_only_test_items` | R | guard: `from_value::<EventKind>(json!(…))` planted in `unknown_event` → fails | pass |
+| ★ Q2-2 `mcp::setup::tests::snippet_is_abs_path_and_mcp_no_env` (VS Code keys `args, command, tools, type`, `tools == ["*"]`) + `agents-settings.spec.js` Copy JSON | R/P | guard: `tools` dropped → fails | pass |
+| ★ Q2-3 `session::review_fix_tests::preview_of_a_non_png_says_not_png_not_missing` + `batch-b-screens.spec.js` "a file that is not a PNG says so in the viewer" (and "another reason still says missing") | R/P | guard: `AppError::Other` again → fails; UI copy without the `not_png` branch → fails | pass |
+| ★ Q2-4 `mcp::write_tools::tests::capture_failures_name_what_to_do` (`Ok(None)` → `region_off_screen`) + `agents-review.spec.js` every code has UI copy | R/P | guard: `NoRegion` again → fails | pass |
+| ★ Q2-7 `mcp::setup::tests::where_names_the_file_in_the_platform_s_own_form` + `agents-settings.spec.js` "on Windows every setup path is %USERPROFILE%\…" / "on a Mac … stay ~/…" | R/P | guard: `home_file` Mac form on Windows → fails; UI copy with `home` always `~/` → fails | pass |
+| ★ Q2-8 `mcp::setup::tests::home_on_windows_is_the_profile_folder_even_with_a_git_bash_home` | R | guard: `HOME` first on Windows → fails | pass |
+| Q2-5 release `--selftest` (temp HOME and TMPDIR) | S | — | passed, exit 0 |
+
+## Section L final review fixes, 23 Dec 2026
+
+Spec: spec-mcp "Final review fixes". **guard** as in the pass 1 table: the fix reverted in place, the test run, the file restored.
+
+| Test | Kind | Proof | Result |
+|---|---|---|---|
+| ★ 2 `mcp::write_tools::tests::activity_500_limits_one_event_one_row_no_payload` (500 over-limit calls → 1 logged event; next minute → 2) | R | guard: always log → fails | pass |
+| ★ 3 `mcp::run_tools::tests::agent_cases_file_is_capped_by_cases_and_by_size` (500 cases, then 1 MB → `cases_full`, file unchanged) | R | guard: no room check → fails | pass |
+| ★ 4+5 core `run::tests::reject_restores_the_testers_note_and_severity` (Fail/Major + "Login slow" back; later tester note stays; old reject line reads) | R | guard: `note: None` → fails; `severity: None` → fails | pass |
+| ★ 7 `mcp::server::tests::off_closes_even_when_the_save_fails` | R | guard: save before close → fails | pass |
+| ★ 8 `mcp::store::tests::a_name_sharing_the_short_hash_prefix_never_takes_another_apps_row` (birthday pair on 8 hex) | R | guard: 8-hex id → fails | pass |
+| ★ 9 `mcp::project::tests::scrub_catches_percent_encoded_private_values` (vectors `privateScrub`) | R | guard: no encoded forms → fails; no `%XX` boundary → fails | pass |
+| 6 `mcp::child::tests::only_a_busy_pipe_is_tried_again_and_only_in_time` | R | — | pass |
+| 1, 6 Windows code: clippy `-D warnings` for `x86_64-pc-windows-msvc` in a scratch crate with the new `accept_loop` and `open_pipe` (the desktop crate can't cross-build: ring's C build) | S | — | clean; runtime only on Windows CI |
+

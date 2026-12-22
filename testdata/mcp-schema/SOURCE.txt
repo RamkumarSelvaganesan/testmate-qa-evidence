@@ -1,0 +1,12 @@
+Official MCP schema.json files, pinned for the conformance tests in
+crates/testmate-core/src/mcp/mod.rs (spec-mcp.md L-S).
+
+Source: github.com/modelcontextprotocol/modelcontextprotocol, schema/<version>/schema.json
+Commit: 4f01812225e7f3862d9ebf19de6b8e173e253102 (fetched 19 Dec 2026)
+Licence: Apache-2.0 for specification contributions (older parts MIT), per the repository LICENSE at that commit.
+
+Update only on purpose: fetch the new file, update this note and the hashes
+below, and run `cargo test -p testmate-core mcp::`.
+af845e7e5b9d27107d1690f0936022546177a1403e63ffb11470135b296a2e01  2025-06-18.json
+268a5f82ba70fd7e4b6dc4aa1e64f116f74b4d0edcb69dc046829c79dd4e97e7  2025-11-25.json
+2e3a8972df2154523045cd33e388f8856b3505cbcd7d38d048f3cd3cf6c5d937  2026-07-28.json

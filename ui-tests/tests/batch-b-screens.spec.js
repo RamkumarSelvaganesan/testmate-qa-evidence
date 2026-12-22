@@ -347,6 +347,35 @@ test.describe('F13 Review', () => {
     await expect(page.locator('#review-live')).toContainText('removed');
   });
 
+  test('★ QA P7 Q2-3: a file that is not a PNG says so in the viewer, not "missing"', async ({ page }) => {
+    await boot(page, { previewNotPng: true });
+    await startRun(page);
+    await page.click('#btn-capture');
+    await page.click('#btn-pass');
+    await finish(page);
+    await page.getByRole('button', { name: 'Open Fig 1.1 full size' }).click();
+    await expect(page.locator('#viewer-missing')).toBeVisible();
+    await expect(page.locator('#viewer-missing')).toHaveText("Testmate can't show Fig 1.1: the file is not a PNG screenshot.");
+    await expect(page.locator('#viewer-img')).toBeHidden();
+  });
+
+  test('a preview that fails for another reason still says the file is missing', async ({ page }) => {
+    await page.addInitScript(() => {
+      const wrap = () => {
+        const inner = window.__TAURI_INTERNALS__.invoke;
+        window.__TAURI_INTERNALS__.invoke = (cmd, args) => (cmd === 'evidence_preview' ? Promise.reject('/x/images/fig-1.png: No such file or directory') : inner(cmd, args));
+      };
+      if (window.__TAURI_INTERNALS__?.invoke) wrap(); else document.addEventListener('DOMContentLoaded', wrap);
+    });
+    await boot(page);
+    await startRun(page);
+    await page.click('#btn-capture');
+    await page.click('#btn-pass');
+    await finish(page);
+    await page.getByRole('button', { name: 'Open Fig 1.1 full size' }).click();
+    await expect(page.locator('#viewer-missing')).toHaveText('Image file missing: Fig 1.1. It may have been moved or deleted.');
+  });
+
   test('★ F13-9: a missing image file shows a placeholder, not an error', async ({ page }) => {
     await page.addInitScript(() => {
       const wrap = () => {

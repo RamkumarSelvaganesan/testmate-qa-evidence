@@ -1,0 +1,48 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.RamkumarSelvaganesan/testmate",
+  "title": "Testmate QA Evidence",
+  "description": "Run manual tests with an AI app: list cases and runs, take screenshots, mark steps; you confirm.",
+  "version": "0.1.0",
+  "websiteUrl": "https://github.com/RamkumarSelvaganesan/testmate-qa-evidence-releases",
+  "repository": {
+    "url": "https://github.com/RamkumarSelvaganesan/testmate-qa-evidence",
+    "source": "github",
+    "id": "1502069806"
+  },
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "registryBaseUrl": "https://github.com",
+      "identifier": "https://github.com/RamkumarSelvaganesan/testmate-qa-evidence-releases/releases/download/v0.1.0/testmate-qa-evidence-macos.mcpb",
+      "version": "0.1.0",
+      "fileSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "transport": {
+        "type": "stdio"
+      }
+    },
+    {
+      "registryType": "mcpb",
+      "registryBaseUrl": "https://github.com",
+      "identifier": "https://github.com/RamkumarSelvaganesan/testmate-qa-evidence-releases/releases/download/v0.1.0/testmate-qa-evidence-windows.mcpb",
+      "version": "0.1.0",
+      "fileSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ],
+  "_meta": {
+    "io.modelcontextprotocol.registry/publisher-provided": {
+      "status": "Not published. Kept in the repo only; publishing to the MCP Registry needs the owner's yes. The fileSha256 values are placeholders until the release writes the .mcpb files.",
+      "launch": {
+        "command": "the installed Testmate QA Evidence app",
+        "args": ["--mcp"],
+        "note": "Each .mcpb holds no binary; its manifest starts the installed app at the standard install path with exactly --mcp. Other installs use the setup text from Settings > AI apps."
+      },
+      "requires": "Testmate QA Evidence installed, and Settings > AI apps > Let AI apps use Testmate turned on.",
+      "protocolVersions": ["2025-06-18", "2025-11-25", "2026-07-28"],
+      "tools": 15
+    }
+  }
+}

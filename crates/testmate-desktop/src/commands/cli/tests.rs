@@ -254,6 +254,11 @@ fn help_and_version_answer_on_stdout() {
         assert_eq!(code, 0);
         assert!(out.contains("verify <folder>") && out.contains("--config <file>") && out.contains("--selftest"));
         assert!(out.contains("config check <file>"));
+        // CI gate 2 (ci.yml "Confirm --help lists --mcp"): the AI apps entry.
+        assert!(
+            out.contains(" --mcp ") && out.contains("MCP server for AI apps"),
+            "{out}"
+        );
         assert!(err.is_empty());
     }
     for v in ["--version", "-V"] {

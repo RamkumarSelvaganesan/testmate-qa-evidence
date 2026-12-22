@@ -215,6 +215,111 @@ pub struct Step {
     /// (U3, K-R2 item 6). Rebuilt on replay; saving a status clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<Draft>,
+    /// The latest result was set by an AI app (spec-mcp.md E4). Rebuilt on
+    /// replay from the event actors, never stored in an event.
+    /// Boxed: most steps have none, and `Step` sits inside events.
+    #[serde(skip)]
+    pub agent_result: Option<Box<AgentResult>>,
+    /// Raw name of the AI app that added the step (D2 should-fix 5). Rebuilt
+    /// on replay.
+    #[serde(skip)]
+    pub added_by: Option<String>,
+    /// Raw name of the AI app that wrote the note last. Rebuilt on replay.
+    #[serde(skip)]
+    pub note_by: Option<String>,
+}
+
+/// A step result set by an AI app (FD-21). Names are raw; show them only
+/// through `sanitize::client_display`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentResult {
+    /// Raw `clientInfo.name`.
+    pub client: String,
+    /// The event that set the result; confirm and reject name it.
+    pub seq: u64,
+    /// What the AI app set, put back by Undo reject.
+    pub set: ResultFields,
+    /// What the step had before AI apps set it, put back by Reject.
+    pub prior: ResultFields,
+    /// The step's note before AI apps set the result, and who wrote it
+    /// (`None` = the tester); Reject puts it back when an AI app changed it.
+    pub prior_note: String,
+    pub prior_note_by: Option<String>,
+    /// When the tester confirmed it in Testmate.
+    pub confirmed_by: Option<Stamp>,
+    /// When the tester rejected it (the step shows `prior_*` again).
+    pub rejected_at: Option<Stamp>,
+}
+
+/// The result part of a step's latest attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultFields {
+    pub status: StepStatus,
+    pub actual: Option<String>,
+    pub blocked_category: Option<BlockedCategory>,
+    pub reason: Option<String>,
+    pub severity: Option<Severity>,
+}
+
+impl ResultFields {
+    /// The step's result now; Not run with nothing else when never tried.
+    pub fn of(step: &Step) -> Self {
+        match step.attempts.last() {
+            Some(a) => ResultFields {
+                status: a.status,
+                actual: a.actual.clone(),
+                blocked_category: a.blocked_category,
+                reason: a.reason.clone(),
+                severity: a.severity,
+            },
+            None => ResultFields {
+                status: StepStatus::NotRun,
+                actual: None,
+                blocked_category: None,
+                reason: None,
+                severity: None,
+            },
+        }
+    }
+
+    /// Put this result on the step's latest attempt (one is made when there
+    /// is none). Not run leaves the attempt open; any other status closes it
+    /// at `at` unless it was closed before. Images stay where they are.
+    pub fn put(&self, step: &mut Step, at: Stamp) {
+        if step.attempts.is_empty() {
+            step.attempts.push(Attempt {
+                number: 1,
+                status: StepStatus::NotRun,
+                actual: None,
+                blocked_category: None,
+                reason: None,
+                severity: None,
+                started_at: at,
+                finished_at: None,
+                evidence_ids: Vec::new(),
+            });
+        }
+        if let Some(a) = step.attempts.last_mut() {
+            a.status = self.status;
+            a.actual = self.actual.clone();
+            a.blocked_category = self.blocked_category;
+            a.reason = self.reason.clone();
+            a.severity = self.severity.filter(|_| self.status == StepStatus::Fail);
+            if self.status == StepStatus::NotRun {
+                a.finished_at = None;
+            } else {
+                a.finished_at.get_or_insert(at);
+            }
+        }
+    }
+}
+
+impl AgentResult {
+    /// Set by an AI app, still in force, not confirmed: what Finish, Export
+    /// and the report count as "not confirmed" (FD-24).
+    pub fn unconfirmed(&self) -> bool {
+        self.confirmed_by.is_none() && self.rejected_at.is_none()
+    }
 }
 
 /// A Jira bug on a step, as it was when it was linked (K-R3 rule 11), so
@@ -304,6 +409,9 @@ impl Step {
             changes: Vec::new(),
             bugs: Vec::new(),
             draft: None,
+            agent_result: None,
+            added_by: None,
+            note_by: None,
         }
     }
 
@@ -382,6 +490,10 @@ pub struct Evidence {
     /// For console evidence: how many entries the file holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub console_entries: Option<u32>,
+    /// Raw name of the AI app that captured it (E4). Rebuilt on replay
+    /// from the event actor, never stored in an event.
+    #[serde(skip)]
+    pub by_agent: Option<String>,
 }
 
 /// One attached API call, as listed in the report (spec I4).

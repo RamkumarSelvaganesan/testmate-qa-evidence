@@ -4,7 +4,63 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
-Three batches since the last release, newest first. Each batch is grouped by type, then by feature area.
+Four batches since the last release, newest first. Each batch is grouped by type, then by feature area.
+
+### AI apps over MCP (section L, Dec 2026)
+
+#### Added
+
+- **Settings → AI apps** (off by default): Let AI apps use Testmate, allowed apps (Remove, Allow), Ask about new apps again, a **Pause AI apps** key and Resume, and **Connect an AI app** with setup text for Claude Desktop (`.mcpb`), Claude Code, VS Code, Cursor, Codex and Gemini CLI.
+- **`--mcp`**: the app itself runs as an MCP server on standard input and output (protocol versions 2025-06-18, 2025-11-25 and 2026-07-28). 15 tools (status, cases, runs, run get, API call summaries, start, capture, add step, set status, finish, export, verify, case from text, Jira upload and bug prepare) and 2 prompts (`run_test_case`, `log_failed_step`).
+- **Consent:** one prompt at a time, in the main window or on the bar, for a new app, each run an app starts, and an app's control of a run. Allow works only after 1 second; "Not now" is not remembered; 3 refusals in 10 minutes stop the asking; **More time** adds 45 seconds.
+- **Review:** results set by an AI app show "not confirmed" until you confirm or reject them. The AI app activity list shows what apps did and what was refused. An AI app can't finish or export a run with unconfirmed results. If you export anyway, the report marks them "not confirmed".
+- **Report markers:** each AI-app result says "confirmed in Testmate" or "NOT confirmed in Testmate", AI-app screenshots say so in the caption, and an Agent actions table ends the report.
+- **One-click install:** **Add to VS Code** and **Add to Cursor** open the app's own install screen with the same setup as Copy JSON. After Copy, Testmate says where to paste and what to ask the app to check it works.
+- **Home** shows "● AI apps on" with who is connected and **Pause** / **Resume** while AI apps are allowed.
+- **Review:** **Next to check** goes through unconfirmed results one by one; **Confirm all…** lists each step with "no screenshot" and the AI app's note.
+- **Busy refusals are told to the tester:** when an AI app asks to open a Jira check or Log bug while you are busy, you see who asked and what to do, and nothing opens.
+- **Agent cases:** AI apps can add test cases to `Agent cases.md`, marked "Written by AI app".
+- `server.json` for the MCP Registry (not published yet), and an `mcp-conformance` CI job with the MCP Inspector.
+
+#### Security
+
+- The AI-app socket (macOS, 0600 in a 0700 folder) or pipe (Windows, user-only DACL, remote clients refused) exists only while the setting is on. Each call is one connection with an HMAC-SHA256 challenge and response; the secret is new each time AI apps are turned on, and both are deleted when they are turned off.
+- The `--mcp` process checks that the server is this Testmate running as this user. The app checks that the client runs as this user.
+- AI apps never get screenshots, API call bodies, report files, file paths, the OS user name, or the Jira site, email or token. Results are scrubbed and capped in size, and calls are rate-limited.
+- Confirm, Reject, Confirm all and Export anyway can only come from the tester. AI apps can't delete, change settings, upload to Jira or create a bug.
+- AI-app settings live in `agents.json` and are user-only: no `testmate.yml` or `--config` can change them. A damaged `agents.json` turns AI apps off.
+
+#### Fixed
+
+- A wrong tool input (wrong type, out of range, unknown key, empty text, a cursor Testmate didn't give) is now a tool error the AI app can read and fix, "Wrong input: limit must be from 1 to 50. …", not a protocol error.
+- `run_capture` says what to do when screen recording is off ("Testmate can't take screenshots on this computer. …") or no region is saved, instead of "Testmate hit an error".
+- The `.mcpb` file can be saved when Testmate runs from `~/Applications` or another install folder; the file starts the app from where it is.
+- Tool schemas use only standard JSON Schema formats.
+- "AI app" replaces "AI agent" and "Agents" in Review, the report and AI-app messages, and counts of one read "1 result", "1 screenshot", "1 step is".
+- VS Code setup: Copy JSON now gives the `mcpServers` entry for `~/.copilot/mcp-config.json`, VS Code's current place for a user server. After Copy, VS Code and Cursor get their own next step.
+- The bar's "wants to control this run" row shows app names such as "Visual Studio Code" in full at 480 px; the countdown moved under the name.
+- Below 720 px wide, toasts no longer cover the header buttons.
+- A pending Jira open requested by an AI app could stay stuck after an error and make later requests look busy; each request is now tracked by its own id and always cleared.
+- Windows: Verify shows file paths with single backslashes, and a write that fails on a full disk is rolled back.
+- `run_capture` tells the AI app when the saved region no longer fits any screen (`region_off_screen`), not that no region is saved.
+- VS Code Copy JSON includes `"tools": ["*"]`, as VS Code's own examples do.
+- On Windows, setup rows name files as `%USERPROFILE%\...`, not `~/...`, and the Downloads check uses the Windows profile folder even when Git Bash sets `HOME`.
+- The full-size viewer says when a file is not a PNG screenshot instead of calling it missing.
+- The app is about 750 KB smaller: image previews read only PNG, and the event log has one decoder. Two tests keep these from coming back.
+- Reject in Review now also puts back the tester's note and severity, not only the result. A note the tester wrote after the AI result stays.
+- An AI app calling over the rate limit no longer writes one log event per refused call: one per app per minute.
+- "Agent cases.md" stops at 500 cases or 1 MB, and an AI app is told so (`cases_full`); it also checks free disk space first.
+- Turning AI apps off always deletes the socket and the secret, even when the settings file can't be saved.
+- App ids in Settings → AI apps use the whole name hash, so a look-alike name can't take another app's row.
+- Home folder and Jira email written percent-encoded in API call paths are scrubbed too.
+- Windows: the AI-app pipe keeps listening after a client leaves early, and a second call at the same moment waits for a free pipe instead of failing.
+
+#### Known limits
+
+- Tested with a stand-in client and the MCP Inspector; real AI apps are not yet checked one by one.
+- App names are not verified: any program running as you could use the connection once a name is allowed.
+- The walkthrough video does not show AI apps.
+- The `.mcpb` files start the installed app rather than carrying it. They pass the published MCPB validator (2.1.2, checked in CI); a later validator may ask for the program inside the file. If Claude Desktop won't open it, use **Copy JSON**.
 
 ### Feature review fixes (19 Dec 2026)
 

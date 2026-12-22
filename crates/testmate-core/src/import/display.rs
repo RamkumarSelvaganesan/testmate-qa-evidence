@@ -215,7 +215,7 @@ fn pad(c: char) -> String {
 fn group(d: &[char]) -> Vec<char> {
     let mut out = Vec::with_capacity(d.len() + d.len() / 3);
     for (i, c) in d.iter().enumerate() {
-        if i > 0 && (d.len() - i) % 3 == 0 {
+        if i > 0 && (d.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(*c);

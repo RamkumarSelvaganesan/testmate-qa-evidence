@@ -4,7 +4,7 @@
 
 Testmate QA Evidence is a free, open-source desktop app for manual testers on **macOS and Windows**. It turns a manual test run into clean, repeatable evidence: screenshots per step, the result of each step, and, when a step fails, the API calls and console errors from the browser, captured without reloading the page.
 
-> Status: **pilot build (section K, 19 Dec 2026).** The full loop works: pre-check, Run setup, capture bar, Review, export to Word and PDF, Verify, and optional Jira upload and bug logging. Windows builds are tested in CI; a real Jira site is not yet verified for every call. See [Known limits](#known-limits).
+> Status: **pilot build (section L, Dec 2026).** The full loop works: pre-check, Run setup, capture bar, Review, export to Word and PDF, Verify, optional Jira upload and bug logging, and optional AI apps (MCP) with the tester in the loop. Windows builds are tested in CI. A real Jira site and real AI apps are not yet verified for every call. See [Known limits](#known-limits).
 
 ## What it does
 
@@ -19,7 +19,8 @@ Testmate QA Evidence is a free, open-source desktop app for manual testers on **
 | **Report** | Word (.docx) and **PDF (archive-safe, PDF/A-2b)**, with the original full-resolution images and a `manifest.json` of SHA-256 checksums. Re-export writes `_v2`, `_v3`… and never overwrites. |
 | **Verify run** | Check that an exported run folder is unchanged, in the app (Recent runs → Verify files) or from the command line (`verify <folder>`, exit code 0/1/2/3). |
 | **Jira (optional)** | Upload the report to an issue, **Log bug in Jira** or **Link existing bug** from a failed step. A privacy check shows every file before anything leaves the machine. Offline uploads and bugs wait in a queue. No Jira set up: the report stays local. |
-| **Works offline** | Nothing is sent anywhere unless you upload. No telemetry. |
+| **AI apps (optional, MCP)** | Claude Desktop, Claude Code, VS Code, Cursor, Codex or Gemini CLI can list cases and runs, start a run, capture and mark steps. You allow each app and each run, and you confirm its results in Review. Off by default. |
+| **Works offline** | Nothing is sent anywhere unless you upload to Jira or turn on AI apps (off by default). No telemetry. |
 
 ## Install
 
@@ -56,8 +57,8 @@ The full walkthrough, with screenshots, is the [User guide](docs/USER-GUIDE.md).
 - [Browser extension install](extension/INSTALL.md), [extension README](extension/README.md) and [protocol](extension/PROTOCOL.md).
 - [CHANGELOG](CHANGELOG.md) and [SECURITY](SECURITY.md).
 - Developer docs: [UI ↔ backend contract](docs/dev/ipc-contract.md), [test plan](docs/dev/test-plan.md), [specs](docs/dev/spec-bar-and-review-edit.md), [naming](docs/dev/naming.md).
-- Planned: an MCP server so AI agents can drive Testmate with the tester in the loop ([spec](docs/dev/spec-mcp.md); not built yet).
-- **Videos:** [Tanglish walkthrough of every feature (7 min, MP4)](docs/video/testmate-walkthrough-tanglish.mp4), with [subtitles](docs/video/testmate-walkthrough-tanglish.srt) and the [script with chapter times](docs/video/walkthrough-script.md).
+- [Use Testmate with an AI app](docs/USER-GUIDE.md#11-use-testmate-with-an-ai-app) (MCP), and the [MCP spec](docs/dev/spec-mcp.md).
+- **Videos:** [Tanglish walkthrough (8 min, MP4; recorded before AI apps)](docs/video/testmate-walkthrough-tanglish.mp4), with [subtitles](docs/video/testmate-walkthrough-tanglish.srt) and the [script with chapter times](docs/video/walkthrough-script.md).
 - Prototype and flow video: [`prototype/index.html`](prototype/index.html), [`prototype/testmate-qa-evidence-flow.mp4`](prototype/testmate-qa-evidence-flow.mp4).
 
 ## Build from source
@@ -75,7 +76,7 @@ cd crates/testmate-desktop
 cargo tauri dev                     # development build with the UI from ui/
 cargo tauri build --bundles app     # macOS .app in target/release/bundle/macos/
 cargo run -- --selftest             # no window: pre-check + a full synthetic run, prints JSON, exit 0 = pass
-cargo run -- --help                 # command-line usage (verify, --config, --version)
+cargo run -- --help                 # command-line usage (verify, config check, --config, --mcp, --version)
 ```
 
 UI tests (Playwright with a mocked backend) and extension tests:
@@ -91,10 +92,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the code rules and [docs/dev/test-pla
 
 - Some Jira Cloud REST calls (create-meta field lists, JQL search, link direction) are tested only against a local mock, not a real Jira site yet.
 - Windows-only parts (the native-messaging pipe security, console output of the CLI) are verified in CI only, not on a real PC.
-- Exporting very large runs (about 500 MB of images per report) can use 3–4 GB of memory.
+- Exporting very large runs (about 500 MB of images per report) can use 2–3 GB of memory.
 - "Check against Jira" in Verify works only for runs this app uploaded.
-- An unknown `--flag` on the command line still opens the app window (macOS passes its own flags).
 - The PDF/A check uses the built-in preflight; veraPDF is a manual release check.
+- AI apps (MCP) are tested with a stand-in client and, in CI, the MCP Inspector. Not every AI app and version has been tried. Check your own AI app by hand before you rely on it.
 
 ## Free and open source
 

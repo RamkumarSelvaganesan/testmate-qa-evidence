@@ -115,10 +115,35 @@ enum Fixed {
 /// (another display, scale or resolution), the caller draws one.
 fn fixed_region_capture(app: &AppHandle, clock: &SystemClock) -> AppResult<Fixed> {
     let state = app.state::<AppState>();
-    let Some(saved) = lock(&state).settings().fixed_region.clone() else {
-        return Ok(Fixed::None);
-    };
     lock(&state).can_capture()?;
+    let img = match fixed_region_image(app, clock)? {
+        FixedImage::Image(img) => img,
+        FixedImage::None => return Ok(Fixed::None),
+        FixedImage::Changed => return Ok(Fixed::Changed),
+    };
+    let mut eng = lock(&state);
+    eng.capture_as(&mut Prepared(vec![img]), CaptureMode::Region)
+        .map(|o| Fixed::Saved(Box::new(o)))
+}
+
+/// What a crop of the saved box gave.
+pub(crate) enum FixedImage {
+    Image(CapturedImage),
+    /// No box saved yet.
+    None,
+    /// The saved box no longer fits.
+    Changed,
+}
+
+/// Crop the "Same region every time" box from a fresh capture, keeping the
+/// bar out the same way as every capture (`hide_main`). Saves nothing: a
+/// human capture and an AI app's (`run_capture` mode region, never the
+/// picker) both use it.
+pub(crate) fn fixed_region_image(app: &AppHandle, clock: &SystemClock) -> AppResult<FixedImage> {
+    let state = app.state::<AppState>();
+    let Some(saved) = lock(&state).settings().fixed_region.clone() else {
+        return Ok(FixedImage::None);
+    };
     let screens = screen_capturer(app, clock);
     screens.ready()?;
     let was_visible = hide_main(app);
@@ -139,12 +164,60 @@ fn fixed_region_capture(app: &AppHandle, clock: &SystemClock) -> AppResult<Fixed
         .iter()
         .find(|f| crate::capture::region_reusable(&r, &f.display.id, f.scale, f.image.width(), f.image.height()))
     else {
-        return Ok(Fixed::Changed);
+        return Ok(FixedImage::Changed);
     };
-    let img = crate::capture::region_image(f, r.rect)?;
-    let mut eng = lock(&state);
-    eng.capture_as(&mut Prepared(vec![img]), CaptureMode::Region)
-        .map(|o| Fixed::Saved(Box::new(o)))
+    Ok(FixedImage::Image(crate::capture::region_image(f, r.rect)?))
+}
+
+// ---------------------------------------------------------------- AI app capture marker (FD-16)
+
+const MARK_LABEL: &str = "agent-mark";
+/// How long the outline shows.
+const MARK_SHOW: Duration = Duration::from_secs(1);
+
+/// FD-16: after an AI app's capture, one 3 px `--warn` outline on the
+/// captured display for 1 s, no blinking. The window is made once, hidden,
+/// click-through and always protected (FD-17), so it is never in an image.
+/// Best effort: a window error only loses the marker.
+pub(crate) fn agent_outline(app: &AppHandle, rect: Rect) {
+    let w = match app.get_webview_window(MARK_LABEL) {
+        Some(w) => w,
+        None => {
+            let built = WebviewWindowBuilder::new(app, MARK_LABEL, WebviewUrl::App("mark.html".into()))
+                .title("Testmate")
+                .decorations(false)
+                .transparent(true)
+                .shadow(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .resizable(false)
+                .focused(false)
+                .visible(false)
+                .content_protected(true)
+                .build();
+            match built {
+                Ok(w) => w,
+                Err(e) => {
+                    warn_log(&format!("agent outline: {e}"));
+                    return;
+                }
+            }
+        }
+    };
+    let _ = w.set_ignore_cursor_events(true);
+    let _ = w.set_content_protected(true);
+    if cfg!(target_os = "macos") {
+        let _ = w.set_position(LogicalPosition::new(f64::from(rect.x), f64::from(rect.y)));
+        let _ = w.set_size(LogicalSize::new(f64::from(rect.w), f64::from(rect.h)));
+    } else {
+        let _ = w.set_position(tauri::PhysicalPosition::new(rect.x, rect.y));
+        let _ = w.set_size(tauri::PhysicalSize::new(rect.w, rect.h));
+    }
+    let _ = w.show();
+    std::thread::spawn(move || {
+        std::thread::sleep(MARK_SHOW);
+        let _ = w.hide();
+    });
 }
 
 /// Save the box just drawn as the "Same region every time" box.

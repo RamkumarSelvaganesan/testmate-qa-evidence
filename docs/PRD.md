@@ -2,7 +2,7 @@
 
 Dec 18, 2026 · @Ram · Draft for review
 
-> **Build status, 19 Dec 2026:** the M1–M14 Must features (except M12 signing, which the owner excluded: builds are unsigned and free) and S2, S3, S3b, S5 and the S7 v1 slice are built (section K, on top of commit 2de3510). S1, S4, S6, S8, S9 and S10 are not started. The MCP server is planned, not built. Per-item status is in [Build status](#build-status-19-dec-2026).
+> **Build status, 19 Dec 2026:** the M1–M14 Must features (except M12 signing, which the owner excluded: builds are unsigned and free) and S2, S3, S3b, S5 and the S7 v1 slice are built (section K, committed as ae8eb04; main at 5db80c1). S1, S4, S6, S8, S9 and S10 are not started. Section L (AI apps over MCP: 15 tools, 2 prompts, per-app and per-run consent, Review confirmation) is built. Per-item status is in [Build status](#build-status-19-dec-2026).
 
 ## Summary
 
@@ -37,7 +37,7 @@ Every product question is decided. Each decision names what would make it change
 | Name | Testmate QA Evidence | Matches the repository name | The trademark check at the PRD gate finds a conflict |
 | Company neutrality | Fully neutral: no company-specific behaviour, branding or data | Required for adoption by any organisation | – |
 | Tech stack | Tauri 2 with a Rust core that also compiles to WebAssembly, as the plan of record | Small installers on macOS and Windows, one core for desktop and browser | Spike SP-08 finds a blocker in capture or report writing; then Electron with a TypeScript core |
-| Repository | The code repository stays private; installers are published in the public releases-only repository `RamkumarSelvaganesan/testmate-qa-evidence-releases` (README install guide, terms, issue templates). A GitHub organisation can come later | No client material in history; testers get installers without access to the code | Maintainers join, or the owner makes the code public |
+| Repository | The code repository is public (since 19 Dec 2026, owner decision); installers are published in the public releases-only repository `RamkumarSelvaganesan/testmate-qa-evidence-releases` (README install guide, terms, issue templates). A GitHub organisation can come later | No client material in the code or history; early commits name the internal prototype only (owner accepted, history not rewritten) | Maintainers join |
 | Signing and funding | **Owner decision 19 Dec 2026: zero cost.** Installers ship unsigned (Gatekeeper “Open Anyway”, SmartScreen “Run anyway”, both documented in the README). A free open-source signing programme (SignPath) may be applied for later; paid signing (Apple Developer ID, cloud signing) is only a later option, never a dependency. GitHub Sponsors and Open Collective from launch | Signed installers are a release gate on both OSes | Sponsorship covers costs |
 | Maintainers | Project lead plus at least one more, recruited from pilot teams or a QA community call, before the PRD gate | Removes the single-maintainer risk | – |
 | Pilot teams | Open call in Ministry of Testing and LinkedIn QA groups, plus one team from the lead’s network: 3 teams, at least 2 companies, both OSes | Independent feedback, not only friendly users | – |
@@ -158,7 +158,7 @@ The MVP is the 14 Must features, M1–M14; it ships as the v0.9 pilot beta. Shou
 
 ### Build status (19 Dec 2026)
 
-What the current build (section K, uncommitted on top of 2de3510) contains, item by item. “Done” means built, with unit and UI tests; real-machine checks still open are listed under Known limits in `CHANGELOG.md`.
+What the current build (main at 5db80c1, plus section L) contains, item by item. “Done” means built, with unit and UI tests; real-machine checks still open are listed under Known limits in `CHANGELOG.md`.
 
 | Item | Status | Notes |
 | --- | --- | --- |
@@ -187,7 +187,7 @@ What the current build (section K, uncommitted on top of 2de3510) contains, item
 | S8 Results back to the file | Not started | |
 | S9 Open evidence format | Not started | |
 | S10 Capture last moment | Not started | v1.1 |
-| L MCP server for AI agents | **Planned, not built** | Spec: [`docs/dev/spec-mcp.md`](dev/spec-mcp.md). Starts after the section K commit when the owner says start |
+| L MCP server for AI agents | Done | The app runs as an MCP server with `--mcp`: 15 tools, 2 prompts, per-app, per-run and control consent, Pause AI apps key, Review confirmation and report markers, setup text and a `.mcpb` for 6 AI apps. Real-client checks are open. Spec: [`docs/dev/spec-mcp.md`](dev/spec-mcp.md) |
 
 ### Must (MVP, v0.9)
 
@@ -308,7 +308,7 @@ The MVP ships as the v0.9 pilot beta; v1.0 launches once S7 passes its own gate.
 | v1.1 | Remaining Should features (including S10 Capture last moment), Jira Data Center, Could picks (including Keep runs for), and the tier-2 items listed in Security and privacy |
 | v2.0 | Browser edition (P1–P7) |
 
-**Planned after section K:** an MCP server (`testmate-mcp`) so AI agents can drive runs with the tester in the loop, local only and free. Spec: [`docs/dev/spec-mcp.md`](dev/spec-mcp.md). Not built; the build starts after the section K commit when the owner says start.
+**Section L (built):** AI apps connect over MCP by starting the app itself with `--mcp` (there is no separate binary). The tester stays in the loop, it runs locally, and it is free. Spec: [`docs/dev/spec-mcp.md`](dev/spec-mcp.md).
 
 **S7 rule (stated once here):** S7 is required for the v1.0 launch. It is built after M1–M13 and is not needed to enter the pilot.
 
@@ -506,12 +506,14 @@ Every setting has a default, so a tester can capture on first launch without ope
 | Tab | Fields (default first) |
 | --- | --- |
 | General | Tester name (OS user, editable) · UI language (English at v1.0) · Theme (follow OS) · Show First launch again · Reset to defaults (with confirm; Jira credentials kept unless chosen) |
-| Capture and hotkeys | What to capture: Full screen · Selected region · Active window (S1) · Ask each time. Which screen: Screen with the app under test · All screens · Main screen. Delay before capture (S1): Off · 3 s · 5 s · 10 s. Date and time stamp (rules below). Hotkeys: one row per action with Record, Clear and a conflict state. Move to the next step after Pass or Fail: on. Hide Testmate from screenshots and screen sharing: on (personal, user-only; turn it off to demo or share the screen) |
+| Capture | What to capture: Full screen · Selected region · Active window (S1) · Ask each time. Which screen: Screen with the app under test · All screens · Main screen. Delay before capture (S1): Off · 3 s · 5 s · 10 s. Date and time stamp (rules below). Hotkeys: one row per action with Record, Clear and a conflict state. Move to the next step after Pass or Fail: on. Hide Testmate from screenshots and screen sharing: on (personal, user-only; turn it off to demo or share the screen) |
 | Jira | Use Jira: off · Jira type: Cloud (Data Center in v1.1) · Site URL · Email · API token (kept in the OS keychain) · Token expiry date (for the 14-day warning) · Project for bugs (`jira.bugProject`; optional, empty = the tested issue's project) · Bug link type: Relates · Attach: report · Connect (tests the token, then saves it) · Test connection · Remove Jira credentials |
 | API evidence (S7) | Connected browsers and Install browser extension · Keep in memory: last 500 calls or 50 MB · Correlation headers |
-| Privacy and masking | Masked names (`network.mask`, list in the default file) · Warn when output is in a cloud folder: on · Opt-in usage counts: off |
 | Output and reports | Save reports to · Folder for each run: `{date}/{case}` · `{case}/{date}` · one folder for all · File name pattern with live preview · Formats: Word on, “PDF” (hint “archive-safe”, PDF/A-2b) on, Keep original images (always on, locked) · Report image format: PNG · JPEG 90 (report images only; "smaller files, some loss of detail") · Paper size: Automatic (from the locale) · A4 · Letter · Report image width: screen size (full resolution) · Report language: English · Report template: default |
-| About and updates | Version and licences · Check for updates: off (opt-in) · User guide · Export diagnostics · Privacy policy |
+| AI apps | Let AI apps use Testmate: off · Pause AI apps key (none) and Resume · Allowed apps (Remove, Allow) · Ask about new apps again · Connect an AI app (setup text per app, `.mcpb` for Claude Desktop). Stored in `agents.json`, user-only |
+| About | Version and licences · Check for updates: off (opt-in) · User guide · Export diagnostics · Privacy policy |
+
+Privacy and masking is not a tab yet. The cloud-folder warning shows under the report folder (Output and reports). Masked names (`network.mask`) and opt-in usage counts are not built: masking rules live in the browser extension.
 
 Each value shows its source file, and “Overridden by \<path>” when a higher level sets it. The capture bar’s Capture menu changes the area for one capture only.
 
@@ -520,7 +522,7 @@ Each value shows its source file, and “Overridden by \<path>” when a higher 
 These rules are stated once here; M13 tests them.
 
 - **Default folder:** `~/Testmate QA Evidence Results` on macOS and `%USERPROFILE%\Testmate QA Evidence Results` on Windows, resolved through the OS known-folder APIs. The home folder is used instead of Desktop or Documents because those are often redirected to OneDrive or iCloud. The Desktop location stays as an option.
-- **Live runs:** kept in `~/Library/Application Support/TestmateQAEvidence/runs` on macOS and `%LOCALAPPDATA%\TestmateQAEvidence\runs` on Windows, then copied to the output folder when the run ends. Run folders are created with mode 0700 on macOS.
+- **Live runs:** kept in `~/Library/Application Support/io.github.testmate.qaevidence/runs` on macOS and `%LOCALAPPDATA%\io.github.testmate.qaevidence\runs` on Windows, then copied to the output folder when the run ends. Run folders are created with mode 0700 on macOS.
 - **Cloud folders:** when the output folder is inside OneDrive, iCloud Drive, Dropbox, Google Drive or Box (iCloud's `Library/Mobile Documents`, `Library/CloudStorage/…`, or a folder named after the service), Settings shows a warning under the folder, and the trust dialog shows it when a project file points there (EC-1.07, F20-11).
 - **Token set:** `{case}`, `{title}`, `{result}`, `{date}`, `{time}`, `{tester}`, `{env}`. Default file name `{case}_{title}_{result}_{date}_{time}`; default run folder `{date}/{case}/`. An unknown token blocks Save; an empty value writes `NA`; `{result}` is the overall result at each export (F13 P2-4), so a later version after a Review change carries the new result while the version number keeps counting.
 - **Collisions:** the run folder is created atomically (create-new); if it exists, `_2`, `_3` is added. Report versions follow the Glossary.
@@ -762,7 +764,7 @@ Rules:
 
 ## Security and privacy
 
-Screenshots often contain customer data, so the tool is offline-first: nothing leaves the machine except the upload or the opt-in update check the tester starts. UI security and the native-messaging hardening are in Appendix E and F.
+Screenshots often contain customer data, so the tool is offline-first: nothing leaves the machine except the Jira upload or the opt-in update check the tester starts, and what the tester lets AI apps read (section L, off by default). UI security and the native-messaging hardening are in Appendix E and F.
 
 | Area | Requirement |
 | --- | --- |
@@ -821,7 +823,7 @@ The project needs at least two maintainers before the PRD gate and a funded sign
 - **Maintainers:** 2 or more named before the PRD gate; GOVERNANCE.md describes how decisions are made and how maintainers are added.
 - **Contributions:** Developer Certificate of Origin (DCO) sign-off on commits.
 - **Funding:** none needed for the current plan (zero cost: unsigned builds, self-installed extension). Paid signing later only if a sponsor, GitHub Sponsors or Open Collective covers it.
-- **Security:** SECURITY.md with a private reporting channel and a 7-day first-response target.
+- **Security:** SECURITY.md with a private reporting channel and a first response within 3 working days.
 - **Releases:** a minor release every 6 to 8 weeks after v1.0; a beta channel for pilot teams.
 
 ## Go-to-market
