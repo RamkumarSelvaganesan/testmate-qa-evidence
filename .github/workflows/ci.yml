@@ -185,13 +185,21 @@ jobs:
         if: steps.help.outputs.run == 'true'
         timeout-minutes: 5
         run: |
-          $INSPECTOR --server testmate --method tools/call --tool-name runs_list --tool-arg limit=0 > "$RUNNER_TEMP/bad.json"
+          # The Inspector CLI (2.20.0, pinned) prints the result on stdout and exits 5 ("tool_is_error")
+          # for an isError result; any other exit code is a failure.
+          rc=0
+          $INSPECTOR --server testmate --method tools/call --tool-name runs_list --tool-arg limit=0 > "$RUNNER_TEMP/bad.json" || rc=$?
+          if [ "$rc" != 5 ]; then echo "Inspector exit $rc (want 5, tool_is_error)"; cat "$RUNNER_TEMP/bad.json"; exit 1; fi
           OUT="$RUNNER_TEMP/bad.json" node -e '
             const r = JSON.parse(require("fs").readFileSync(process.env.OUT, "utf8"));
-            const s = r.structuredContent || {};
-            if (r.isError !== true || s.code !== "bad_input" || !/limit must be from 1 to 50/.test(s.text))
+            // An error has no structuredContent (clients check that against the output schema);
+            // the code is in _meta and leads the text block.
+            const code = (r._meta || {})["io.github.RamkumarSelvaganesan/testmate"]?.code;
+            const text = (r.content || [])[0]?.text || "";
+            if (r.isError !== true || "structuredContent" in r || code !== "bad_input"
+                || !text.startsWith("bad_input: ") || !/limit must be from 1 to 50/.test(text))
               throw new Error("bad input: " + JSON.stringify(r));
-            console.log("bad_input OK:", s.text);'
+            console.log("bad_input OK:", text);'
       # QA P7 F3: the .mcpb files start the installed app, outside the bundle. The published MCPB validator
       # accepts that; pin it so a later validator (which wants the program inside the bundle) can't change
       # the result unseen. A real Claude Desktop install stays a hands-on check (docs/review/README.md).

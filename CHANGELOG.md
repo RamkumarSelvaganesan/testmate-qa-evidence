@@ -32,6 +32,8 @@ Four batches since the last release, newest first. Each batch is grouped by type
 
 #### Fixed
 
+- **AI apps, MCP error results:** a refused call no longer puts `{code, text}` in `structuredContent`, which MCP clients check against the tool's output schema (the MCP Inspector failed the call). The code now leads the text (`bad_input: …`) and is in `_meta`.
+- **Windows:** the MCP folder narrowed from an older folder has exactly one entry for the current user (an inheritable generic-rights entry was split in two).
 - A wrong tool input (wrong type, out of range, unknown key, empty text, a cursor Testmate didn't give) is now a tool error the AI app can read and fix, "Wrong input: limit must be from 1 to 50. …", not a protocol error.
 - `run_capture` says what to do when screen recording is off ("Testmate can't take screenshots on this computer. …") or no region is saved, instead of "Testmate hit an error".
 - The `.mcpb` file can be saved when Testmate runs from `~/Applications` or another install folder; the file starts the app from where it is.

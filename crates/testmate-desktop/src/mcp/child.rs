@@ -577,10 +577,14 @@ mod tests {
         // ★ QA P7 F1: arguments that don't fit are a tool error naming
         // the rule, not a JSON-RPC error (MCP 2025-11-25).
         assert_eq!(by(6)["result"]["isError"], true);
-        assert_eq!(by(6)["result"]["structuredContent"]["code"], "bad_input");
+        assert!(by(6)["result"].get("structuredContent").is_none());
         assert_eq!(
-            by(6)["result"]["structuredContent"]["text"],
-            "Wrong input: runs_list has an input it doesn't take; it takes only cursor, limit. Fix the input and call again."
+            by(6)["result"]["_meta"][testmate_core::mcp::ERROR_META_KEY]["code"],
+            "bad_input"
+        );
+        assert_eq!(
+            by(6)["result"]["content"][0]["text"],
+            "bad_input: Wrong input: runs_list has an input it doesn't take; it takes only cursor, limit. Fix the input and call again."
         );
         assert_eq!(by(7)["result"], json!({}));
         assert_eq!(out.len(), 8, "no reply to the notification");

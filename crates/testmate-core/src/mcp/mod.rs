@@ -295,25 +295,51 @@ pub fn list_tools_result(protocol_version: &str, cursor: Option<&str>) -> Result
     Ok(r)
 }
 
-/// A `tools/call` result (L-S 3, 5): `structuredContent` plus the same JSON
-/// as one text block for older clients; `isError` on refusals; `resultType`
-/// on stateless versions.
+/// The `_meta` key that carries Testmate's own error data on a refused call
+/// (`{code, retryAfterMs?}`). It is the server's registry name, so the key
+/// follows the spec's `prefix/name` rule and can't clash with another server.
+pub const ERROR_META_KEY: &str = "io.github.RamkumarSelvaganesan/testmate";
+
+/// A `tools/call` result (L-S 3, 5).
+///
+/// - Success: `structuredContent` plus the same JSON as one text block for
+///   older clients.
+/// - Refusal: `isError: true`, the words in one text block that starts with
+///   the code (`bad_input: Wrong input: …`), and the code (and
+///   `retryAfterMs`) in `_meta` under [`ERROR_META_KEY`]. No
+///   `structuredContent`: clients (the TypeScript SDK among them) check it
+///   against the tool's output schema even on an error, and an error is not
+///   the tool's output.
+///
+/// `resultType` on stateless versions.
 pub fn call_tool_result(outcome: &wire::Outcome, protocol_version: &str) -> Value {
-    let (structured, is_error) = match outcome {
-        wire::Outcome::Ok(v) => (v.clone(), false),
-        wire::Outcome::Err(e) => (serde_json::to_value(e).unwrap_or(Value::Null), true),
+    let mut r = match outcome {
+        wire::Outcome::Ok(v) => json!({
+            "content": [{"type": "text", "text": v.to_string()}],
+            "structuredContent": v,
+        }),
+        wire::Outcome::Err(e) => {
+            let mut meta = json!({ "code": e.code });
+            if let Some(ms) = e.retry_after_ms {
+                meta["retryAfterMs"] = json!(ms);
+            }
+            json!({
+                "content": [{"type": "text", "text": error_text(e)}],
+                "isError": true,
+                "_meta": { ERROR_META_KEY: meta },
+            })
+        }
     };
-    let mut r = json!({
-        "content": [{"type": "text", "text": structured.to_string()}],
-        "structuredContent": structured,
-    });
-    if is_error {
-        r["isError"] = Value::Bool(true);
-    }
     if STATELESS_VERSIONS.contains(&protocol_version) {
         r["resultType"] = json!("complete");
     }
     r
+}
+
+/// The text block of a refusal: `<code>: <words>`, so an AI app that reads
+/// only text still sees the stable code first.
+pub fn error_text(e: &ToolError) -> String {
+    format!("{}: {}", e.code.as_str(), e.text)
 }
 
 /// The spec's tool-name rule (2025-11-25 "Tool names"): 1–128 characters

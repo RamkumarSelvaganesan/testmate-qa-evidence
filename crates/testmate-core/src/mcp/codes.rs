@@ -217,8 +217,9 @@ impl McpCode {
     }
 }
 
-/// A refused tool call: `{code, text, retryAfterMs?}` in both
-/// `structuredContent` and `content[0].text`, with `isError: true`.
+/// A refused tool call. On the wire (`mcp::call_tool_result`) it is
+/// `isError: true`, `content[0].text` = `<code>: <text>`, and
+/// `_meta["io.github.RamkumarSelvaganesan/testmate"]` = `{code, retryAfterMs?}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]

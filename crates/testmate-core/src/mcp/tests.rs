@@ -331,7 +331,15 @@ fn tools_validate_against_the_official_mcp_schema() {
         );
         check_official(v, "CallToolResult", &err).unwrap_or_else(|e| panic!("{v} err: {e}"));
         assert_eq!(err["isError"], true);
-        assert_eq!(err["content"][0]["text"], err["structuredContent"].to_string());
+        // ★ No structuredContent on an error: clients check it against the
+        // tool's output schema (the TypeScript SDK fails the whole call).
+        assert!(err.get("structuredContent").is_none(), "{v} err: {err}");
+        assert_eq!(err["_meta"][ERROR_META_KEY]["code"], "stale");
+        assert!(
+            err["content"][0]["text"].as_str().unwrap().starts_with("stale: "),
+            "{err}"
+        );
+        assert_eq!(ok["content"][0]["text"], ok["structuredContent"].to_string());
     }
     assert_eq!(list_tools_result("2025-11-25", Some("x")), Err(jsonrpc::INVALID_PARAMS));
     // The schema really checks: a tool with no inputSchema fails.
@@ -579,4 +587,20 @@ fn counted_texts_are_singular_for_one_and_say_ai_app() {
         b.text,
         "Wrong input: limit must be from 1 to 50. Fix the input and call again."
     );
+}
+
+/// A `limit` refusal tells the AI app when to call again, in `_meta`.
+#[test]
+fn limit_refusal_carries_retry_after_in_meta() {
+    let p = Params {
+        seconds: Some(3),
+        ..Params::default()
+    };
+    let r = call_tool_result(&wire::Outcome::Err(ToolError::new(McpCode::Limit, &p)), "2025-11-25");
+    assert_eq!(
+        r["_meta"][ERROR_META_KEY],
+        json!({"code": "limit", "retryAfterMs": 3000})
+    );
+    assert!(r["content"][0]["text"].as_str().unwrap().starts_with("limit: "));
+    assert!(r.get("structuredContent").is_none());
 }

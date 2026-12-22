@@ -228,11 +228,14 @@ fn my_sid() -> io::Result<Vec<u8>> {
 }
 
 /// A security descriptor whose DACL grants only the current user
-/// (`D:P(A;;GA;;;<SID>)`; with `inherit`, `OICI` so new files and folders
-/// inside get the same).
+/// (`D:P(A;;GA;;;<SID>)`; with `inherit`, `D:P(A;OICI;FA;;;<SID>)` so new
+/// files and folders inside get the same). An inheritable ACE names the
+/// specific `FA` (FILE_ALL_ACCESS, what GA maps to for files): with the
+/// generic GA, Windows splits it into two ACEs (an effective one and an
+/// inherit-only one) when it sets the DACL on an existing folder.
 fn user_only_sd(inherit: bool) -> io::Result<Local> {
-    let flags = if inherit { "OICI" } else { "" };
-    let sddl: Vec<u16> = format!("D:P(A;{flags};GA;;;{})", current_user_sid()?)
+    let (flags, rights) = if inherit { ("OICI", "FA") } else { ("", "GA") };
+    let sddl: Vec<u16> = format!("D:P(A;{flags};{rights};;;{})", current_user_sid()?)
         .encode_utf16()
         .chain(Some(0))
         .collect();

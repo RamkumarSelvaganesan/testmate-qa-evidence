@@ -312,6 +312,8 @@ pub(crate) mod tests {
         }
     }
 
+    // Unix sockets only: Windows uses named pipes, which have no file path.
+    #[cfg(unix)]
     #[test]
     fn socket_path_falls_back_for_long_home() {
         let temp = PathBuf::from("/var/folders/ab/abcdefghijklmnopqrstuvwxyz0123/T/");

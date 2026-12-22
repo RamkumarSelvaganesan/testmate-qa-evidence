@@ -732,3 +732,15 @@ Spec: spec-mcp "Final review fixes". **guard** as in the pass 1 table: the fix r
 | 6 `mcp::child::tests::only_a_busy_pipe_is_tried_again_and_only_in_time` | R | — | pass |
 | 1, 6 Windows code: clippy `-D warnings` for `x86_64-pc-windows-msvc` in a scratch crate with the new `accept_loop` and `open_pipe` (the desktop crate can't cross-build: ring's C build) | S | — | clean; runtime only on Windows CI |
 
+
+### Section L CI fixes (23 Dec 2026)
+
+| Test | Kind | Proof | Result |
+|---|---|---|---|
+| ★ core `mcp::tests::tools_validate_against_the_official_mcp_schema` (an error has no `structuredContent`; code in `_meta`; text starts `stale: `) | R | guard: `structuredContent` back on errors → fails | pass |
+| ★ core `mcp::tests::limit_refusal_carries_retry_after_in_meta` | R | same guard → fails | pass |
+| ★ H `protocol_errors_and_tool_failures` and every harness refusal (`refusal_shape`: no `structuredContent`, `_meta` code, `<code>: ` text) | H | same guard → fails | pass |
+| CI step "Inspector CLI - a bad input is a tool error naming the field", run locally against a debug build (Inspector 2.20.0: exit 5, result on stdout) | S | — | pass |
+| Inspector CLI by hand against the debug test app: `tools/list` (15), `runs_list` success, `run_get` unknown id → `unknown_id:` text + `_meta` | S | — | pass |
+| nm-host `winsec::tests::mcp_secret_dacl_readback` (an older folder narrowed to one ACE: inheritable ACE uses `FA`) | R (Windows CI) | — | CI |
+| nm-host `paths::tests::socket_path_falls_back_for_long_home` gated to Unix | R | — | pass (Mac) |

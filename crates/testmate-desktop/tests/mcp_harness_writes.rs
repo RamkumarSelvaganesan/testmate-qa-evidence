@@ -221,15 +221,27 @@ impl Agent {
         };
         check(self.version, "CallToolResult", &r["result"]);
         let res = &r["result"];
-        let structured = &res["structuredContent"];
-        assert_eq!(
-            serde_json::from_str::<Value>(res["content"][0]["text"].as_str().expect("text")).expect("json"),
-            *structured,
-            "the text block is the same JSON"
-        );
         if res.get("isError").is_some() {
-            assert!(structured["code"].is_string() && structured["text"].is_string(), "{r}");
+            // A refusal: no structuredContent (clients check it against the
+            // output schema), the code in _meta, text `<code>: <words>`.
+            assert!(res.get("structuredContent").is_none(), "{r}");
+            let code = res["_meta"][testmate_core::mcp::ERROR_META_KEY]["code"]
+                .as_str()
+                .expect("code");
+            assert!(
+                res["content"][0]["text"]
+                    .as_str()
+                    .expect("text")
+                    .starts_with(&format!("{code}: ")),
+                "{r}"
+            );
         } else {
+            let structured = &res["structuredContent"];
+            assert_eq!(
+                serde_json::from_str::<Value>(res["content"][0]["text"].as_str().expect("text")).expect("json"),
+                *structured,
+                "the text block is the same JSON"
+            );
             check_output(&self.outputs[tool], tool, structured);
         }
         res.clone()
@@ -251,10 +263,16 @@ impl Agent {
     fn refused(&mut self, tool: &str, args: Value) -> (String, String) {
         let r = self.call(tool, args);
         assert_eq!(r["isError"], true, "{tool}: {r}");
-        (
-            r["structuredContent"]["code"].as_str().expect("code").to_string(),
-            r["structuredContent"]["text"].as_str().expect("text").to_string(),
-        )
+        let code = r["_meta"][testmate_core::mcp::ERROR_META_KEY]["code"]
+            .as_str()
+            .expect("code")
+            .to_string();
+        let text = r["content"][0]["text"].as_str().expect("text");
+        let words = text
+            .strip_prefix(&format!("{code}: "))
+            .expect("text starts with the code")
+            .to_string();
+        (code, words)
     }
 }
 

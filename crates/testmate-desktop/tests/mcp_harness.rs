@@ -184,12 +184,40 @@ fn call(p: &mut Proc, version: &str, name: &str, tool: &str, args: Value) -> Val
     check_response(version, &r, Some("CallToolResult"));
     let res = &r["result"];
     assert_eq!(res["content"][0]["type"], "text");
-    assert_eq!(
-        serde_json::from_str::<Value>(res["content"][0]["text"].as_str().expect("text")).expect("json"),
-        res["structuredContent"],
-        "the text block is the same JSON"
-    );
+    if res.get("isError").is_some() {
+        refusal_shape(res);
+    } else {
+        assert_eq!(
+            serde_json::from_str::<Value>(res["content"][0]["text"].as_str().expect("text")).expect("json"),
+            res["structuredContent"],
+            "the text block is the same JSON"
+        );
+    }
     r["result"].clone()
+}
+
+/// A refusal: no `structuredContent` (clients check it against the tool's
+/// output schema), the code in `_meta`, and a text block `<code>: <words>`.
+fn refusal_shape(res: &Value) {
+    assert!(res.get("structuredContent").is_none(), "{res}");
+    let code = res["_meta"][testmate_core::mcp::ERROR_META_KEY]["code"]
+        .as_str()
+        .expect("code in _meta");
+    let text = res["content"][0]["text"].as_str().expect("text");
+    assert!(text.starts_with(&format!("{code}: ")), "{res}");
+}
+
+/// The code of a refused call.
+fn code(res: &Value) -> &str {
+    res["_meta"][testmate_core::mcp::ERROR_META_KEY]["code"]
+        .as_str()
+        .unwrap_or("")
+}
+
+/// The words of a refused call (the text block after `<code>: `).
+fn words(res: &Value) -> String {
+    let text = res["content"][0]["text"].as_str().unwrap_or("");
+    text.split_once(": ").map(|(_, w)| w.to_string()).unwrap_or_default()
 }
 
 // ------------------------------------------------------------ tests
@@ -243,14 +271,14 @@ fn status_app_closed_connected_false() {
         assert!(s.get("isError").is_none());
         let r = call(&mut p, v, "Helper", "runs_list", json!({}));
         assert_eq!(r["isError"], true);
-        assert_eq!(r["structuredContent"]["code"], "not_connected");
+        assert_eq!(code(&r), "not_connected");
         p.close();
     }
 }
 
 /// L-S 5: protocol errors are JSON-RPC errors with the right codes; a
-/// Testmate refusal is an `isError` result with `structuredContent` and a
-/// text block.
+/// Testmate refusal is an `isError` result with the code in `_meta` and a
+/// `<code>: <words>` text block (no `structuredContent`).
 #[test]
 fn protocol_errors_and_tool_failures() {
     let dir = tempfile::tempdir().unwrap();
@@ -288,11 +316,8 @@ fn protocol_errors_and_tool_failures() {
         ] {
             let r = call(&mut p, v, "Stranger", "runs_list", args.clone());
             assert_eq!(r["isError"], true, "{v} {args}");
-            assert_eq!(r["structuredContent"]["code"], "bad_input");
-            assert_eq!(
-                r["structuredContent"]["text"],
-                format!("Wrong input: {text}. Fix the input and call again.")
-            );
+            assert_eq!(code(&r), "bad_input");
+            assert_eq!(words(&r), format!("Wrong input: {text}. Fix the input and call again."));
         }
         let r = p.rpc(&json!(["batch"]));
         assert_eq!(r["error"]["code"], -32600);
@@ -301,8 +326,8 @@ fn protocol_errors_and_tool_failures() {
         // Unknown app: a tool failure, not a protocol error.
         let r = call(&mut p, v, "Stranger", "runs_list", json!({}));
         assert_eq!(r["isError"], true);
-        assert_eq!(r["structuredContent"]["code"], "noanswer");
-        assert!(r["structuredContent"]["text"].is_string());
+        assert_eq!(code(&r), "noanswer");
+        assert!(!words(&r).is_empty());
         p.close();
     }
     a.close_app();
@@ -372,9 +397,9 @@ fn limit_21st_call_in_one_second() {
     for _ in 0..21 {
         let r = p.recv();
         check_response("2025-11-25", &r, Some("CallToolResult"));
-        match r["result"]["structuredContent"]["code"].as_str() {
+        match r["result"]["_meta"][testmate_core::mcp::ERROR_META_KEY]["code"].as_str() {
             None => ok += 1,
-            Some("limit") => limited.push(r["result"]["structuredContent"].clone()),
+            Some("limit") => limited.push(r["result"]["_meta"][testmate_core::mcp::ERROR_META_KEY].clone()),
             Some(other) => panic!("{other}: {r}"),
         }
     }
@@ -567,7 +592,7 @@ fn read_tools_take_ids_never_paths() {
         ("api_calls_list", json!({"runId": "~/runs/x"})),
     ] {
         let r = call(&mut p, v, "Helper", tool, args);
-        assert_eq!(r["structuredContent"]["code"], "unknown_id", "{tool}");
+        assert_eq!(code(&r), "unknown_id", "{tool}");
     }
     // Positive half: the real run ID works.
     let s = call(&mut p, v, "Helper", "testmate_status", json!({}));
