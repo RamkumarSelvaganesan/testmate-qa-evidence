@@ -62,6 +62,8 @@ test.describe('the prompt in the main window', () => {
   test('FD-7: Enter within 1 s does nothing but say wait', async ({ page }) => {
     await home(page);
     await ask(page, 'newApp');
+    // Tab only after the prompt took focus (its heading), or a slow runner tabs from the page behind it.
+    await expect(dialog(page).locator('h2')).toBeFocused();
     await page.keyboard.press('Tab');
     await page.keyboard.press('Tab');
     await page.keyboard.press('Tab');
@@ -136,6 +138,7 @@ test.describe('the prompt in the main window', () => {
     await expect(box).toHaveAttribute('tabindex', '0');
     await expect(d.locator('#agc-body')).toHaveText('5 steps. It will be able to take screenshots and mark steps until the run ends. Its results stay "not confirmed" until you confirm them.');
     // Tab order: heading → box → buttons.
+    await expect(d.locator('h2')).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(box).toBeFocused();
     await page.keyboard.press('Tab');
@@ -279,6 +282,7 @@ test.describe('placement and queue (FD-6, FD-9)', () => {
     await ask(page, 'control');
     await page.waitForTimeout(1100);
     await page.evaluate(() => window.__MOCK_HOTKEY__('focusBar'));
+    await expect(page.locator('#agask-q')).toBeFocused();
     for (let i = 0; i < 3; i++) await page.keyboard.press('Tab');
     await expect(page.locator('#agask-allow')).toBeFocused();
     await page.keyboard.press(' ');

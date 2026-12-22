@@ -91,6 +91,7 @@ impl Server {
     }
 
     /// The socket path (Unix); the pipe has no file.
+    #[cfg(unix)]
     pub(crate) fn sock_path(&self) -> PathBuf {
         testmate_nm_host::mcp_socket_path(&self.app_data)
     }
