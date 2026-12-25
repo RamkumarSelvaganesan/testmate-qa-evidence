@@ -132,7 +132,7 @@ jobs:
       - name: Build installers
         working-directory: crates/testmate-desktop
         run: npx --yes @tauri-apps/cli@^2 build ${{ matrix.args }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: installers-${{ matrix.os }}
           if-no-files-found: error
@@ -194,7 +194,7 @@ jobs:
               and (.identifier | test("^https://github.com/.+/releases/download/.+\\.mcpb$"))
               and (.identifier | test("mcp")))' server.json
           cat server.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: server-json
           if-no-files-found: error
