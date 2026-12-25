@@ -31,7 +31,7 @@ sha2 = "0.11"
 # No `image` feature: reports use Pic::new_with_dimensions, so docx-rs never
 # decodes (its default adds GIF, BMP and TIFF decoders to the binary).
 docx-rs = { version = "0.4", default-features = false }
-printpdf = { version = "0.13", default-features = false, features = ["png", "jpeg"] }
+printpdf = { version = "0.14", default-features = false, features = ["png", "jpeg"] }
 # printpdf's own PDF layer (same version); the selftest reads exported PDFs
 # with it without decoding their images.
 lopdf = { version = "0.47", default-features = false }
