@@ -25,7 +25,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 os_info = "3"
-fs4 = "0.13"
+fs4 = "1.1"
 xcap = "0.10"
 sha2 = "0.11"
 # No `image` feature: reports use Pic::new_with_dimensions, so docx-rs never
