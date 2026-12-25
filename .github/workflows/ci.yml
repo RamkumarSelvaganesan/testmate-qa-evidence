@@ -64,7 +64,7 @@ jobs:
       - run: cargo test -p testmate-desktop -p testmate-nm-host --locked
       - name: Self-test (pre-check + synthetic run with the fake capturer, no window)
         run: cargo run -p testmate-desktop --locked -- --selftest
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: lts/*
       - name: UI tests (headless Chromium, mocked backend)
@@ -109,7 +109,7 @@ jobs:
       INSPECTOR: npx --prefix ci --no-install mcp-inspector --cli --config ci/mcp.json
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           # Inspector 2.20.0 needs Node ^22.23.4 || ^24.22.1 || >=26.12.1.
           node-version: 24
