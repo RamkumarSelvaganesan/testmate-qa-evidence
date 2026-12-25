@@ -155,7 +155,7 @@ jobs:
           path: src
           sparse-checkout: server.json
           sparse-checkout-cone-mode: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dl
           merge-multiple: true
